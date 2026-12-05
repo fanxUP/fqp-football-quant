@@ -10,7 +10,8 @@
 - GET /api/v1/official/matches/{match_id}/odds-snapshots
 
 ### 模型预测
-- POST /api/v1/models/predict/date/{date}。日期须为北京时间当前业务日，按体彩业务归属执行已到排程时间的预测。
+- POST /api/v1/models/predict/date/{date}
+  日期须为北京时间当前业务日，按体彩业务归属执行已到排程时间的预测。
 - GET /api/v1/models/predictions?match_id=xxx
 - GET /api/v1/models/versions
 
