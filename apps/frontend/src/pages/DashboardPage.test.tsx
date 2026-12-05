@@ -79,12 +79,13 @@ describe('DashboardPage', () => {
     vi.useFakeTimers();
     const count = deferred<{ total: number }>();
     api.dashboard.predictionCount.mockReturnValueOnce(count.promise);
-    api.tickets.mockResolvedValueOnce({ total: 8, tickets: [] });
+    api.tickets.mockResolvedValueOnce({ total: 83, tickets: [] });
     api.dashboard.roiDaily.mockResolvedValueOnce({ data: { series: [{ snapshot_date: '2026-10-16', agent_cumulative_roi: 0, user_cumulative_roi: 0 }] } });
     render(<LiveStatusProvider><DashboardPage /></LiveStatusProvider>);
 
     await act(async () => { await vi.advanceTimersByTimeAsync(800); });
-    expect(stat('活跃推荐').getByText('8')).toBeInTheDocument();
+    expect(api.tickets).toHaveBeenCalledWith({ status: 'generated', limit: 0 });
+    expect(stat('活跃推荐').getByText('83')).toBeInTheDocument();
     expect(stat('彩票记录').getByText('23')).toBeInTheDocument();
     expect(stat('模型预测').getByText('—')).toBeInTheDocument();
     expect(screen.getByTestId('roi-chart')).toBeInTheDocument();

@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import PageHeader from '../shared/components/PageHeader';
 import Skeleton from '../shared/components/Skeleton';
 import TeamName from '../shared/components/TeamName';
-import { statusLabel } from '../shared/constants';
+import { matchResultStatusLabel, matchSaleStatusLabel, matchStatusLabel } from '../shared/constants';
 import MatchEvidence from '../features/command-center/MatchEvidence';
 import useReadOnlyResource from '../features/command-center/useReadOnlyResource';
 import { formatTime } from '../features/command-center/presentation';
@@ -52,7 +52,7 @@ export default function MatchesPage() {
       {scope === 'history' && <label>体彩业务日<input type="date" aria-label="体彩业务日" value={historyDate} onChange={event => { if (event.target.value) update({ historyDate: event.target.value, page: 1, selectedId: null }); }} /></label>}
       <label>搜索赛事<input type="search" placeholder="球队、联赛、赛事 ID 或编号" value={query} onChange={event => update({ query: event.target.value, page: 1, selectedId: null })} /></label>
       <label>联赛<select aria-label="联赛" value={league} onChange={event => update({ league: event.target.value, page: 1, selectedId: null })}><option value="">全部联赛</option>{leagues.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
-      <label>赛事状态<select aria-label="赛事状态" value={status} onChange={event => update({ status: event.target.value, page: 1, selectedId: null })}><option value="">全部状态</option>{statuses.map(value => <option key={value} value={value}>{statusLabel(value)}</option>)}</select></label>
+      <label>赛事状态<select aria-label="赛事状态" value={status} onChange={event => update({ status: event.target.value, page: 1, selectedId: null })}><option value="">全部状态</option>{statuses.map(value => <option key={value} value={value}>{matchStatusLabel(value)}</option>)}</select></label>
       <label>开球排序<select aria-label="开球排序" value={sort} onChange={event => update({ sort: event.target.value === 'desc' ? 'desc' : 'asc', page: 1, selectedId: null })}><option value="asc">开球时间从早到晚</option><option value="desc">开球时间从晚到早</option></select></label>
       <button type="button" onClick={resetFilters} disabled={!filteredActive}>重置筛选</button>
     </section>
@@ -83,7 +83,12 @@ export default function MatchesPage() {
         <div className="cc-panel-heading"><span className="cc-eyebrow">MATCH CENTER</span><span>{data ? `筛选结果 ${data.total} 场` : '等待数据'}</span></div>
         {list.loading || (!data && !list.error) ? <Skeleton variant="card" height={100} count={5} /> : current.length ? <>
           <ul className="mc-rows" tabIndex={0} aria-label="赛事条目">{current.map(match => <li className={selected?.match_id === match.match_id ? 'is-selected' : ''} key={match.match_id}>
-            <div className="mc-row-meta"><strong>{match.match_num_str || `#${match.match_id}`}</strong><span>{match.league_name}</span><span>{formatTime(match.kickoff_time)}</span><span>{match.status_note || statusLabel(match.match_status)}</span>{scope === 'history' && match.result_status && match.result_status !== 'confirmed' && <span>{match.result_status === 'missing' ? '赛果待补' : '赛果待确认'}</span>}</div>
+            <div className="mc-row-meta">
+              <strong>{match.match_num_str || `#${match.match_id}`}</strong><span>{match.league_name}</span><span>{formatTime(match.kickoff_time)}</span>
+              <span>{match.status_note || matchStatusLabel(match.match_status)}</span>
+              {scope === 'current' && match.sale_status && <span>销售记录 · {matchSaleStatusLabel(match.sale_status)}</span>}
+              {scope === 'history' && match.result_status && <span>{matchResultStatusLabel(match.result_status)}</span>}
+            </div>
             <div className="mc-teams"><TeamName name={match.home_team_name} /><span className="fqp-versus">VS</span><TeamName name={match.away_team_name} /></div>
             <div className="mc-row-actions"><button type="button" aria-pressed={selected?.match_id === match.match_id} aria-label={`查看分析 ${match.match_num_str || `#${match.match_id}`} ${match.home_team_name} VS ${match.away_team_name}`} onClick={() => selectMatch(match.match_id)}>{selected?.match_id === match.match_id ? '当前分析' : '查看分析'}</button><a href={`#/matches/${match.match_id}`} aria-label={`完整详情 ${match.match_num_str || `#${match.match_id}`}`}>完整详情</a></div>
           </li>)}</ul>

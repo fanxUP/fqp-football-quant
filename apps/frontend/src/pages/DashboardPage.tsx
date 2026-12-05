@@ -109,7 +109,7 @@ export default function DashboardPage() {
         predictionCountStatus: p.status,
         predictionCountAsOf: p.data_as_of,
       })),
-      settle('tickets', api.tickets({ status: 'generated', limit: 50 }), (t) => update({ activeTicketCount: t.total })),
+      settle('tickets', api.tickets({ status: 'generated', limit: 0 }), (t) => update({ activeTicketCount: t.total })),
       settle('bettingTickets', api.betting.tickets({ limit: 1 }), (t) => update({ ticketLedgerCount: t.total })),
       settle('reviews', api.reviews.daily(30), (r) => {
         if (r.reviews.length > 0) {

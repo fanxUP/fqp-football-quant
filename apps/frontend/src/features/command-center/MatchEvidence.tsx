@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { api } from '../../core/apiClient';
-import type { MatchDetail, TodayMatch } from '../../core/types';
-import { optionLabel, statusLabel } from '../../shared/constants';
+import type { MatchDetailSections, TodayMatch } from '../../core/types';
+import { matchSaleStatusLabel, matchStatusLabel, optionLabel } from '../../shared/constants';
 import useReadOnlyResource from './useReadOnlyResource';
 import { formatTime, freshness, latestOdds, percent, predictionGroups } from './presentation';
 
@@ -14,7 +14,7 @@ export function ResourceNotice({ error, receivedAt, refresh }: { error: string |
 
 export default function MatchEvidence({ match }: { match: TodayMatch }) {
   const detail = useReadOnlyResource(async () => {
-    const response = await api.matches.detail(match.match_id);
+    const response = await api.matches.detailSection(match.match_id, 'core');
     if (response?.match?.id !== match.match_id) throw new Error('赛事 ID 不一致，已停止展示');
     if (response.match.home_team_name !== match.home_team_name || response.match.away_team_name !== match.away_team_name) throw new Error('球队信息不一致，已停止展示');
     if (response.predictions && !Array.isArray(response.predictions.models)) throw new Error('预测证据格式异常');
@@ -28,7 +28,8 @@ export default function MatchEvidence({ match }: { match: TodayMatch }) {
   return <aside className="cc-evidence cc-panel" aria-label="所选赛事分析">
     <div className="cc-panel-heading"><span className="cc-eyebrow">MATCH EVIDENCE</span><span className="cc-id">#{match.match_id}</span></div>
     <h3>{match.home_team_name}<span className="cc-vs">VS</span>{match.away_team_name}</h3>
-    <p className="cc-muted">{match.league_name} · {formatTime(match.kickoff_time)} · {statusLabel(match.match_status)}</p>
+    <p className="cc-muted">{match.league_name} · {formatTime(match.kickoff_time)} · {match.status_note || matchStatusLabel(match.match_status)}</p>
+    {match.sale_status && <p className="cc-muted">销售记录 · {matchSaleStatusLabel(match.sale_status)}</p>}
     <ResourceNotice {...detail} />
     {detail.loading ? <p className="cc-muted" role="status">加载赛事证据…</p> : detail.data && <PredictionEvidence detail={detail.data} />}
     <h4>官方胜平负赔率</h4>
@@ -40,7 +41,7 @@ export default function MatchEvidence({ match }: { match: TodayMatch }) {
     <a className="cc-detail-link" href={`#/matches/${match.match_id}`}>完整比赛详情</a>
   </aside>;
 }
-function PredictionEvidence({ detail }: { detail: MatchDetail }) {
+function PredictionEvidence({ detail }: { detail: MatchDetailSections['core'] }) {
   const groups = useMemo(() => predictionGroups(detail.predictions?.models ?? []), [detail]);
   const [selected, setSelected] = useState('');
   const group = groups.find(value => value.key === selected) ?? groups[0];

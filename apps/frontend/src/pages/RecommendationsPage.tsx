@@ -189,6 +189,16 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
   }, []);
   const recResource = useReadOnlyResource(fetchRecommendations);
   const ticketResource = useReadOnlyResource(fetchTickets);
+  const candidateResource = useReadOnlyResource(async () => {
+    const data = await api.recommendationCandidates();
+    if (!data || !Array.isArray(data.candidates) || typeof data.note !== 'string'
+      || !Number.isInteger(data.total) || data.total < data.candidates.length
+      || data.candidates.some(candidate => !candidate || !Number.isFinite(candidate.model_probability)
+        || !Number.isFinite(candidate.sp_value) || candidate.sp_value <= 0)) {
+      throw new Error('候选数据格式不正确');
+    }
+    return data;
+  }, 60_000);
   const tickets = ticketResource.data ?? [];
   const liveRecs = recResource.data?.recommendations ?? [];
   const salesWindow: SportterySalesWindow | null = recResource.data?.salesWindow ?? null;
@@ -603,6 +613,40 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
         />
       )}
 
+      <Card title="赛前推荐候选" style={{ marginBottom: 16 }}>
+        <div className="be-status" role="status" aria-busy={candidateResource.loading}>
+          <span className={candidateResource.error ? 'be-error' : ''}>
+            {candidateResource.error
+              ? '候选读取失败，请刷新候选'
+              : candidateResource.data?.note || (candidateResource.data
+                ? `已就绪 ${candidateResource.data.total} 场${candidateResource.data.total > candidateResource.data.candidates.length
+                  ? `，显示前 ${candidateResource.data.candidates.length} 场` : ''}`
+                : '正在加载赛前候选…')}
+          </span>
+          <button type="button" onClick={() => void candidateResource.refresh()}>刷新候选</button>
+        </div>
+        {!candidateResource.error && !!candidateResource.data?.candidates.length && (
+          <div role="region" aria-label="赛前推荐候选列表" tabIndex={0} style={{ maxHeight: 320, overflow: 'auto' }}>
+            <table className="fqp-table">
+              <thead><tr><th>比赛</th><th>预测方向</th><th>模型概率</th><th>当前官方赔率</th></tr></thead>
+              <tbody>
+                {candidateResource.data.candidates.map((candidate) => (
+                  <tr key={candidate.match_id}>
+                    <td>{candidate.home_team} vs {candidate.away_team}</td>
+                    <td>
+                      {playTypeLabel(candidate.play_type)} · {optionLabel(candidate.play_type, candidate.option_code)}
+                      {candidate.play_type === 'rqspf' && candidate.handicap != null && ` (${candidate.handicap > 0 ? '+' : ''}${candidate.handicap})`}
+                    </td>
+                    <td className="fqp-mono">{(candidate.model_probability * 100).toFixed(1)}%</td>
+                    <td className="fqp-mono">{candidate.sp_value.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
       <Card style={{ marginBottom: 16 }}>
         <div className="be-toolbar">
           <label>搜索预测<input type="search" aria-label="搜索预测赛事" value={search} placeholder="球队、编号、联赛、模型" onChange={event => { setSearch(event.target.value); setPage(1); }} /></label>
@@ -952,7 +996,7 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
           columns={columns}
           rows={filtered}
           loading={ticketResource.loading}
-          emptyText={ticketResource.error ? '票单读取失败，请刷新票单' : '暂无推荐票单，系统将在每日 16:00 从模型预测中生成推荐候选'}
+          emptyText={ticketResource.error ? '票单读取失败，请刷新票单' : '暂无推荐票单。北京时间 16:00 起，收到符合条件的赛前预测后生成。'}
           onRowClick={(row) => navigate(`/recommendations/${row.id}`)}
           rowKey={(r) => String(r.id)}
         />

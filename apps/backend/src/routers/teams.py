@@ -8,10 +8,30 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query
 
 from apps.backend.src.db import get_db
-from apps.backend.src.services.match_catalog import read_match_catalog
+from apps.backend.src.services.match_catalog import (
+    MATCH_STATUS_NOTE_SQL,
+    MATCH_STATUS_SQL,
+    RESULT_STATUS_SQL,
+    SALE_STATUS_SQL,
+    match_state_params,
+    read_match_catalog,
+)
+from scripts.data_contracts import ResolutionStatus
 from scripts.prediction_statistics import canonical_prediction_rows_ctes
 
 router = APIRouter(tags=["teams"])
+
+# team_aliases is unique on (source_name, alias_name).
+_SPORTTERY_MATCH_TEAM_JOINS = """
+    LEFT JOIN team_aliases ha ON ha.source_name = 'sporttery'
+        AND ha.alias_name = NULLIF(BTRIM(m.home_team_name), '')
+        AND m.sport_type = 'football'
+        AND m.raw_json->>'source' IS DISTINCT FROM '500.com'
+    LEFT JOIN team_aliases aa ON aa.source_name = 'sporttery'
+        AND aa.alias_name = NULLIF(BTRIM(m.away_team_name), '')
+        AND m.sport_type = 'football'
+        AND m.raw_json->>'source' IS DISTINCT FROM '500.com'
+"""
 
 
 @router.get("/api/events/coverage")
@@ -109,18 +129,25 @@ def list_today_matches():
     """List matches on today's Asia/Shanghai business date."""
     with get_db() as conn:
         with conn.cursor() as cur:
-            cur.execute("""
+            cur.execute(
+                f"""
                 SELECT m.id, m.league_name, m.home_team_name, m.away_team_name,
-                       m.kickoff_time, m.match_status,
+                       m.kickoff_time, {MATCH_STATUS_SQL},
                        COALESCE(m.raw_json->>'matchNumStr', m.official_match_code::text) AS match_num_str,
                        (SELECT data_completeness_score FROM match_feature_snapshots fs
                         WHERE fs.match_id = m.id ORDER BY fs.snapshot_time DESC LIMIT 1) AS completeness,
                        (SELECT COUNT(*) FROM official_odds_snapshots os
-                        WHERE os.match_id = m.id) AS odds_count
+                        WHERE os.match_id = m.id) AS odds_count,
+                       {SALE_STATUS_SQL}, {RESULT_STATUS_SQL}, {MATCH_STATUS_NOTE_SQL}
                 FROM official_matches m
+                LEFT JOIN official_results r ON r.match_id = m.id
                 WHERE m.kickoff_time::date = timezone('Asia/Shanghai', NOW())::date
+                  AND m.sport_type = 'football'
+                  AND m.raw_json->>'source' IS DISTINCT FROM '500.com'
                 ORDER BY m.kickoff_time
-            """)
+                """,
+                match_state_params(),
+            )
             rows = cur.fetchall()
     return {
         "matches": [
@@ -134,6 +161,9 @@ def list_today_matches():
                 "match_num_str": r[6],
                 "completeness": float(r[7]) if r[7] is not None else None,
                 "odds_count": r[8] or 0,
+                "sale_status": r[9],
+                "result_status": r[10],
+                "status_note": r[11],
             }
             for r in rows
         ],
@@ -157,9 +187,9 @@ def list_active_matches(
 ):
     """Read the current catalog or an explicitly dated historical archive.
 
-    Sale closure does not remove a fixture. Current covers future kickoffs and
-    non-final fixtures in the last 48 hours; missing results remain separate
-    evidence. Sorting, filtering, selection and paging share one SQL snapshot.
+    Current covers non-final fixtures with upcoming kickoffs or kickoffs in
+    the last 48 hours. Sorting, filtering, selection and paging share one SQL
+    snapshot.
     """
     if scope == "history" and (date_from is None or date_to is None or date_from > date_to):
         raise HTTPException(status_code=422, detail="历史查询须指定有效的业务日开始和结束日期")
@@ -351,38 +381,47 @@ def list_event_catalog(
     offset: int = Query(0, ge=0),
 ):
     """Browse canonical Sporttery matches with ticket-visible match codes."""
-    conditions = ["source = %s", "source_match_code IS NOT NULL"]
-    params: list[Any] = [source]
+    conditions = ["source = %(source)s", "source_match_code IS NOT NULL"]
+    filters: dict[str, Any] = {"source": source}
     if league_name:
-        conditions.append("league_name = %s")
-        params.append(league_name)
+        conditions.append("league_name = %(league)s")
+        filters["league"] = league_name
     if start_date:
-        conditions.append("kickoff_time::date >= %s")
-        params.append(start_date)
+        conditions.append("kickoff_time::date >= %(start_date)s")
+        filters["start_date"] = start_date
     if end_date:
-        conditions.append("kickoff_time::date <= %s")
-        params.append(end_date)
+        conditions.append("kickoff_time::date <= %(end_date)s")
+        filters["end_date"] = end_date
     where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     with get_db() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 f"SELECT COUNT(*) FROM event_match_catalog {where}",
-                tuple(params),
+                filters,
             )
             total = cur.fetchone()[0]
             cur.execute(
                 f"""
-                SELECT source, source_row_id, source_match_code,
-                       competition_season_id, home_team_id, away_team_id,
-                       league_name, home_team_name, away_team_name,
-                       kickoff_time, match_status, full_home_goals, full_away_goals
-                FROM event_match_catalog
-                {where}
-                ORDER BY kickoff_time DESC
-                LIMIT %s
-                OFFSET %s
+                SELECT page.source, page.source_row_id, page.source_match_code,
+                       page.competition_season_id,
+                       CASE WHEN ha.team_id IS DISTINCT FROM aa.team_id THEN ha.team_id END,
+                       CASE WHEN ha.team_id IS DISTINCT FROM aa.team_id THEN aa.team_id END,
+                       m.league_name, m.home_team_name, m.away_team_name, m.kickoff_time,
+                       {MATCH_STATUS_SQL}, r.full_home_goals, r.full_away_goals,
+                       {SALE_STATUS_SQL}, {RESULT_STATUS_SQL}, {MATCH_STATUS_NOTE_SQL}
+                FROM (
+                    SELECT source, source_row_id, source_match_code, competition_season_id
+                    FROM event_match_catalog
+                    {where}
+                    ORDER BY kickoff_time DESC, source_row_id DESC
+                    LIMIT %(limit)s OFFSET %(offset)s
+                ) page
+                JOIN official_matches m ON m.id = page.source_row_id
+                LEFT JOIN official_results r ON r.match_id = m.id
+                {_SPORTTERY_MATCH_TEAM_JOINS}
+                ORDER BY m.kickoff_time DESC, m.id DESC
                 """,
-                (*params, limit, offset),
+                {**match_state_params(), **filters, "limit": limit, "offset": offset},
             )
             rows = cur.fetchall()
     return {
@@ -402,6 +441,9 @@ def list_event_catalog(
                 "match_status": r[10],
                 "ft_home_goals": r[11],
                 "ft_away_goals": r[12],
+                "sale_status": r[13],
+                "result_status": r[14],
+                "status_note": r[15],
             }
             for r in rows
         ],
@@ -451,6 +493,16 @@ def list_event_matches(league_name: str):
 
 # ── Match detail ──────────────────────────────────────────────
 
+_MATCH_DETAIL_HISTORY_SQL = f"""
+    FROM official_matches m
+    JOIN official_results r ON r.match_id = m.id
+    WHERE m.sport_type = 'football'
+      AND m.raw_json->>'source' IS DISTINCT FROM '500.com'
+      AND m.kickoff_time < %(before)s
+      AND LOWER({RESULT_STATUS_SQL}) IN %(confirmed_results)s
+      AND r.full_home_goals >= 0 AND r.full_away_goals >= 0
+"""
+
 
 @router.get("/api/matches/{match_id}/detail")
 def get_match_detail(
@@ -458,37 +510,36 @@ def get_match_detail(
     section: Literal["all", "core", "overview", "data", "injuries", "roster"] = "all",
 ):
     """Keep the full default; section reads omit unrelated queries and unloaded fields."""
+    state_params = match_state_params()
     with get_db() as conn:
         with conn.cursor() as cur:
             # 1. Basic match info + scores + team IDs
             cur.execute(
-                """
+                f"""
                 SELECT
                     m.id, m.league_name, m.home_team_name, m.away_team_name,
-                    m.kickoff_time, m.match_status, m.sale_status,
+                    m.kickoff_time, {MATCH_STATUS_SQL}, {SALE_STATUS_SQL},
                     r.half_home_goals, r.half_away_goals,
                     r.full_home_goals, r.full_away_goals,
-                    r.spf_result, r.result_status,
+                    r.spf_result, {RESULT_STATUS_SQL},
                     ht.id AS home_team_id, ht.team_name_cn AS home_name_cn,
                     ht.team_name_en AS home_name_en, ht.short_name AS home_short,
                     ht.country AS home_country,
                     at.id AS away_team_id, at.team_name_cn AS away_name_cn,
                     at.team_name_en AS away_name_en, at.short_name AS away_short,
-                    at.country AS away_country
+                    at.country AS away_country,
+                    {MATCH_STATUS_NOTE_SQL} AS status_note
                 FROM official_matches m
                 LEFT JOIN official_results r ON r.match_id = m.id
-                LEFT JOIN teams ht ON ht.team_name_cn = m.home_team_name
-                                   OR ht.team_name_en = m.home_team_name
-                LEFT JOIN teams at ON at.team_name_cn = m.away_team_name
-                                   OR at.team_name_en = m.away_team_name
-                WHERE m.id = %s
+                {_SPORTTERY_MATCH_TEAM_JOINS}
+                LEFT JOIN teams ht ON ht.id = ha.team_id
+                LEFT JOIN teams at ON at.id = aa.team_id
+                WHERE m.id = %(match_id)s
             """,
-                (match_id,),
+                {**state_params, "match_id": match_id},
             )
             row = cur.fetchone()
             if not row:
-                from fastapi import HTTPException
-
                 raise HTTPException(status_code=404, detail="Match not found")
 
             match_data = {
@@ -499,6 +550,8 @@ def get_match_detail(
                 "kickoff_time": row[4].isoformat() if hasattr(row[4], "isoformat") else str(row[4]),
                 "match_status": row[5],
                 "sale_status": row[6],
+                "result_status": row[12],
+                "status_note": row[23],
             }
             scores = None
             if any(row[i] is not None for i in (7, 8, 9, 10)):
@@ -510,26 +563,32 @@ def get_match_detail(
                     "spf_result": row[11],
                     "result_status": row[12],
                 }
-            home_team_id = row[13]
-            away_team_id = row[18]
-            teams_data = {
-                "home": {
-                    "id": home_team_id,
-                    "name_cn": row[14] or row[2],
-                    "name_en": row[15],
-                    "short_name": row[16],
-                    "country": row[17],
+            identity_conflict = row[13] is not None and row[13] == row[18]
+            teams_data: dict[str, dict[str, Any]] = {}
+            for side, display_name, team_attrs in (
+                ("home", row[2], row[13:18]),
+                ("away", row[3], row[18:23]),
+            ):
+                # An alias collision between the two sides cannot identify either side.
+                if identity_conflict:
+                    identity_status = ResolutionStatus.AMBIGUOUS
+                    team_attrs = (None,) * 5
+                else:
+                    identity_status = (
+                        ResolutionStatus.RESOLVED if team_attrs[0] else ResolutionStatus.UNRESOLVED
+                    )
+                team_id, name_cn, name_en, short_name, country = team_attrs
+                teams_data[side] = {
+                    "id": team_id,
+                    "name_cn": name_cn or display_name,
+                    "name_en": name_en,
+                    "short_name": short_name,
+                    "country": country,
                     "logo_url": "",
-                },
-                "away": {
-                    "id": away_team_id,
-                    "name_cn": row[19] or row[3],
-                    "name_en": row[20],
-                    "short_name": row[21],
-                    "country": row[22],
-                    "logo_url": "",
-                },
-            }
+                    "identity_status": identity_status,
+                }
+            home_team_id = teams_data["home"]["id"]
+            away_team_id = teams_data["away"]["id"]
 
             result: dict[str, Any] = {
                 "match": match_data,
@@ -703,105 +762,127 @@ def get_match_detail(
                     }
                 result["lineups"] = lineups
 
+            if section in ("all", "overview", "data"):
+                history_cutoff = min(row[4], state_params["now"])
+
             if section in ("all", "overview"):
-                # 5. Head-to-head (last 10 matches between these teams)
-                h2h_all = []
-                h2h_matches = []
+                # 5. Head-to-head before kickoff, oriented to this match's teams.
+                h2h_rows = []
                 h2h_wins = {"home": 0, "draws": 0, "away": 0}
+                history_params = {
+                    "before": history_cutoff,
+                    "confirmed_results": state_params["confirmed_results"],
+                }
                 if home_team_id and away_team_id:
                     cur.execute(
-                        """
-                        SELECT m.kickoff_time, m.home_team_name, m.away_team_name,
-                               r.full_home_goals, r.full_away_goals, m.league_name
-                        FROM official_matches m
-                        LEFT JOIN official_results r ON r.match_id = m.id
-                        WHERE ((m.home_team_name = %s AND m.away_team_name = %s)
-                           OR (m.home_team_name = %s AND m.away_team_name = %s))
-                          AND LOWER(m.match_status) = 'settled'
-                        ORDER BY m.kickoff_time DESC
-                    """,
-                        (row[2], row[3], row[3], row[2]),
-                    )
-                    h2h_all = cur.fetchall()
-                    for h in h2h_all:
-                        if h[3] is not None and h[4] is not None:
-                            if h[3] > h[4]:
-                                if h[1] == row[2]:
-                                    h2h_wins["home"] += 1
-                                else:
-                                    h2h_wins["away"] += 1
-                            elif h[3] == h[4]:
-                                h2h_wins["draws"] += 1
-                        h2h_matches.append(
-                            {
-                                "date": h[0].isoformat()
-                                if hasattr(h[0], "isoformat")
-                                else str(h[0]),
-                                "home": h[1],
-                                "away": h[2],
-                                "home_goals": h[3],
-                                "away_goals": h[4],
-                                "league": h[5],
-                            }
+                        f"""
+                        WITH home_names AS (
+                            SELECT alias_name FROM team_aliases
+                            WHERE source_name = 'sporttery' AND team_id = %(home_id)s
+                        ), away_names AS (
+                            SELECT alias_name FROM team_aliases
+                            WHERE source_name = 'sporttery' AND team_id = %(away_id)s
                         )
-                    h2h_matches = h2h_matches[:10]
+                        SELECT m.kickoff_time, m.home_team_name, m.away_team_name,
+                               r.full_home_goals, r.full_away_goals, m.league_name,
+                               m.home_team_name IN (SELECT alias_name FROM home_names)
+                        {_MATCH_DETAIL_HISTORY_SQL}
+                          AND (
+                            (m.home_team_name IN (SELECT alias_name FROM home_names)
+                             AND m.away_team_name IN (SELECT alias_name FROM away_names))
+                            OR
+                            (m.home_team_name IN (SELECT alias_name FROM away_names)
+                             AND m.away_team_name IN (SELECT alias_name FROM home_names))
+                          )
+                        ORDER BY m.kickoff_time DESC, m.id DESC
+                    """,
+                        {**history_params, "home_id": home_team_id, "away_id": away_team_id},
+                    )
+                    h2h_rows = cur.fetchall()
+                    for _, _, _, home_goals, away_goals, _, current_home_was_home in h2h_rows:
+                        if home_goals == away_goals:
+                            h2h_wins["draws"] += 1
+                        elif (home_goals > away_goals) == current_home_was_home:
+                            h2h_wins["home"] += 1
+                        else:
+                            h2h_wins["away"] += 1
 
                 h2h = {
-                    "total_matches": len(h2h_all) if (home_team_id and away_team_id) else 0,
+                    "total_matches": len(h2h_rows),
                     "home_wins": h2h_wins["home"],
                     "draws": h2h_wins["draws"],
                     "away_wins": h2h_wins["away"],
-                    "recent_matches": h2h_matches,
+                    "recent_matches": [
+                        {
+                            "date": h[0].isoformat(),
+                            "home": h[1],
+                            "away": h[2],
+                            "home_goals": h[3],
+                            "away_goals": h[4],
+                            "league": h[5],
+                        }
+                        for h in h2h_rows[:10]
+                    ],
                 }
 
                 # 6. Recent form (last 5 matches per team)
                 form: dict[str, list[dict[str, Any]]] = {"home": [], "away": []}
-                for side_name, team_name in [("home", row[2]), ("away", row[3])]:
+                for side_name, team_id in (("home", home_team_id), ("away", away_team_id)):
+                    if team_id is None:
+                        continue
                     cur.execute(
-                        """
+                        f"""
+                        WITH team_names AS (
+                            SELECT alias_name FROM team_aliases
+                            WHERE source_name = 'sporttery' AND team_id = %(team_id)s
+                        )
                         SELECT m.kickoff_time, m.home_team_name, m.away_team_name,
-                               r.full_home_goals, r.full_away_goals, m.league_name
-                        FROM official_matches m
-                        LEFT JOIN official_results r ON r.match_id = m.id
-                        WHERE (m.home_team_name = %s OR m.away_team_name = %s)
-                          AND m.id != %s
-                          AND LOWER(m.match_status) = 'settled'
-                        ORDER BY m.kickoff_time DESC LIMIT 5
+                               r.full_home_goals, r.full_away_goals, m.league_name,
+                               m.home_team_name IN (SELECT alias_name FROM team_names)
+                        {_MATCH_DETAIL_HISTORY_SQL}
+                          AND (
+                            (m.home_team_name IN (SELECT alias_name FROM team_names)
+                             AND m.away_team_name NOT IN (SELECT alias_name FROM team_names))
+                            OR
+                            (m.away_team_name IN (SELECT alias_name FROM team_names)
+                             AND m.home_team_name NOT IN (SELECT alias_name FROM team_names))
+                          )
+                        ORDER BY m.kickoff_time DESC, m.id DESC LIMIT 5
                     """,
-                        (team_name, team_name, match_id),
+                        {**history_params, "team_id": team_id},
                     )
-                    for fm in cur.fetchall():
-                        is_home = fm[1] == team_name
-                        home_goals = fm[3]
-                        away_goals = fm[4]
+                    for (
+                        kickoff,
+                        home_name,
+                        away_name,
+                        home_goals,
+                        away_goals,
+                        league,
+                        is_home,
+                    ) in cur.fetchall():
                         goals_for = home_goals if is_home else away_goals
                         goals_against = away_goals if is_home else home_goals
-                        if goals_for is not None and goals_against is not None:
-                            if goals_for > goals_against:
-                                f_status = "W"
-                            elif goals_for == goals_against:
-                                f_status = "D"
-                            else:
-                                f_status = "L"
+                        if goals_for > goals_against:
+                            f_status = "W"
+                        elif goals_for == goals_against:
+                            f_status = "D"
                         else:
-                            f_status = None
+                            f_status = "L"
                         form[side_name].append(
                             {
-                                "date": fm[0].isoformat()
-                                if hasattr(fm[0], "isoformat")
-                                else str(fm[0]),
-                                "opponent": fm[2] if is_home else fm[1],
+                                "date": kickoff.isoformat(),
+                                "opponent": away_name if is_home else home_name,
                                 "is_home": is_home,
                                 "goals_for": goals_for,
                                 "goals_against": goals_against,
                                 "status": f_status,
-                                "league": fm[5],
+                                "league": league,
                             }
                         )
                 result.update(h2h=h2h, form=form)
 
             if section in ("all", "data"):
-                # 7. Standings — latest snapshot for the team's competition season
+                # 7. Standings for a unique competition season covering this fixture.
                 standings = []
                 if home_team_id:
                     cur.execute(
@@ -814,14 +895,26 @@ def get_match_detail(
                         FROM season_standings_snapshots sss
                         JOIN teams t ON t.id = sss.team_id
                         WHERE sss.competition_season_id = (
-                            SELECT sss2.competition_season_id
+                            SELECT MIN(sss2.competition_season_id)
                             FROM season_standings_snapshots sss2
-                            WHERE sss2.team_id = %s
-                            ORDER BY sss2.snapshot_time DESC LIMIT 1
+                            JOIN competition_seasons cs ON cs.id = sss2.competition_season_id
+                            JOIN competitions c ON c.id = cs.competition_id
+                            JOIN seasons s ON s.id = cs.season_id
+                            WHERE sss2.team_id = %(team_id)s
+                              AND c.competition_name_cn = %(league)s
+                              AND %(kickoff)s::date BETWEEN s.start_date AND s.end_date
+                              AND sss2.snapshot_time < %(before)s
+                            HAVING COUNT(DISTINCT sss2.competition_season_id) = 1
                         )
-                        ORDER BY sss.team_id, sss.snapshot_time DESC
+                          AND sss.snapshot_time < %(before)s
+                        ORDER BY sss.team_id, sss.snapshot_time DESC, sss.id DESC
                     """,
-                        (home_team_id,),
+                        {
+                            "team_id": home_team_id,
+                            "league": row[1],
+                            "kickoff": row[4],
+                            "before": history_cutoff,
+                        },
                     )
                     for st in cur.fetchall():
                         standings.append(

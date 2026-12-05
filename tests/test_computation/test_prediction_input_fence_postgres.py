@@ -6,12 +6,15 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from threading import Barrier
 from unittest.mock import patch
 from uuid import uuid4
 
 import psycopg2
 import pytest
 
+from apps.backend.src.routers import competition, predictions
+from scripts.business_time import business_now
 from scripts.jobs import run_recommendation_candidate as recommendation
 from scripts.model_storage import store_model_prediction
 from scripts.prediction_input_fence import (
@@ -20,6 +23,7 @@ from scripts.prediction_input_fence import (
 )
 from scripts.prediction_input_updates import InputUpdateSuperseded
 from scripts.recommendation_prediction_loader import load_actionable_predictions
+from scripts.sporttery_sales import get_sporttery_sales_window
 from tests.test_computation import test_observed_pipeline_postgres as pipeline
 from tests.test_computation import test_prediction_input_revisions_postgres as revisions
 
@@ -98,7 +102,7 @@ def test_current_bound_prediction_passes_actual_candidate_loader(pg, match, pred
     identifier, token = write(pg, prediction)
     assert token.input_version > 0
     row = next(r for r in load_actionable_predictions(pg, ["maher_poisson"]) if r[0] == identifier)
-    assert len(row) == 18 and row[1] == match["id"]
+    assert len(row) == 19 and row[1] == match["id"]
     saved = query(
         pg, "SELECT uncertainty_reason FROM model_predictions WHERE id=%s", (identifier,)
     )[0][0]
@@ -262,22 +266,194 @@ def test_stale_daily_ticket_stops_regeneration_without_changing_ledger(
     observed(pg, match)
     identifier, _ = write(pg, prediction)
     tid = ticket(pg, prediction, identifier)
-    assert not recommendation._has_outdated_ticket_inputs(pg)
+    plan_id = query(pg, "SELECT budget_plan_id FROM simulation_tickets WHERE id=%s", (tid,))[0][0]
+    assert not recommendation._has_outdated_ticket_inputs(pg, plan_id)
     observed(pg, match)
-    assert recommendation._has_outdated_ticket_inputs(pg)
+    assert recommendation._has_outdated_ticket_inputs(pg, plan_id)
     with (
         patch.object(recommendation, "get_db") as db,
-        patch.object(recommendation, "get_sporttery_sales_window") as sales,
-        patch.object(recommendation, "_buy_ticket") as buy,
+        patch.object(recommendation, "store_simulation_ticket") as buy,
     ):
-        sales.return_value.is_open = True
         db.return_value.__enter__.return_value = pg
-        result = recommendation._run_impl()
+        result = recommendation._run_impl(
+            sales_window=get_sporttery_sales_window(business_now().replace(hour=20, minute=30))
+        )
     assert result["quality_status"] == "input_invalidated" and result["tickets"] == 0
     buy.assert_not_called()
     assert query(
         pg, "SELECT suggested_stake,ticket_status FROM simulation_tickets WHERE id=%s", (tid,)
     ) == [(20, "generated")]
+
+
+def test_evening_and_late_addition_update_candidates_with_one_atomic_daily_budget(
+    pg, connect, match, prediction, client, monkeypatch
+):
+    clock = business_now().replace(hour=16, minute=0, second=0, microsecond=0)
+    # A separate date keeps the synthetic ledger independent of other fixture tests.
+    clock += timedelta(days=180)
+    while query(pg, "SELECT 1 FROM daily_budget_plans WHERE plan_date=%s", (clock.date(),)):
+        clock += timedelta(days=1)
+
+    def db():
+        return closing(connect())
+
+    for module in (recommendation, competition, predictions):
+        monkeypatch.setattr(module, "get_db", db)
+    for module in (recommendation, predictions):
+        monkeypatch.setattr(
+            module, "get_sporttery_sales_window", lambda: get_sporttery_sales_window(clock)
+        )
+    monkeypatch.setattr(recommendation, "start_tracked_job", lambda *_args: 1)
+    monkeypatch.setattr(recommendation, "finish_tracked_job", lambda *_args, **_kwargs: None)
+
+    def open_market(mid):
+        query(
+            pg,
+            "INSERT INTO official_markets(match_id, play_type, is_single_allowed) VALUES (%s,'spf',true)",
+            (mid,),
+        )
+        pg.commit()
+
+    def candidates():
+        response = client.get("/api/recommendations/candidates")
+        assert response.status_code == 200
+        return response.json()
+
+    def ledger():
+        return query(
+            pg,
+            """SELECT plan.status, plan.suggested_stake, plan.unused_budget,
+                                   count(ticket.id), COALESCE(sum(ticket.suggested_stake),0)
+                            FROM daily_budget_plans plan LEFT JOIN simulation_tickets ticket
+                                  ON ticket.budget_plan_id=plan.id
+                            WHERE plan.plan_date=%s GROUP BY plan.id""",
+            (clock.date(),),
+        )
+
+    open_market(match["id"])
+    assert recommendation.run()["quality_status"] == "waiting_prediction"
+    assert ledger() == [("waiting_prediction", 0, 500, 0, 0)]
+    assert candidates()["status"] == "waiting_prediction"
+    assert (
+        client.get("/api/competition/decisions?include_pending=true").json()["decisions"][0][
+            "status"
+        ]
+        == "waiting_prediction"
+    )
+    assert all(
+        decision["status"] != "waiting_prediction"
+        for decision in client.get("/api/competition/decisions").json()["decisions"]
+    )
+
+    clock = clock.replace(hour=20, minute=30)
+    observed(pg, match)
+    first_prediction, _ = write(pg, prediction)
+    assert first_prediction
+    assert {row["match_id"] for row in candidates()["candidates"]} == {match["id"]}
+
+    feature_id = prediction["feature_snapshot_id"]
+    query(
+        pg,
+        "UPDATE match_feature_snapshots SET data_completeness_score=20 WHERE id=%s",
+        (feature_id,),
+    )
+    pg.commit()
+    assert recommendation.run()["quality_status"] == "insufficient_conditions"
+    assert ledger() == [("insufficient_conditions", 0, 500, 0, 0)]
+    query(
+        pg,
+        "UPDATE match_feature_snapshots SET data_completeness_score=80 WHERE id=%s",
+        (feature_id,),
+    )
+    pg.commit()
+
+    open_window = get_sporttery_sales_window(clock)
+    windows = iter((open_window, get_sporttery_sales_window(open_window.closes_at)))
+    with monkeypatch.context() as patcher:
+        patcher.setattr(recommendation, "get_sporttery_sales_window", lambda: next(windows))
+        assert recommendation.run()["quality_status"] == "not_due"
+    assert ledger() == [("insufficient_conditions", 0, 500, 0, 0)]
+
+    write_ticket = recommendation.store_simulation_ticket
+    writes = 0
+
+    def fail_second_ticket(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+        if writes == 2:
+            raise RuntimeError("fixture ticket insert interrupted")
+        return write_ticket(*args, **kwargs)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(recommendation, "store_simulation_ticket", fail_second_ticket)
+        with pytest.raises(RuntimeError, match="fixture ticket insert interrupted"):
+            recommendation.run()
+    assert writes == 2
+    assert ledger() == [("failed", 0, 500, 0, 0)]
+
+    start = Barrier(2, timeout=3)
+
+    def run_concurrently():
+        start.wait()
+        return recommendation.run()
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        futures = [workers.submit(run_concurrently) for _ in range(2)]
+        results = [future.result(timeout=10) for future in futures]
+    assert all(item["total_stake"] == 500 and item["tickets"] == 5 for item in results)
+    assert sum(bool(item.get("reused")) for item in results) == 1
+    assert ledger() == [("purchased", 500, 0, 5, 500)]
+
+    clock = clock.replace(minute=40)
+    late_code = f"周一{match['id'] % 1000:03d}"
+    late_id = query(
+        pg,
+        """INSERT INTO official_matches(business_date,official_match_code,source_match_id,league_name,
+                                         home_team_name,away_team_name,kickoff_time)
+           VALUES (%s,%s,%s,'固定联赛','临时主队','临时客队',timezone('Asia/Shanghai',now())+interval '3 hours')
+           RETURNING id""",
+        (business_now().date(), late_code, uuid4().hex),
+    )[0][0]
+    late = {**match, "id": late_id}
+    late_prediction = seed_prediction(pg, late)
+    open_market(late_id)
+    assert late_id not in {row["match_id"] for row in candidates()["candidates"]}
+    observed(pg, late)
+    write(pg, late_prediction)
+    assert {row["match_id"] for row in candidates()["candidates"]} == {match["id"], late_id}
+    assert recommendation.run()["reused"] is True
+    assert ledger() == [("purchased", 500, 0, 5, 500)]
+
+    notice = str(uuid4())
+    query(
+        pg,
+        """INSERT INTO sporttery_schedule_notices(source_url,content_sha256,published_at,evidence)
+           VALUES (%s,%s,now(),jsonb_build_object('kind','jc_fixture_change','state','withdrawn',
+                                                   'match_code',%s,'home','临时主队','away','临时客队'))""",
+        (f"fixture://{notice}", notice, late_code),
+    )
+    pg.commit()
+    assert query(pg, "SELECT match_status FROM official_matches WHERE id=%s", (late_id,)) == [
+        ("scheduled",)
+    ]
+    assert {row["match_id"] for row in candidates()["candidates"]} == {match["id"]}
+    clock = get_sporttery_sales_window(clock).closes_at
+    assert candidates()["status"] == "not_due"
+    assert candidates()["candidates"] == []
+    assert ledger() == [("purchased", 500, 0, 5, 500)]
+    query(
+        pg,
+        "UPDATE official_markets SET is_open=false WHERE match_id=ANY(%s)",
+        ([match["id"], late_id],),
+    )
+    pg.commit()
+
+    clock += timedelta(days=1)
+    while ledger():
+        clock += timedelta(days=1)
+    clock = get_sporttery_sales_window(clock).closes_at
+    assert recommendation.run()["quality_status"] == "abstained"
+    assert ledger() == [("abstained", 0, 500, 0, 0)]
 
 
 def test_internal_token_is_frozen():

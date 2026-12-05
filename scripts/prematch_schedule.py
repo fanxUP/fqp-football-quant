@@ -22,6 +22,22 @@ BATCH_SIZE = 24
 ACTIVE_STATES = ("scheduled", "selling", "not_started")
 PREMATCH_NOTICE_LOCK = (20261109, 1)
 PREMATCH_NOTICE_WRITE_LOCK_TIMEOUT = "45s"
+JC_FIXTURE_NOTICE_SUPERSEDED_SQL = """
+    COALESCE((
+        SELECT n.evidence->>'state'='withdrawn' OR (
+            n.evidence->>'state'='changed' AND n.evidence->>'kickoff' IS DISTINCT FROM
+            to_char(m.kickoff_time,'YYYY-MM-DD"T"HH24:MI:SS')
+        )
+        FROM sporttery_schedule_notices n
+        WHERE n.evidence->>'kind'='jc_fixture_change'
+          AND n.evidence->>'match_code'=m.official_match_code
+          AND n.evidence->>'home'=m.home_team_name AND n.evidence->>'away'=m.away_team_name
+          AND n.published_at<=statement_timestamp()
+          AND n.published_at>=((m.business_date-3)::timestamp AT TIME ZONE 'Asia/Shanghai')
+          AND n.published_at<((m.business_date+4)::timestamp AT TIME ZONE 'Asia/Shanghai')
+        ORDER BY n.published_at DESC,n.observed_at DESC LIMIT 1
+    ), false)
+"""
 
 
 def acquire_prematch_notice_write_lock(cur: Any) -> None:
@@ -131,7 +147,9 @@ class PredictionTask:
         }
 
 
-def due_prediction_tasks(conn: Any, now: datetime) -> tuple[list[PredictionTask], list[dict]]:
+def due_prediction_tasks(
+    conn: Any, now: datetime, *, fixture_date: date | None = None
+) -> tuple[list[PredictionTask], list[dict]]:
     """Read current schedule versions; old revisions never become executable by retry."""
     now = beijing_time(now)
     today = now.date()
@@ -164,8 +182,8 @@ def due_prediction_tasks(conn: Any, now: datetime) -> tuple[list[PredictionTask]
                  AND LOWER(COALESCE(m.match_status,''))=ANY(%s)
                ORDER BY m.kickoff_time, m.id, k.play_type, p.id""",
             (
-                today - timedelta(days=2),
-                today + timedelta(days=7),
+                fixture_date or today - timedelta(days=2),
+                fixture_date or today + timedelta(days=7),
                 now.replace(tzinfo=None),
                 list(ACTIVE_STATES),
             ),
@@ -371,23 +389,11 @@ def fence_scheduled_match(conn: Any, task: PredictionTask) -> None:
         # This makes the final schedule check linearizable with bulletin persistence.
         cur.execute("SELECT pg_advisory_xact_lock(%s, %s)", PREMATCH_NOTICE_LOCK)
         cur.execute(
-            """SELECT m.business_date FROM official_matches m
+            f"""SELECT m.business_date FROM official_matches m
                WHERE id=%s AND kickoff_time=%s AND kickoff_time>timezone('Asia/Shanghai', clock_timestamp())
                  AND source_match_id=%s AND home_team_name=%s AND away_team_name=%s
                  AND LOWER(COALESCE(match_status,''))=ANY(%s)
-                 AND NOT COALESCE((
-                    SELECT n.evidence->>'state'='withdrawn' OR
-                           (n.evidence->>'state'='changed' AND n.evidence->>'kickoff' IS DISTINCT FROM
-                            to_char(m.kickoff_time,'YYYY-MM-DD"T"HH24:MI:SS'))
-                    FROM sporttery_schedule_notices n
-                    WHERE n.evidence->>'kind'='jc_fixture_change'
-                      AND n.evidence->>'match_code'=m.official_match_code
-                      AND n.evidence->>'home'=m.home_team_name AND n.evidence->>'away'=m.away_team_name
-                      AND n.published_at<=clock_timestamp()
-                      AND n.published_at>=((m.business_date-3)::timestamp AT TIME ZONE 'Asia/Shanghai')
-                      AND n.published_at<((m.business_date+4)::timestamp AT TIME ZONE 'Asia/Shanghai')
-                    ORDER BY n.published_at DESC,n.observed_at DESC LIMIT 1
-                 ), false)
+                 AND NOT ({JC_FIXTURE_NOTICE_SUPERSEDED_SQL})
                FOR SHARE NOWAIT""",
             (
                 task.match_id,

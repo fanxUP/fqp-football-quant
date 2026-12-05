@@ -10,6 +10,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from apps.backend.src.services.pipeline_status import JOB_DEFINITIONS
+from scripts.jobs import run_model_prediction, run_scheduler
 from scripts.jobs.run_scheduler import (
     MODEL_PREDICTION_CRON,
     MONTHLY_REPORT_CHECK_CRON,
@@ -376,7 +377,30 @@ def test_scheduler_dispatches_only_due_predictions_each_minute():
 
     assert MODEL_PREDICTION_CRON == {"minute": "*"}
     assert "**MODEL_PREDICTION_CRON" in source
-    assert ").run_due()" in source
+    assert "_run_scheduled_prediction," in source
+
+
+@pytest.mark.parametrize(
+    ("prediction_result", "refresh_expected"),
+    [
+        ({"status": "ok", "predictions": 12}, True),
+        ({"status": "ok", "predictions": 0, "output_groups_completed": 1}, True),
+        ({"status": "ok", "predictions": 0, "due": 0}, False),
+        ({"status": "error", "predictions": 0}, False),
+        ({"status": "skipped", "reason": "prediction_execution_in_progress"}, False),
+    ],
+)
+def test_scheduler_refreshes_recommendations_after_committed_predictions(
+    monkeypatch, prediction_result, refresh_expected
+):
+    predict = MagicMock(return_value=prediction_result)
+    refresh = MagicMock()
+    monkeypatch.setattr(run_model_prediction, "run_due", predict)
+    monkeypatch.setattr(run_scheduler, "_run_recommendation_catchup", refresh)
+
+    assert run_scheduler._run_scheduled_prediction() == prediction_result
+    predict.assert_called_once_with()
+    assert refresh.call_count == int(refresh_expected)
 
 
 def test_scheduler_retries_periodic_reports_after_daily_reports_can_complete():
@@ -644,9 +668,11 @@ def test_scheduler_catches_up_missing_daily_recommendation_after_cutoff():
 
 def test_scheduler_does_not_duplicate_terminal_daily_decision():
     now = datetime.fromisoformat("2026-07-14T17:00:00+08:00")
+    closed_at = now.replace(hour=22)
 
     assert _should_run_recommendation_catchup(now, decision_status="purchased") is False
-    assert _should_run_recommendation_catchup(now, decision_status="abstained") is False
+    assert _should_run_recommendation_catchup(closed_at, decision_status="abstained") is False
+    assert _should_run_recommendation_catchup(now, decision_status="abstained") is True
 
 
 def test_scheduler_waits_for_daily_recommendation_cutoff():

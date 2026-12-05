@@ -1,4 +1,4 @@
-"""Persistence for the Agent's daily buy-or-abstain decision."""
+"""Persistence for the Agent's daily recommendation decision."""
 
 from __future__ import annotations
 
@@ -7,7 +7,8 @@ from typing import Any
 
 from scripts.competition_storage import AGENT_DAILY_BUDGET
 
-DECISION_STATUSES = {"purchased", "abstained", "failed"}
+TERMINAL_DECISION_STATUSES = {"purchased", "abstained", "failed"}
+DECISION_STATUSES = TERMINAL_DECISION_STATUSES | {"waiting_prediction", "insufficient_conditions"}
 
 
 def _iso(value: Any) -> str | None:
@@ -22,6 +23,8 @@ def upsert_agent_daily_decision(
     status: str,
     total_stake: float,
     reason: str,
+    *,
+    commit: bool = True,
 ) -> None:
     """Store a single auditable decision for the business date."""
     if status not in DECISION_STATUSES:
@@ -30,7 +33,7 @@ def upsert_agent_daily_decision(
     with conn.cursor() as cur:
         cur.execute(
             """
-            INSERT INTO daily_budget_plans (
+            INSERT INTO daily_budget_plans AS plan (
                 plan_date, total_budget, suggested_stake, unused_budget,
                 risk_mode, reason, status, created_at, updated_at
             ) VALUES (
@@ -44,6 +47,18 @@ def upsert_agent_daily_decision(
                 reason = EXCLUDED.reason,
                 status = EXCLUDED.status,
                 updated_at = now()
+            WHERE (plan.status, plan.suggested_stake, plan.reason)
+                  IS DISTINCT FROM (EXCLUDED.status, EXCLUDED.suggested_stake, EXCLUDED.reason)
+              AND (
+                  EXCLUDED.status <> 'failed'
+                  OR (
+                      COALESCE(plan.status, '') NOT IN ('purchased', 'abstained')
+                      AND COALESCE(plan.suggested_stake, 0) = 0
+                      AND NOT EXISTS (
+                          SELECT 1 FROM simulation_tickets st WHERE st.budget_plan_id = plan.id
+                      )
+                  )
+              )
             """,
             {
                 "decision_date": decision_date,
@@ -54,11 +69,14 @@ def upsert_agent_daily_decision(
                 "status": status,
             },
         )
-    conn.commit()
+    if commit:
+        conn.commit()
 
 
-def list_agent_daily_decisions(conn: Any, limit: int = 14) -> list[dict[str, Any]]:
-    """Return recent terminal decisions, newest first."""
+def list_agent_daily_decisions(
+    conn: Any, limit: int = 14, *, include_pending: bool = False
+) -> list[dict[str, Any]]:
+    """Return recent daily decision states, newest first."""
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -82,11 +100,16 @@ def list_agent_daily_decisions(conn: Any, limit: int = 14) -> list[dict[str, Any
                        ELSE 'none'
                    END AS decision_type
             FROM daily_budget_plans
-            WHERE status IN ('purchased', 'abstained', 'failed')
+            WHERE status = ANY(%(statuses)s)
             ORDER BY plan_date DESC
             LIMIT %(limit)s
             """,
-            {"limit": limit},
+            {
+                "limit": limit,
+                "statuses": sorted(
+                    DECISION_STATUSES if include_pending else TERMINAL_DECISION_STATUSES
+                ),
+            },
         )
         rows = cur.fetchall()
     return [

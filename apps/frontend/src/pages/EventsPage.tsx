@@ -10,7 +10,7 @@ import Skeleton from '../shared/components/Skeleton';
 import EmptyState from '../shared/components/EmptyState';
 import MatchDetailDrawer from '../shared/components/MatchDetailDrawer';
 import TeamName from '../shared/components/TeamName';
-import { statusLabel } from '../shared/constants';
+import { matchResultStatusLabel, matchSaleStatusLabel, matchStatusLabel } from '../shared/constants';
 import LeagueCenter from '../features/league-center/LeagueCenter';
 import { useEventCenterState } from '../features/league-center/state';
 
@@ -130,14 +130,15 @@ function OfficialEvents() {
     {
       key: 'match_status',
       title: '状态',
-      width: '80px',
-      render: (v) => {
-        const s = String(v);
-        const map: Record<string, 'ok' | 'warning' | 'error' | 'info' | 'disabled'> = {
-          Selling: 'ok', Settled: 'info', Finished: 'info',
-        };
-        return <StatusBadge status={map[s] || 'disabled'} label={statusLabel(s)} />;
-      },
+      width: '180px',
+      render: (v, row) => (
+        <div style={{ display: 'grid', gap: '4px', justifyItems: 'start' }}>
+          <StatusBadge status={row.status_note ? 'warning' : 'info'} label={matchStatusLabel(String(v))} />
+          {row.status_note && <small>{row.status_note}</small>}
+          {row.sale_status && <small>销售记录 · {matchSaleStatusLabel(row.sale_status)}</small>}
+          {row.result_status && row.result_status !== 'missing' && <small>{matchResultStatusLabel(row.result_status)}</small>}
+        </div>
+      ),
     },
   ];
 

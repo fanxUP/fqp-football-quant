@@ -23,6 +23,17 @@ describe('api client GET request coalescing', () => {
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/predictions?limit=200&include_summary=false', '/api/predictions?summary_only=true']);
   });
 
+  it('sends zero for a ticket count and preserves ticket page offsets', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ tickets: [], total: 83 }) });
+    vi.stubGlobal('fetch', fetchMock);
+    await api.tickets({ status: 'generated', limit: 0 });
+    await api.tickets({ limit: 20, offset: 40 });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/tickets?status=generated&limit=0',
+      '/api/tickets?limit=20&offset=40',
+    ]);
+  });
+
   it('shares an in-flight GET request and allows a fresh request after completion', async () => {
     let resolveFetch: ((response: unknown) => void) | undefined;
     const fetchMock = vi.fn(() => new Promise((resolve) => {

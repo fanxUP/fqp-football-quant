@@ -218,7 +218,11 @@ def test_isolated_postgres_late_addition_retries_and_withdrawal():
         conn.commit()
         quote = current_official_quote(conn, mid, "spf", f"{business_date.isoformat()} 21:00")
         assert len(quote) == 3 and {row[3].minute for row in quote} == {56}
-        tasks, manifest = due_prediction_tasks(conn, now)
+        assert due_prediction_tasks(conn, now, fixture_date=business_date - timedelta(days=1)) == (
+            [],
+            [],
+        )
+        tasks, manifest = due_prediction_tasks(conn, now, fixture_date=business_date)
         assert len(tasks) == 1
         assert manifest[0]["timing"] == "added_after_target"
         assert manifest[0]["target_at"] == f"{business_date.isoformat()}T20:30:00+08:00"

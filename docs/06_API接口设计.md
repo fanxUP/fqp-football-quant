@@ -10,14 +10,15 @@
 - GET /api/v1/official/matches/{match_id}/odds-snapshots
 
 ### 模型预测
-- POST /api/v1/models/predict/date/{date}
+- POST /api/v1/models/predict/date/{date}。日期须为北京时间当前业务日，按体彩业务归属执行已到排程时间的预测。
 - GET /api/v1/models/predictions?match_id=xxx
 - GET /api/v1/models/versions
 
 ### 推荐引擎
-- POST /api/v1/recommendations/generate?date=YYYY-MM-DD
-- GET /api/v1/recommendations/daily?date=YYYY-MM-DD
+- POST /api/v1/recommendations/generate?date=YYYY-MM-DD。默认北京时间当前业务日，仅支持当前业务日。预测和推荐的 POST 请求默认 `dry_run=true`，只校验日期，传 `false` 才执行。
+- GET /api/v1/recommendations/daily?date=YYYY-MM-DD。按预算日期查询已留存的票单，未关联预算的旧票单按北京时间创建日归档。省略日期则查询当天。
 - POST /api/v1/recommendations/{ticket_id}/invalidate
+- GET /api/v1/tickets?status=generated&limit=20&offset=0。该接口和每日推荐查询的 `total` 都是分页前的匹配总数，`limit=0` 只返回总数。
 
 ### 实票
 - POST /api/v1/real-tickets/upload

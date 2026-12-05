@@ -12,8 +12,8 @@ catalog.mockResolvedValue({
       source: 'official', source_row_id: 101, source_match_code: '周五001',
       competition_season_id: null, home_team_id: null, away_team_id: null,
       league_name: '英超', home_team_name: '阿森纳', away_team_name: '切尔西',
-      kickoff_time: '2026-08-15T19:30:00', match_status: 'Selling',
-      ft_home_goals: null, ft_away_goals: null,
+      kickoff_time: '2026-08-15T19:30:00', match_status: 'scheduled',
+      sale_status: 'paused', result_status: 'missing', ft_home_goals: null, ft_away_goals: null,
     },
   ],
 });
@@ -41,6 +41,8 @@ describe('EventsPage', () => {
     expect(await screen.findByText(/仅展示有官方体彩编号的中国竞彩网比赛/)).toBeInTheDocument();
     expect(screen.getByText('体彩官方')).toBeInTheDocument();
     expect(screen.getByText('阿森纳')).toBeInTheDocument();
+    expect(screen.getByText('待开赛')).toBeInTheDocument();
+    expect(screen.getByText('销售记录 · 暂停销售')).toBeInTheDocument();
     expect(screen.queryByText('无体彩编号')).not.toBeInTheDocument();
   });
 

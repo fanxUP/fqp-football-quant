@@ -16,7 +16,7 @@ import logging
 import math
 import uuid
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -965,12 +965,12 @@ def run(match_id: int | None = None, dry_run: bool = False) -> dict[str, Any]:
         return _run_owned(conn, match_id=match_id, dry_run=dry_run)
 
 
-def run_due() -> dict[str, Any]:
+def run_due(*, fixture_date: date | None = None) -> dict[str, Any]:
     """Run only the due Beijing schedule, including newly confirmed late additions."""
     with prediction_execution() as conn:
         if conn is None:
             return {"status": "skipped", "reason": "prediction_execution_in_progress"}
-        tasks, manifest = due_prediction_tasks(conn, business_now())
+        tasks, manifest = due_prediction_tasks(conn, business_now(), fixture_date=fixture_date)
         if not tasks:
             return {"status": "ok", "predictions": 0, "due": 0}
         return _run_owned(

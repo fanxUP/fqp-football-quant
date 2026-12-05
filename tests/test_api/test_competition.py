@@ -13,7 +13,7 @@ def test_decisions_endpoint_returns_recent_agent_decisions(monkeypatch):
     monkeypatch.setattr(
         competition,
         "list_agent_daily_decisions",
-        lambda conn, limit: expected,
+        lambda conn, limit, include_pending: expected,
     )
 
     assert competition.get_agent_daily_decisions(limit=14) == {

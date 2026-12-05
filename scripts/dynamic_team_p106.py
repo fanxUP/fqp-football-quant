@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import math
 import uuid
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -669,8 +670,8 @@ def _validate_fixture_set(
         raise ValueError("target_fixtures must be a non-empty sequence")
     if any(not isinstance(fixture, DynamicTeamFixture) for fixture in fixtures):
         raise ValueError("every target fixture must use the P111 DynamicTeamFixture contract")
-    match_ids = [_positive_int(fixture.match_id, "fixture match_id") for fixture in fixtures]
-    if len(set(match_ids)) != len(match_ids):
+    match_ids = {_positive_int(fixture.match_id, "fixture match_id") for fixture in fixtures}
+    if len(match_ids) != len(fixtures):
         raise ValueError("target fixture match IDs must be unique")
     as_of_values = {
         _naive_datetime(fixture.prediction_as_of, "prediction_as_of") for fixture in fixtures
@@ -681,12 +682,11 @@ def _validate_fixture_set(
         raise ValueError("market snapshot IDs must be supplied by target match")
     if any(type(match_id) is not int for match_id in market_snapshot_ids_by_match):
         raise ValueError("market snapshot map keys must be integer match IDs")
-    if set(market_snapshot_ids_by_match) != set(match_ids):
-        raise ValueError("market snapshot map must exactly match target fixtures")
+    if not set(market_snapshot_ids_by_match).issubset(match_ids):
+        raise ValueError("market snapshot map contains a match outside target fixtures")
     normalized: dict[int, dict[str, int]] = {}
     all_snapshot_ids: list[int] = []
-    for match_id in match_ids:
-        raw = market_snapshot_ids_by_match[match_id]
+    for match_id, raw in market_snapshot_ids_by_match.items():
         if not isinstance(raw, Mapping) or set(raw) != set(_OPTIONS):
             raise ValueError(f"match {match_id} requires exactly SPF options 3, 1, and 0")
         ids = {option: _positive_int(raw[option], "odds snapshot ID") for option in _OPTIONS}
@@ -706,7 +706,6 @@ def _load_market_snapshots(
     *,
     fixtures: Sequence[DynamicTeamFixture],
     snapshot_ids_by_match: Mapping[int, Mapping[str, int]],
-    prediction_as_of: datetime,
 ) -> dict[int, _LoadedMarket]:
     match_ids = [fixture.match_id for fixture in fixtures]
     all_snapshot_ids = sorted(
@@ -718,13 +717,15 @@ def _load_market_snapshots(
             (match_ids,),
         )
         stored_matches = {int(row[0]): row[1] for row in cursor.fetchall()}
-        cursor.execute(
-            """SELECT id, match_id, play_type, option_code, sp_value, snapshot_time,
-                      market_id, raw_hash, is_open, created_at
-               FROM official_odds_snapshots WHERE id = ANY(%s)""",
-            (all_snapshot_ids,),
-        )
-        snapshot_rows = cursor.fetchall()
+        snapshot_rows = []
+        if all_snapshot_ids:
+            cursor.execute(
+                """SELECT id, match_id, play_type, option_code, sp_value, snapshot_time,
+                          market_id, raw_hash, is_open, created_at
+                   FROM official_odds_snapshots WHERE id = ANY(%s)""",
+                (all_snapshot_ids,),
+            )
+            snapshot_rows = cursor.fetchall()
     if set(stored_matches) != set(match_ids):
         raise ValueError("one or more target matches are missing from official_matches")
     for fixture in fixtures:
@@ -742,6 +743,8 @@ def _load_market_snapshots(
     loaded: dict[int, _LoadedMarket] = {}
     for fixture in fixtures:
         match_id = fixture.match_id
+        if match_id not in snapshot_ids_by_match:
+            continue
         as_of = _naive_datetime(fixture.prediction_as_of, "prediction_as_of")
         odds: dict[str, float] = {}
         odds_text: dict[str, str] = {}
@@ -818,57 +821,59 @@ def _prediction_rows(
     *,
     model_version_id: int,
     prediction: Mapping[str, Any],
-    market: _LoadedMarket,
+    market: _LoadedMarket | None,
 ) -> list[dict[str, Any]]:
     probabilities = prediction["spf_probabilities"]
-    market_probabilities = normalize_probabilities(market.odds)
-    if set(probabilities) != set(_OPTIONS) or set(market_probabilities) != set(_OPTIONS):
-        raise ValueError("P111 output and P106 market baseline must contain SPF 3/1/0")
+    market_probabilities = normalize_probabilities(market.odds) if market is not None else {}
+    if set(probabilities) != set(_OPTIONS) or (
+        market is not None and set(market_probabilities) != set(_OPTIONS)
+    ):
+        raise ValueError("P111 output and any supplied market baseline must contain SPF 3/1/0")
     if not math.isclose(math.fsum(probabilities.values()), 1.0, abs_tol=1e-9):
         raise ValueError("P111 SPF probability vector is not normalized")
     rows = []
     for option in _OPTIONS:
         probability = float(probabilities[option])
-        market_probability = float(market_probabilities[option])
-        price = market.odds[option]
-        if (
-            any(not math.isfinite(value) for value in (probability, market_probability))
-            or not 0.0 <= probability <= 1.0
-            or not 0.0 <= market_probability <= 1.0
-        ):
-            raise ValueError("P111 or proportional market probability is non-finite")
-        rows.append(
-            {
-                "match_id": int(prediction["match_id"]),
-                "model_version_id": model_version_id,
-                "odds_snapshot_id": market.snapshot_ids[option],
-                "feature_snapshot_id": None,
-                "predict_time": _p106_timestamp_text(
-                    prediction["prediction_as_of"], "prediction_as_of"
-                ),
-                "play_type": "spf",
-                "option_code": option,
-                "raw_model_probability": probability,
-                "model_probability": probability,
-                "market_probability": market_probability,
-                "adjusted_probability": probability,
-                "fair_odds": safe_fair_odds(probability),
-                "ev": probability * price - 1.0,
-                "break_even_probability": 1.0 / price,
-                "market_edge": probability - market_probability,
-                "breakeven_edge": probability - 1.0 / price,
-                "validation_status": "invalid",
-                "validation_errors": ["research_only_shadow_not_publishable"],
-                "calculation_version": CALCULATION_VERSION,
-                "uncertainty_reason": {
-                    "rollout_mode": "shadow",
-                    "candidate_sha256": prediction["candidate_sha256"],
-                    "prediction_context_sha256": prediction["prediction_context_sha256"],
-                    "home_team_coverage": prediction["home_team_coverage"],
-                    "away_team_coverage": prediction["away_team_coverage"],
-                },
-            }
-        )
+        if not 0.0 <= probability <= 1.0:
+            raise ValueError("P111 SPF probability is outside 0 through 1")
+        row = {
+            "match_id": int(prediction["match_id"]),
+            "model_version_id": model_version_id,
+            "feature_snapshot_id": None,
+            "predict_time": _p106_timestamp_text(
+                prediction["prediction_as_of"], "prediction_as_of"
+            ),
+            "play_type": "spf",
+            "option_code": option,
+            "raw_model_probability": probability,
+            "model_probability": probability,
+            "adjusted_probability": probability,
+            "fair_odds": safe_fair_odds(probability),
+            "validation_status": "invalid",
+            "validation_errors": ["research_only_shadow_not_publishable"],
+            "calculation_version": CALCULATION_VERSION,
+            "uncertainty_reason": {
+                "rollout_mode": "shadow",
+                "candidate_sha256": prediction["candidate_sha256"],
+                "prediction_context_sha256": prediction["prediction_context_sha256"],
+                "home_team_coverage": prediction["home_team_coverage"],
+                "away_team_coverage": prediction["away_team_coverage"],
+            },
+        }
+        if market is not None:
+            market_probability = market_probabilities[option]
+            if not 0.0 <= market_probability <= 1.0:
+                raise ValueError("proportional market probability is outside 0 through 1")
+            price = market.odds[option]
+            row.update(
+                odds_snapshot_id=market.snapshot_ids[option],
+                market_probability=market_probability,
+                ev=probability * price - 1.0,
+                break_even_probability=1.0 / price,
+                market_edge=probability - market_probability,
+                breakeven_edge=probability - 1.0 / price,
+            )
+        rows.append(row)
     return rows
 
 
@@ -888,6 +893,8 @@ def run_dynamic_team_p106_shadow(
 ) -> dict[str, Any]:
     """Fit and store one inactive P111 candidate through existing P106 storage.
 
+    Omit a fixture from market_snapshot_ids_by_match when no coherent quote is
+    available. Every supplied vector must pass the existing point-in-time checks.
     This performs no provider or scheduler work. Invoke only with an isolated
     research database: P106 completed groups are intentionally visible in
     generic prediction views even while their model version is inactive.
@@ -929,7 +936,6 @@ def run_dynamic_team_p106_shadow(
             conn,
             fixtures=fixtures,
             snapshot_ids_by_match=snapshot_ids,
-            prediction_as_of=prediction_as_of,
         )
     finally:
         # Market validation is a read-only transaction; keep retries on the same
@@ -939,7 +945,7 @@ def run_dynamic_team_p106_shadow(
         match_id: _prediction_rows(
             model_version_id=0,
             prediction=prediction,
-            market=markets[match_id],
+            market=markets.get(match_id),
         )
         for match_id, prediction in predictions_by_match.items()
     }
@@ -956,11 +962,11 @@ def run_dynamic_team_p106_shadow(
         for row in rows:
             row["model_version_id"] = model_version_id
 
-    fixture_inputs = []
+    fixture_inputs = {}
     for fixture in sorted(fixtures, key=lambda item: item.match_id):
         match_id = fixture.match_id
         prediction = predictions_by_match[match_id]
-        market = markets[match_id]
+        market = markets.get(match_id)
         context = {
             "competition_id": fixture.competition_id,
             "competition_season_id": fixture.competition_season_id,
@@ -977,26 +983,30 @@ def run_dynamic_team_p106_shadow(
                 _naive_datetime(fixture.venue_evidence_available_at, "venue available_at")
             ),
         }
-        fixture_inputs.append(
-            {
-                "match_id": match_id,
-                "fixture_context": context,
-                "prediction_as_of": prediction["prediction_as_of"],
-                "prediction_context_sha256": prediction["prediction_context_sha256"],
-                "prediction_sha256": prediction["prediction_sha256"],
-                "odds_by_option": market.odds_text,
-                "odds_snapshot_ids": market.snapshot_ids,
-                "odds_snapshot_times": {
+        fixture_input = {
+            "match_id": match_id,
+            "fixture_context": context,
+            "prediction_as_of": prediction["prediction_as_of"],
+            "prediction_context_sha256": prediction["prediction_context_sha256"],
+            "prediction_sha256": prediction["prediction_sha256"],
+            "market_status": "unavailable",
+        }
+        if market is not None:
+            fixture_input.update(
+                market_status="available",
+                odds_by_option=market.odds_text,
+                odds_snapshot_ids=market.snapshot_ids,
+                odds_snapshot_times={
                     option: _datetime_text(value) for option, value in market.snapshot_times.items()
                 },
-                "odds_snapshot_created_at": {
+                odds_snapshot_created_at={
                     option: _datetime_text(value)
                     for option, value in market.snapshot_created_at.items()
                 },
-            }
-        )
+            )
+        fixture_inputs[match_id] = fixture_input
     input_manifest = {
-        "schema_version": "p111.dynamic-team-p106-input/v1",
+        "schema_version": "p111.dynamic-team-p106-input/v2",
         "rollout_mode": "shadow",
         "model_name": MODEL_NAME,
         "candidate_sha256": model.candidate_sha256,
@@ -1016,7 +1026,7 @@ def run_dynamic_team_p106_shadow(
             [fixture.match_id, "spf"]
             for fixture in sorted(fixtures, key=lambda item: item.match_id)
         ],
-        "fixtures": fixture_inputs,
+        "fixtures": list(fixture_inputs.values()),
     }
     model_manifest = [artifact_identity]
     source_root = Path(__file__).resolve().parents[1]
@@ -1038,7 +1048,7 @@ def run_dynamic_team_p106_shadow(
         group_ids: list[str] = []
         for fixture in fixtures:
             match_id = fixture.match_id
-            market = markets[match_id]
+            fixture_input = fixture_inputs[match_id]
             prediction = predictions_by_match[match_id]
             group_id = store_prediction_group(
                 conn,
@@ -1053,11 +1063,8 @@ def run_dynamic_team_p106_shadow(
                     ),
                     "expected_options": list(_OPTIONS),
                     "score_matrix": prediction["score_matrix"],
-                    "odds_snapshot_ids": market.snapshot_ids,
-                    "odds_snapshot_times": {
-                        option: _datetime_text(value)
-                        for option, value in market.snapshot_times.items()
-                    },
+                    "odds_snapshot_ids": fixture_input.get("odds_snapshot_ids"),
+                    "odds_snapshot_times": fixture_input.get("odds_snapshot_times"),
                     "artifact_identity": artifact_identity,
                     "provenance_status": "complete",
                 },
@@ -1103,6 +1110,7 @@ def run_dynamic_team_p106_shadow(
         "projection_sha256": projection.projection_sha256,
         "group_ids": group_ids,
         "prediction_count": len(group_ids),
+        "market_match_count": len(markets),
     }
 
 
@@ -1114,8 +1122,8 @@ def evaluate_dynamic_team_p106_shadow(
 ) -> dict[str, Any]:
     """Replay settled P111 groups with P106's evaluator and research storage.
 
-    Pending official results remain unevaluated: the P106 replay evaluator
-    refuses to produce a report when no settled paired observation exists.
+    Compare each settled forecast with its training season's outcome frequency.
+    Market comparisons use only settled forecasts with a complete frozen quote.
     """
     if getattr(conn, "autocommit", False) is True:
         raise ValueError("P111 evaluation storage requires autocommit=False")
@@ -1164,18 +1172,68 @@ def evaluate_dynamic_team_p106_shadow(
         raise ValueError("P111 model version is not an inactive shadow candidate")
 
     from scripts.backtest_engine import (
+        _research_metric_summary,
+        _research_paired_metric_comparison,
         evaluate_prediction_replay,
         store_research_evaluation_run,
     )
+    from scripts.evaluation_metrics import compute_match_metrics
 
-    report = evaluate_prediction_replay(conn, normalized_run_id)
-    if report.get("official_prediction_writes") != 0 or not report.get("predictions"):
+    report = evaluate_prediction_replay(conn, normalized_run_id, allow_missing_market=True)
+    predictions = report["predictions"]
+    if report.get("official_prediction_writes") != 0 or not predictions:
         raise ValueError("P106 replay did not return read-only P111 research observations")
+    expected_artifact = build_model_artifact_identity(model_version_id, MODEL_NAME, parameters)
     if any(
-        item.get("artifact_identity", {}).get("model_name") != MODEL_NAME
-        for item in report["predictions"]
+        item["model_version_id"] != model_version_id
+        or item["model_name"] != MODEL_NAME
+        or item["model_is_active"] is not False
+        or item["artifact_identity"] != expected_artifact
+        for item in predictions
     ):
-        raise ValueError("P106 replay returned a non-P111 model identity")
+        raise ValueError("P106 replay returned an identity other than the inactive P111 model")
+    try:
+        training_manifest = load_training_manifest(conn, model_version_id)
+    finally:
+        conn.rollback()
+    if training_manifest is None or not training_manifest["included"]:
+        raise ValueError("P111 replay requires its immutable season training manifest")
+    training_digest = training_manifest["sha256"]
+    if training_digest != parameters.get("training_manifest_sha256"):
+        raise ValueError("P111 replay training manifest does not match its artifact")
+
+    samples = training_manifest["included"]
+    counts: Counter[str] = Counter()
+    for sample in samples:
+        home, away = sample["home_goals"], sample["away_goals"]
+        counts["3" if home > away else "1" if home == away else "0"] += 1
+    frequency = {
+        option: (counts[option] + 1) / (len(samples) + len(_OPTIONS)) for option in _OPTIONS
+    }
+    for item in predictions:
+        scored = compute_match_metrics(frequency, {}, item["actual_result"], "training_frequency")
+        item["metrics"]["training_frequency"] = {
+            name: scored[name] for name in ("brier_score", "log_loss", "rps")
+        }
+
+    market_pairs = [item for item in predictions if item["market_probabilities"] is not None]
+    report["training_frequency_baseline"] = {
+        "training_match_count": len(samples),
+        "training_manifest_sha256": training_digest,
+        "probabilities": frequency,
+    }
+    report["metrics"].update(
+        training_frequency=_research_metric_summary(
+            [item["metrics"]["training_frequency"] for item in predictions]
+        ),
+        paired_model_training_frequency=_research_paired_metric_comparison(
+            predictions, right_name="training_frequency"
+        ),
+        model_on_market_sample=_research_metric_summary(
+            [item["metrics"]["model"] for item in market_pairs]
+        ),
+        paired_model_market=_research_paired_metric_comparison(market_pairs),
+    )
     evaluation_run_id = store_research_evaluation_run(conn, report, name=name)
     return {
         "status": "evaluated",

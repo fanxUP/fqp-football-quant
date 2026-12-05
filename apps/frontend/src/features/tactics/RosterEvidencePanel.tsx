@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { api } from '../../core/apiClient';
-import type { MatchDetailSections, MatchDetailLineup } from '../../core/types';
+import type { MatchDetailSections, MatchDetailLineup, MatchDetailTeam } from '../../core/types';
 import { formatTimestamp } from '../../shared/utils';
 import useManualEvidence from '../../pages/useManualEvidence';
 import ReadEvidenceStatus from '../../pages/ReadEvidenceStatus';
@@ -54,10 +54,15 @@ function hasTime(value?: string | null) { return formatRosterTime(value) !== '�
 function lineupType(value?: string | null) {
   return value === 'confirmed' ? '来源标记为确认首发' : value === 'predicted' ? '预估名单' : value === 'historical' ? '历史阵容' : `类型未知${value ? `（${value}）` : ''}`;
 }
-function TeamRoster({ lineup, name, matchId, teamId, selectedId, onSelect }: {lineup: MatchDetailLineup | null; name: string; matchId: number; teamId: number | null; selectedId: number | null; onSelect: (id: number) => void}) {
-  if (!lineup) return <section className="te-team"><h3>{name}</h3><p>尚无阵容快照</p><p>可靠首发证据不足，请等待采集或核验。</p></section>;
+function TeamRoster({ lineup, name, matchId, team, selectedId, onSelect }: {lineup: MatchDetailLineup | null; name: string; matchId: number; team: MatchDetailTeam; selectedId: number | null; onSelect: (id: number) => void}) {
+  if (!lineup) {
+    let reason = '可靠首发证据不足，请等待采集或核验。';
+    if (team.identity_status === 'ambiguous') reason = '球队身份有冲突，阵容与伤停待核实。';
+    if (team.identity_status === 'unresolved') reason = '球队身份待匹配，阵容与伤停待核实。';
+    return <section className="te-team"><h3>{name}</h3><p>尚无阵容快照</p><p>{reason}</p></section>;
+  }
   const starters = lineup.players.filter(player => player.is_starting);
-  const verifiable = lineup.lineup_type === 'confirmed' && starters.length === 11 && !!lineup.source?.trim() && hasTime(lineup.snapshot_time) && positive(lineup.snapshot_id) && lineup.match_id === matchId && lineup.team_id === teamId;
+  const verifiable = lineup.lineup_type === 'confirmed' && starters.length === 11 && !!lineup.source?.trim() && hasTime(lineup.snapshot_time) && positive(lineup.snapshot_id) && lineup.match_id === matchId && lineup.team_id === team.id;
   const selected = lineup.players.find(player => player.player_id === selectedId);
   return <section className="te-team"><h3>{name}</h3>
     <p className="te-type">{lineupType(lineup.lineup_type)} · {starters.length}/11</p>
@@ -101,7 +106,7 @@ function RosterQuery({matchId}:{matchId:number}) {
         <p role="status">{selected ? `已选择${selected.side==='home'?'主队':'客队'}球员：${selectedPlayer?.name_cn || selectedPlayer?.name_en || '姓名未知'}` : '尚未选择球员'}</p>
         {selectedPlayer && <dl className="te-provenance" aria-label="场景球员摘要"><dt>所选位置</dt><dd>{selectedPlayer.position || selectedPlayer.primary_position || '未知'}</dd><dt>所选角色</dt><dd>{selectedPlayer.tactical_role || '未知'}</dd><dt>名单身份</dt><dd>{selectedPlayer.is_starting?'首发':selectedPlayer.is_substitute?'替补（仅二维名单）':'其他（仅二维名单）'}</dd></dl>}
       </section>
-      <div className="te-rosters">{(['home','away'] as const).map(side=><TeamRoster key={side} lineup={data.lineups[side]} matchId={matchId} teamId={data.teams[side].id} name={side==='home'?data.match.home_team_name:data.match.away_team_name} selectedId={selected?.side===side?selected.playerId:null} onSelect={id=>choose(side,id)}/>)}</div>
+      <div className="te-rosters">{(['home','away'] as const).map(side=><TeamRoster key={side} lineup={data.lineups[side]} matchId={matchId} team={data.teams[side]} name={side==='home'?data.match.home_team_name:data.match.away_team_name} selectedId={selected?.side===side?selected.playerId:null} onSelect={id=>choose(side,id)}/>)}</div>
       <section className="te-injuries"><h3>球队伤停情报</h3>
         <p>{data.availability_scope==='latest_per_player_team' ? '球队最新状态，不代表该场比赛赛前伤停；每位球员仅保留最新记录。' : '旧接口未提供伤停去重范围，不能确认历史记录是否已恢复。'}</p>
         <p>每队最多 {data.availability_limit_per_team ?? '未知'} 条；列表受采集覆盖和读取上限限制。空列表不代表全员健康。</p>

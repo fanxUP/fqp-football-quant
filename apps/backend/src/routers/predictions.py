@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Path, Query
+from pydantic import BeforeValidator
 
 from apps.backend.src.db import get_db
 from apps.backend.src.model_catalog import CATALOG_VERSION, MODEL_CODES, public_metadata
+from scripts.business_time import business_timezone, business_today
 from scripts.calibration_review import (
     MANUAL_REVIEW_IMPROVEMENT_THRESHOLD,
     MANUAL_REVIEW_SAMPLE_THRESHOLD,
@@ -284,16 +287,30 @@ def get_live_recommendations(
     }
 
 
-@router.post("/api/models/predict/date/{date}")
-def predict_models_for_date(date: str, dry_run: bool = Query(True)):
-    """Compatibility endpoint for documented model prediction trigger."""
-    if dry_run:
-        return {"status": "dry_run", "date": date}
-    from scripts.jobs.run_model_prediction import run
+def _parse_iso_date(value: str) -> date:
+    day = date.fromisoformat(value)
+    if day.isoformat() != value:
+        raise ValueError("日期格式必须为 YYYY-MM-DD")
+    return day
 
-    result = run(dry_run=False)
-    result["date"] = date
-    return result
+
+_IsoDate = Annotated[date, BeforeValidator(_parse_iso_date)]
+
+
+def _require_current_date(requested: date | None, today: date) -> None:
+    if requested is not None and requested != today:
+        raise HTTPException(422, detail=f"仅支持当前业务日 {today.isoformat()}")
+
+
+@router.post("/api/models/predict/date/{date}")
+def predict_models_for_date(date: _IsoDate, dry_run: bool = Query(True)):
+    """Run due predictions only for fixtures on today's official business date."""
+    _require_current_date(date, business_today())
+    if dry_run:
+        return {"status": "dry_run", "date": date.isoformat()}
+    from scripts.jobs.run_model_prediction import run_due
+
+    return {**run_due(fixture_date=date), "date": date.isoformat()}
 
 
 def _read_prediction_summary(
@@ -811,24 +828,59 @@ def get_calibration_profiles(limit: int = Query(12, ge=1, le=60)):
     }
 
 
+@router.get("/api/recommendations/candidates")
+def get_recommendation_candidates(limit: int = Query(100, ge=1, le=500)):
+    """Return read-only candidates backed by the latest qualifying predictions."""
+    from scripts.jobs.run_recommendation_candidate import load_recommendation_candidates
+
+    sales_window = get_sporttery_sales_window()
+    if not sales_window.is_open:
+        return {"status": "not_due", "candidates": [], "total": 0, "note": sales_window.message}
+
+    with get_db() as conn:
+        pool = load_recommendation_candidates(conn)
+    fields = (
+        "match_id",
+        "home_team",
+        "away_team",
+        "play_type",
+        "option_code",
+        "model_probability",
+        "sp_value",
+        "handicap",
+    )
+    return {
+        "status": pool.status,
+        "candidates": [
+            {key: candidate[key] for key in fields} for candidate in pool.candidates[:limit]
+        ],
+        "total": len(pool.candidates),
+        "note": pool.note,
+    }
+
+
 @router.post("/api/recommendations/generate")
-def generate_recommendations(date: str | None = Query(None), dry_run: bool = Query(True)):
-    """Compatibility endpoint for recommendation generation."""
+def generate_recommendations(date: _IsoDate | None = None, dry_run: bool = Query(True)):
+    """Generate the current business day's virtual recommendations."""
+    sales_window = get_sporttery_sales_window()
+    today = sales_window.current_time.date()
+    _require_current_date(date, today)
     if dry_run:
-        return {"status": "dry_run", "date": date}
+        return {"status": "dry_run", "date": today.isoformat()}
     from scripts.jobs.run_recommendation_candidate import run
 
-    result = run(dry_run=False)
-    result["date"] = date
-    return result
+    return {**run(dry_run=False, sales_window=sales_window), "date": today.isoformat()}
 
 
 @router.get("/api/recommendations/daily")
-def list_daily_recommendations(date: str | None = Query(None), limit: int = Query(20)):
-    """Compatibility endpoint for daily recommendation tickets."""
-    result = list_tickets(status=None, limit=limit)
-    result["date"] = date
-    return result
+def list_daily_recommendations(
+    date: _IsoDate | None = None,
+    limit: int = Query(20, ge=0),
+    offset: int = Query(0, ge=0),
+):
+    """Read saved virtual recommendation tickets for one business date."""
+    day = date or business_today()
+    return {**_read_ticket_page(limit=limit, offset=offset, plan_date=day), "date": day.isoformat()}
 
 
 @router.post("/api/recommendations/{ticket_id}/invalidate")
@@ -852,43 +904,62 @@ def invalidate_recommendation(ticket_id: int):
 @router.get("/api/tickets")
 def list_tickets(
     status: str | None = Query(None),
-    limit: int = Query(20),
+    limit: int = Query(20, ge=0),
+    offset: int = Query(0, ge=0),
 ):
-    """List simulation tickets, optionally filtered by status."""
-    with get_db() as conn:
-        with conn.cursor() as cur:
-            if status:
-                cur.execute(
-                    """
-                    SELECT st.id, st.strategy_pool, st.pass_type,
-                           st.suggested_stake, st.estimated_return,
-                           st.expected_value, st.risk_level, st.ticket_status,
-                           st.created_at,
-                           COUNT(sti.id) AS item_count
-                    FROM simulation_tickets st
-                    LEFT JOIN simulation_ticket_items sti ON sti.ticket_id = st.id
-                    WHERE st.ticket_status = %s
-                    GROUP BY st.id
-                    ORDER BY st.created_at DESC LIMIT %s
-                    """,
-                    (status, limit),
-                )
-            else:
-                cur.execute(
-                    """
-                    SELECT st.id, st.strategy_pool, st.pass_type,
-                           st.suggested_stake, st.estimated_return,
-                           st.expected_value, st.risk_level, st.ticket_status,
-                           st.created_at,
-                           COUNT(sti.id) AS item_count
-                    FROM simulation_tickets st
-                    LEFT JOIN simulation_ticket_items sti ON sti.ticket_id = st.id
-                    GROUP BY st.id
-                    ORDER BY st.created_at DESC LIMIT %s
-                    """,
-                    (limit,),
-                )
-            rows = cur.fetchall()
+    """Return a simulation ticket page and the total matching the status filter."""
+    return _read_ticket_page(limit=limit, offset=offset, status=status)
+
+
+def _read_ticket_page(
+    *, limit: int, offset: int, status: str | None = None, plan_date: date | None = None
+) -> dict[str, Any]:
+    filters = []
+    params: dict[str, Any] = {"limit": limit, "offset": offset}
+    if status:
+        filters.append("st.ticket_status = %(status)s")
+        params["status"] = status
+    if plan_date is not None:
+        # Legacy tickets without a plan store their creation timestamp in naive UTC.
+        filters.append("""
+            (st.budget_plan_id = (SELECT id FROM daily_budget_plans WHERE plan_date = %(day)s)
+             OR (st.budget_plan_id IS NULL
+                 AND st.created_at >= timezone('UTC', %(day)s::timestamp AT TIME ZONE %(zone)s)
+                 AND st.created_at < timezone('UTC', (%(day)s::date + 1)::timestamp AT TIME ZONE %(zone)s)))
+        """)
+        params.update(day=plan_date, zone=business_timezone().key)
+    where = " AND ".join(filters) or "TRUE"
+    ticket_source = f"FROM simulation_tickets st WHERE {where}"
+
+    with get_db() as conn, conn.cursor() as cur:
+        if limit == 0:
+            cur.execute(f"SELECT COUNT(*) {ticket_source}", params)
+            return {"tickets": [], "total": cur.fetchone()[0]}
+
+        cur.execute(
+            f"""
+            WITH filtered AS NOT MATERIALIZED (SELECT st.* {ticket_source}),
+            page AS (
+                SELECT id, strategy_pool, pass_type, suggested_stake, estimated_return,
+                       expected_value, risk_level, ticket_status, created_at
+                FROM filtered
+                ORDER BY created_at DESC, id DESC
+                LIMIT %(limit)s OFFSET %(offset)s
+            ), item_counts AS (
+                SELECT i.ticket_id, COUNT(*) AS item_count
+                FROM simulation_ticket_items i JOIN page p ON p.id = i.ticket_id
+                GROUP BY i.ticket_id
+            )
+            SELECT p.*, COALESCE(i.item_count, 0), totals.matched_count
+            FROM (SELECT COUNT(*) AS matched_count FROM filtered) totals
+            LEFT JOIN page p ON TRUE
+            LEFT JOIN item_counts i ON i.ticket_id = p.id
+            ORDER BY p.created_at DESC, p.id DESC
+            """,
+            params,
+        )
+        rows = cur.fetchall()
+
     return {
         "tickets": [
             {
@@ -904,6 +975,7 @@ def list_tickets(
                 "item_count": r[9],
             }
             for r in rows
+            if r[0] is not None
         ],
-        "total": len(rows),
+        "total": rows[0][10],
     }

@@ -54,6 +54,20 @@ describe('CompetitionPage', () => {
     expect(apiMocks.decisions).toHaveBeenCalledWith(14);
   });
 
+  it('shows pending prediction and insufficient conditions as distinct decision states', async () => {
+    apiMocks.decisions.mockResolvedValue({
+      decisions: [
+        { decisionDate: '2026-07-15', status: 'waiting_prediction', totalStake: 0, unusedBudget: 500, reason: '等待可用赛前预测' },
+        { decisionDate: '2026-07-14', status: 'insufficient_conditions', totalStake: 0, unusedBudget: 500, reason: '模型证据完整度不足' },
+      ],
+      total: 2,
+    });
+    render(<CompetitionPage />);
+    expect(await screen.findByText('等待预测')).toBeInTheDocument();
+    expect(screen.getByText('条件不足')).toBeInTheDocument();
+    expect(screen.queryByText('已放弃')).not.toBeInTheDocument();
+  });
+
   it('uses lottery-oriented section names and readable ticket numbers', async () => {
     apiMocks.tickets.mockResolvedValue({
       tickets: [

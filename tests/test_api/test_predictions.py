@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from unittest.mock import MagicMock, patch
+
+import pytest
+
+from scripts.business_time import business_now
 
 
 class TestPredictionsEndpoint:
@@ -737,30 +741,108 @@ class TestCalibrationProfilesEndpoint:
         assert "LIMIT %s" in sql
 
 
+@pytest.fixture
+def beijing_request_day(monkeypatch):
+    # UTC is still November 24 while today's requests belong to November 25.
+    monkeypatch.setenv("FQP_TIMEZONE", "Asia/Shanghai")
+    now = business_now(datetime(2026, 11, 24, 16, 5, tzinfo=UTC))
+    monkeypatch.setattr("scripts.business_time.business_now", lambda value=None: now)
+    monkeypatch.setattr("scripts.sporttery_sales.business_now", lambda value=None: now)
+    return now.date()
+
+
+class TestDatedEndpoints:
+    @pytest.mark.parametrize("target", ["2026-11-24", "2026-11-26"])
+    def test_post_rejects_other_dates_without_invoking_jobs(
+        self, client, beijing_request_day, target
+    ):
+        with (
+            patch(
+                "scripts.jobs.run_model_prediction.run", return_value={}
+            ) as unrestricted_prediction,
+            patch("scripts.jobs.run_model_prediction.run_due", return_value={}) as due_prediction,
+            patch(
+                "scripts.jobs.run_recommendation_candidate.run", return_value={}
+            ) as recommendation,
+        ):
+            prediction = client.post(f"/api/models/predict/date/{target}?dry_run=false")
+            generation = client.post(f"/api/recommendations/generate?date={target}&dry_run=false")
+
+        assert prediction.status_code == generation.status_code == 422
+        for job in (unrestricted_prediction, due_prediction, recommendation):
+            job.assert_not_called()
+
+    @pytest.mark.parametrize("target", ["2026-11-31", "2026-11-25T00:00:00"])
+    def test_dated_routes_validate_calendar_and_format(self, client, beijing_request_day, target):
+        with patch("apps.backend.src.routers.predictions.get_db") as get_db:
+            assert client.post(f"/api/models/predict/date/{target}").status_code == 422
+            assert client.post(f"/api/recommendations/generate?date={target}").status_code == 422
+            assert client.get(f"/api/recommendations/daily?date={target}").status_code == 422
+        get_db.assert_not_called()
+
+    def test_prediction_runs_only_the_requested_days_due_schedule(
+        self, client, beijing_request_day
+    ):
+        with (
+            patch("scripts.jobs.run_model_prediction.run", return_value={}) as unrestricted,
+            patch(
+                "scripts.jobs.run_model_prediction.run_due",
+                return_value={"status": "ok", "predictions": 0, "due": 0},
+            ) as due,
+        ):
+            url = f"/api/v1/models/predict/date/{beijing_request_day}"
+            assert client.post(url).json() == {"status": "dry_run", "date": "2026-11-25"}
+            due.assert_not_called()
+            response = client.post(url, params={"dry_run": "false"})
+
+        assert response.json() == {"status": "ok", "predictions": 0, "due": 0, "date": "2026-11-25"}
+        due.assert_called_once_with(fixture_date=beijing_request_day)
+        unrestricted.assert_not_called()
+
+    def test_generation_defaults_to_beijing_today_and_uses_the_same_sales_window(
+        self, client, beijing_request_day
+    ):
+        with patch(
+            "scripts.jobs.run_recommendation_candidate.run",
+            return_value={"status": "ok", "tickets": 0},
+        ) as run:
+            url = "/api/recommendations/generate"
+            assert client.post(url).json() == {"status": "dry_run", "date": "2026-11-25"}
+            run.assert_not_called()
+            response = client.post(
+                url, params={"dry_run": "false", "date": str(beijing_request_day)}
+            )
+
+        assert response.json() == {"status": "ok", "tickets": 0, "date": "2026-11-25"}
+        run.assert_called_once()
+        assert run.call_args.kwargs["dry_run"] is False
+        assert run.call_args.kwargs["sales_window"].current_time.date() == beijing_request_day
+
+
 class TestTicketsEndpoint:
     def test_returns_empty_when_no_tickets(self, client):
         mock_conn = MagicMock()
         mock_cur = MagicMock()
         mock_conn.__enter__.return_value = mock_conn
         mock_conn.cursor.return_value.__enter__.return_value = mock_cur
-        mock_cur.fetchall.return_value = []
+        mock_cur.fetchall.return_value = [(None,) * 10 + (0,)]
 
         with patch("apps.backend.src.routers.predictions.get_db", return_value=mock_conn):
             resp = client.get("/api/tickets?limit=10")
         assert resp.status_code == 200
         data = resp.json()
-        assert data["tickets"] == []
+        assert data == {"tickets": [], "total": 0}
 
     def test_returns_tickets_with_status(self, client):
         # Columns: id, strategy_pool, pass_type, suggested_stake, estimated_return,
-        #          expected_value, risk_level, ticket_status, created_at, item_count
+        #          expected_value, risk_level, ticket_status, created_at, item_count, total
         now = datetime(2025, 1, 1, 10, 0, 0)
         mock_conn = MagicMock()
         mock_cur = MagicMock()
         mock_conn.__enter__.return_value = mock_conn
         mock_conn.cursor.return_value.__enter__.return_value = mock_cur
         mock_cur.fetchall.return_value = [
-            (1, "conservative", "单关", 100.0, 250.0, 0.15, "low", "generated", now, 3),
+            (1, "conservative", "单关", 100.0, 250.0, 0.15, "low", "generated", now, 3, 23),
         ]
 
         with patch("apps.backend.src.routers.predictions.get_db", return_value=mock_conn):
@@ -768,6 +850,7 @@ class TestTicketsEndpoint:
         assert resp.status_code == 200
         data = resp.json()
         assert len(data["tickets"]) == 1
+        assert data["total"] == 23
         t = data["tickets"][0]
         assert t["strategy_pool"] == "conservative"
         assert t["status"] == "generated"
@@ -782,7 +865,7 @@ class TestTicketsEndpoint:
         mock_conn.__enter__.return_value = mock_conn
         mock_conn.cursor.return_value.__enter__.return_value = mock_cur
         mock_cur.fetchall.return_value = [
-            (1, "aggressive", "2串1", 50.0, None, None, "high", "generated", now, 2),
+            (1, "aggressive", "2串1", 50.0, None, None, "high", "generated", now, 2, 1),
         ]
 
         with patch("apps.backend.src.routers.predictions.get_db", return_value=mock_conn):

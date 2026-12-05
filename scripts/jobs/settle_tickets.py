@@ -1,15 +1,16 @@
 """Ticket settlement job.
 
-Finds matches with confirmed results, calculates P&L for simulation and real
-tickets, and writes settlements with bankroll updates.
-
-Stage 5: idempotent — safe to run multiple times per hour.
-No-data path returns {"status": "ok", "settled": 0} when no results exist.
+Checks pending Agent, simulator and confirmed real tickets against official
+results and settles each complete ticket with its bankroll update.
 """
 
 from __future__ import annotations
 
+from itertools import groupby
+from operator import itemgetter
 from typing import Any
+
+from psycopg2.extras import RealDictCursor
 
 from apps.backend.src.db import get_db
 from scripts.business_time import utc_now_iso
@@ -55,6 +56,8 @@ def _resolve_ticket_items(
     """
     detail: list[dict[str, Any]] = []
     for item in items:
+        if item["match_id"] is None:
+            return None
         match_id = int(item["match_id"])
         play_type = str(item["play_type"])
         result = full_result_map.get(match_id)
@@ -118,495 +121,177 @@ def _calculate_agent_prize(
     return round(nominal_prize * stake / nominal_cost, 2)
 
 
+_PENDING_TICKET_ITEMS_SQL = """
+    WITH pending AS (
+        SELECT 'simulation' AS ticket_source, ticket.id AS ticket_id, item.id AS item_id,
+               ticket.pass_type, ticket.multiple, ticket.suggested_stake AS stake,
+               ticket.bet_count, item.match_id, item.play_type, item.option_code,
+               item.sp_value, locked.handicap, false AS is_dan
+        FROM simulation_tickets ticket
+        JOIN simulation_ticket_items item ON item.ticket_id = ticket.id
+        LEFT JOIN official_odds_snapshots locked ON locked.id = item.odds_snapshot_id
+        WHERE ticket.ticket_status IN ('generated', 'activated')
+
+        UNION ALL
+
+        SELECT 'simulator', ticket.id, item.id, ticket.pass_type, ticket.multiple,
+               ticket.total_cost, ticket.bet_count, item.match_id, item.play_type,
+               item.option_code, item.sp_value, item.handicap, item.is_dan
+        FROM simulator_tickets ticket
+        JOIN simulator_ticket_items item ON item.ticket_id = ticket.id
+        WHERE ticket.status = 'pending'
+
+        UNION ALL
+
+        SELECT 'real', ticket.id, item.id, ticket.pass_type, ticket.multiple,
+               ticket.total_amount, NULL, item.match_id, item.play_type, item.option_code,
+               item.sp_value, COALESCE(locked.handicap, (
+                   SELECT snapshot.handicap
+                   FROM official_odds_snapshots snapshot
+                   WHERE snapshot.match_id = item.match_id
+                     AND snapshot.play_type = item.play_type
+                     AND snapshot.handicap IS NOT NULL
+                     AND snapshot.snapshot_time <= item.created_at
+                   ORDER BY snapshot.snapshot_time DESC
+                   LIMIT 1
+               )), false
+        FROM real_tickets ticket
+        JOIN real_ticket_items item ON item.real_ticket_id = ticket.id
+        LEFT JOIN official_odds_snapshots locked ON locked.id = item.odds_snapshot_id
+        WHERE ticket.confirm_status = 'confirmed' AND ticket.settlement_status = 'pending'
+    )
+    SELECT pending.*
+    FROM pending
+    WHERE NOT EXISTS (
+        SELECT 1 FROM ticket_settlements settlement
+        WHERE settlement.ticket_source = pending.ticket_source
+          AND settlement.ticket_id = pending.ticket_id
+    )
+    ORDER BY array_position(ARRAY['simulation','simulator','real'], pending.ticket_source),
+             pending.ticket_id, pending.item_id
+"""
+
+_PENDING_MATCH_RESULTS_SQL = """
+    SELECT match_id, spf_result, rqspf_result, total_goals_result,
+           score_result, half_full_result, full_home_goals, full_away_goals,
+           result_status, raw_json
+    FROM official_results
+    WHERE match_id = ANY(%s::bigint[])
+      AND result_status IN ('confirmed', 'void', 'refund', 'refunded')
+"""
+
+_TICKET_REMARKS = {"simulation": "AI推荐", "simulator": "Simulator", "real": "实票"}
+
+
+def _load_results(conn: Any, match_ids: list[int]) -> dict[int, dict[str, Any]]:
+    if not match_ids:
+        return {}
+    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(_PENDING_MATCH_RESULTS_SQL, (match_ids,))
+        rows = cur.fetchall()
+
+    results = {}
+    for row in rows:
+        match_id = row.pop("match_id")
+        is_void = _is_void_result(row.pop("raw_json"), row.pop("result_status"))
+        if is_void or any(value is not None for value in row.values()):
+            results[match_id] = {**row, "is_void": is_void}
+    return results
+
+
+def _settle_ready_ticket(
+    conn: Any,
+    ticket: dict[str, Any],
+    detail: list[dict[str, Any]],
+) -> float | None:
+    source = ticket["ticket_source"]
+    ticket_id = ticket["ticket_id"]
+    pass_type = ticket["pass_type"]
+    multiple = ticket["multiple"] or 1
+    stake = float(ticket["stake"] or 0)
+
+    if source == "simulation":
+        prize = _calculate_agent_prize(detail, pass_type, multiple, ticket["bet_count"] or 1, stake)
+    else:
+        prize = calculate_winning_prize(detail, pass_type, multiple)
+
+    is_won = prize > 0
+    tax = _calculate_tax(prize)
+    net_prize = prize - tax
+    profit_loss = net_prize - stake
+    settled = settle_ticket_atomically(
+        conn,
+        {
+            "ticket_source": source,
+            "ticket_id": ticket_id,
+            "settle_time": utc_now_iso(),
+            "is_won": is_won,
+            "stake_amount": stake,
+            "prize_amount": prize,
+            "tax_amount": tax,
+            "net_prize": net_prize,
+            "profit_loss": profit_loss,
+            "roi": profit_loss / stake if stake > 0 else 0.0,
+            "settlement_detail_json": {
+                "source": source,
+                "items": detail,
+                "pass_type": pass_type,
+                "multiple": multiple,
+                "all_won": all(item["is_won"] for item in detail),
+                "has_winning_combination": is_won,
+            },
+        },
+        remark=f"{_TICKET_REMARKS[source]} #{ticket_id} 中奖 {prize:.2f}, 税后 {net_prize:.2f}",
+    )
+    return prize if settled else None
+
+
 def run(dry_run: bool = False) -> dict[str, Any]:
-    """Settle all unsettled tickets that have confirmed match results."""
+    """Settle pending tickets only when every selected play has an official outcome."""
     if dry_run:
         return {"status": "dry_run", "message": "settle tickets (dry run)"}
 
     with get_db() as conn:
         orphaned_real_reopened = reopen_orphaned_settled_real_tickets(conn)
         legacy_repairs = repair_legacy_real_settlements(conn)
-        # 1. Find confirmed results
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT r.match_id, r.spf_result, r.rqspf_result,
-                       r.total_goals_result, r.score_result, r.half_full_result,
-                       r.full_home_goals, r.full_away_goals,
-                       r.result_status, r.raw_json,
-                       m.home_team_name, m.away_team_name
-                FROM official_results r
-                JOIN official_matches m ON m.id = r.match_id
-                WHERE r.result_status IN ('confirmed', 'void', 'refund', 'refunded')
-                ORDER BY r.match_id
-                """
-            )
-            results = cur.fetchall()
 
-        if not results:
-            return {
-                "status": "ok",
-                "settled": 0,
-                "note": "no confirmed results",
-                "legacy_repairs": legacy_repairs,
-                "orphaned_real_reopened": orphaned_real_reopened,
-            }
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(_PENDING_TICKET_ITEMS_SQL)
+            pending_items = cur.fetchall()
+        match_ids = sorted(
+            {item["match_id"] for item in pending_items if item["match_id"] is not None}
+        )
+        results = _load_results(conn, match_ids)
 
-        # Build result lookup: match_id -> full results
-        result_map: dict[int, str | None] = {}
-        full_result_map: dict[int, dict] = {}
-        match_info: dict[int, dict] = {}
-        for r in results:
-            is_void = _is_void_result(r[9], r[8])
-            if not is_void and not any(value is not None for value in r[1:8]):
-                continue
-            result_map[r[0]] = r[1]  # match_id -> spf_result
-            full_result_map[r[0]] = {
-                "spf_result": r[1],
-                "rqspf_result": r[2],
-                "total_goals_result": r[3],
-                "score_result": r[4],
-                "half_full_result": r[5],
-                "full_home_goals": r[6],
-                "full_away_goals": r[7],
-                "is_void": is_void,
-            }
-            match_info[r[0]] = {
-                "full_home_goals": r[6],
-                "full_away_goals": r[7],
-                "home_team": r[10],
-                "away_team": r[11],
-            }
-
-        if not result_map:
-            return {
-                "status": "ok",
-                "settled": 0,
-                "note": "no actionable results",
-                "legacy_repairs": legacy_repairs,
-                "orphaned_real_reopened": orphaned_real_reopened,
-            }
-
-        total_settled = 0
-        sim_settled = 0
-        simulator_settled = 0
-        real_settled = 0
+        settled_by_source = dict.fromkeys(_TICKET_REMARKS, 0)
         total_prize = 0.0
-
-        # 2. Settle simulation tickets
-        for match_id, _spf_result in result_map.items():
-            with conn.cursor() as cur:
-                # Find unsettled simulation ticket items for this match
-                cur.execute(
-                    """
-                    SELECT sti.id AS item_id, sti.ticket_id, sti.option_code,
-                           sti.sp_value, sti.play_type,
-                           st.suggested_stake, st.pass_type, st.multiple,
-                           st.ticket_status, st.bet_count
-                    FROM simulation_ticket_items sti
-                    JOIN simulation_tickets st ON st.id = sti.ticket_id
-                    WHERE sti.match_id = %s
-                      AND st.ticket_status IN ('generated', 'activated')
-                    ORDER BY sti.ticket_id
-                    """,
-                    (match_id,),
-                )
-                items = cur.fetchall()
-
-            if not items:
+        for (source, _), rows in groupby(
+            pending_items, key=itemgetter("ticket_source", "ticket_id")
+        ):
+            items = list(rows)
+            detail = _resolve_ticket_items(items, results)
+            if detail is None:
                 continue
+            prize = _settle_ready_ticket(conn, items[0], detail)
+            if prize is not None:
+                settled_by_source[source] += 1
+                total_prize += prize
 
-            # Group items by ticket_id
-            tickets: dict[int, dict] = {}
-            for item in items:
-                tid = item[1]
-                if tid not in tickets:
-                    tickets[tid] = {
-                        "ticket_id": tid,
-                        "suggested_stake": float(item[5] or 0),
-                        "pass_type": item[6],
-                        "multiple": item[7] or 1,
-                        "status": item[8],
-                        "bet_count": item[9] or 1,
-                        "items": [],
-                    }
-                tickets[tid]["items"].append(
-                    {
-                        "item_id": item[0],
-                        "option_code": item[2],
-                        "sp_value": float(item[3] or 0),
-                        "play_type": item[4],
-                    }
-                )
-
-            # Settle each ticket
-            for tid, ticket in tickets.items():
-                # Check idempotency
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT id FROM ticket_settlements WHERE ticket_source = 'simulation' AND ticket_id = %s",
-                        (tid,),
-                    )
-                    if cur.fetchone():
-                        continue  # already settled
-
-                # Determine win/loss
-                # suggested_stake is the ticket's already-calculated total
-                # cost (注数 × 2 元 × 倍数), so do not multiply it again.
-                stake = ticket["suggested_stake"]
-
-                # For multi-match passes, we need all matches to have results
-                # This simplified version checks the current match only.
-                # Full pass settlement needs all match_ids for the ticket.
-                # We use a simpler approach: check all items against known results.
-                # Items whose match hasn't been settled yet cause the ticket to be skipped.
-
-                # Get all match_ids for this ticket
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """SELECT sti.match_id, sti.option_code, sti.sp_value,
-                                  sti.play_type, odds.handicap
-                           FROM simulation_ticket_items sti
-                           LEFT JOIN official_odds_snapshots odds
-                             ON odds.id = sti.odds_snapshot_id
-                           WHERE sti.ticket_id = %s""",
-                        (tid,),
-                    )
-                    all_items = cur.fetchall()
-
-                detail_items = _resolve_ticket_items(
-                    [
-                        {
-                            "match_id": item[0],
-                            "option_code": item[1],
-                            "sp_value": item[2],
-                            "play_type": item[3],
-                            "handicap": item[4],
-                        }
-                        for item in all_items
-                    ],
-                    full_result_map,
-                )
-                if detail_items is None:
-                    continue  # skip — wait for all match results
-
-                pass_type = ticket["pass_type"]
-                multiple = ticket["multiple"]
-                prize = _calculate_agent_prize(
-                    detail_items,
-                    pass_type,
-                    multiple,
-                    ticket["bet_count"],
-                    stake,
-                )
-                agent_ticket_won = prize > 0
-
-                tax = _calculate_tax(prize)
-                net_prize = prize - tax
-                profit_loss = net_prize - stake
-                roi = profit_loss / stake if stake > 0 else 0.0
-
-                # Insert settlement
-                settled = settle_ticket_atomically(
-                    conn,
-                    {
-                        "ticket_source": "simulation",
-                        "ticket_id": tid,
-                        "settle_time": utc_now_iso(),
-                        "is_won": agent_ticket_won,
-                        "stake_amount": stake,
-                        "prize_amount": prize,
-                        "tax_amount": tax,
-                        "net_prize": net_prize,
-                        "profit_loss": profit_loss,
-                        "roi": roi,
-                        "settlement_detail_json": {
-                            "source": "simulation",
-                            "items": detail_items,
-                            "pass_type": pass_type,
-                            "multiple": multiple,
-                            "all_won": all(item["is_won"] for item in detail_items),
-                            "has_winning_combination": agent_ticket_won,
-                        },
-                    },
-                    remark=f"AI推荐 #{tid} 中奖 {prize:.2f}, 税后 {net_prize:.2f}",
-                )
-
-                if settled:
-                    total_settled += 1
-                    sim_settled += 1
-                    total_prize += prize
-
-        # 3. Settle simulator tickets (virtual betting)
-        for match_id, _spf_result in result_map.items():
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT sti.id AS item_id, sti.ticket_id, sti.option_code,
-                           sti.sp_value, sti.play_type, sti.match_id,
-                           st.pass_type, st.multiple, st.total_cost,
-                           st.bet_count, st.max_prize, st.status
-                    FROM simulator_ticket_items sti
-                    JOIN simulator_tickets st ON st.id = sti.ticket_id
-                    WHERE sti.match_id = %s
-                      AND st.status = 'pending'
-                    ORDER BY sti.ticket_id
-                    """,
-                    (match_id,),
-                )
-                sitems = cur.fetchall()
-
-            if not sitems:
-                continue
-
-            # Group by ticket_id
-            simulator_tickets: dict[int, dict] = {}
-            for si in sitems:
-                tid = si[1]
-                if tid not in simulator_tickets:
-                    simulator_tickets[tid] = {
-                        "ticket_id": tid,
-                        "pass_type": si[6],
-                        "multiple": si[7] or 1,
-                        "total_cost": float(si[8] or 0),
-                        "bet_count": si[9],
-                        "max_prize": float(si[10] or 0),
-                        "items": [],
-                    }
-                simulator_tickets[tid]["items"].append(
-                    {
-                        "item_id": si[0],
-                        "option_code": si[2],
-                        "sp_value": float(si[3] or 0),
-                        "play_type": si[4],
-                        "match_id": si[5],
-                    }
-                )
-
-            for tid, ticket in simulator_tickets.items():
-                # Idempotency check
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT id FROM ticket_settlements WHERE ticket_source = 'simulator' AND ticket_id = %s",
-                        (tid,),
-                    )
-                    if cur.fetchone():
-                        continue
-
-                # Get ALL items for this ticket
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """SELECT match_id, option_code, sp_value, play_type, is_dan, handicap
-                           FROM simulator_ticket_items WHERE ticket_id = %s""",
-                        (tid,),
-                    )
-                    all_sitems = cur.fetchall()
-
-                detail = _resolve_ticket_items(
-                    [
-                        {
-                            "match_id": item[0],
-                            "option_code": item[1],
-                            "sp_value": item[2],
-                            "play_type": item[3],
-                            "is_dan": item[4],
-                            "handicap": item[5],
-                        }
-                        for item in all_sitems
-                    ],
-                    full_result_map,
-                )
-                if detail is None:
-                    continue
-
-                # Calculate prize
-                pass_type = ticket["pass_type"]
-                multiple = ticket["multiple"]
-                stake = ticket["total_cost"]
-
-                prize = calculate_winning_prize(detail, pass_type, multiple)
-                ticket_won = prize > 0
-
-                tax = _calculate_tax(prize)
-                net_prize = prize - tax
-                profit_loss = net_prize - stake
-                roi = profit_loss / stake if stake > 0 else 0.0
-
-                # Insert settlement
-                settled = settle_ticket_atomically(
-                    conn,
-                    {
-                        "ticket_source": "simulator",
-                        "ticket_id": tid,
-                        "settle_time": utc_now_iso(),
-                        "is_won": ticket_won,
-                        "stake_amount": stake,
-                        "prize_amount": prize,
-                        "tax_amount": tax,
-                        "net_prize": net_prize,
-                        "profit_loss": profit_loss,
-                        "roi": roi,
-                        "settlement_detail_json": {
-                            "source": "simulator",
-                            "items": detail,
-                            "pass_type": pass_type,
-                            "multiple": multiple,
-                            "all_won": all(item["is_won"] for item in detail),
-                            "has_winning_combination": ticket_won,
-                        },
-                    },
-                    remark=f"Simulator #{tid} 中奖 {prize:.2f}, 税后 {net_prize:.2f}",
-                )
-
-                if settled:
-                    total_settled += 1
-                    simulator_settled += 1
-                    total_prize += prize
-
-        # 4. Settle real tickets
-        for match_id, _spf_result in result_map.items():
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT rti.real_ticket_id, rti.option_code, rti.sp_value,
-                           rti.play_type, rti.match_id,
-                           rt.total_amount, rt.pass_type, rt.multiple,
-                           rt.confirm_status, rt.settlement_status
-                    FROM real_ticket_items rti
-                    JOIN real_tickets rt ON rt.id = rti.real_ticket_id
-                    WHERE rti.match_id = %s
-                      AND rt.confirm_status = 'confirmed'
-                      AND rt.settlement_status = 'pending'
-                    ORDER BY rti.real_ticket_id
-                    """,
-                    (match_id,),
-                )
-                ritems = cur.fetchall()
-
-            if not ritems:
-                continue
-
-            # Group by real_ticket_id
-            rtickets: dict[int, dict] = {}
-            for ri in ritems:
-                rtid = ri[0]
-                if rtid not in rtickets:
-                    rtickets[rtid] = {
-                        "ticket_id": rtid,
-                        "total_amount": float(ri[5] or 0),
-                        "pass_type": ri[6],
-                        "multiple": ri[7] or 1,
-                        "items": [],
-                    }
-                rtickets[rtid]["items"].append(
-                    {
-                        "option_code": ri[1],
-                        "sp_value": float(ri[2] or 0),
-                        "play_type": ri[3],
-                        "match_id": ri[4],
-                    }
-                )
-
-            for rtid, rticket in rtickets.items():
-                # Check idempotency
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT id FROM ticket_settlements WHERE ticket_source = 'real' AND ticket_id = %s",
-                        (rtid,),
-                    )
-                    if cur.fetchone():
-                        continue
-
-                # Get all items for this real ticket
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """SELECT rti.match_id, rti.option_code, rti.sp_value,
-                                  rti.play_type, COALESCE(locked.handicap, odds.handicap)
-                           FROM real_ticket_items rti
-                           LEFT JOIN official_odds_snapshots locked
-                             ON locked.id = rti.odds_snapshot_id
-                           LEFT JOIN LATERAL (
-                               SELECT snapshot.handicap
-                               FROM official_odds_snapshots snapshot
-                               WHERE snapshot.match_id = rti.match_id
-                                 AND snapshot.play_type = rti.play_type
-                                 AND snapshot.handicap IS NOT NULL
-                                 AND snapshot.snapshot_time <= rti.created_at
-                               ORDER BY snapshot.snapshot_time DESC
-                               LIMIT 1
-                           ) odds ON TRUE
-                           WHERE rti.real_ticket_id = %s""",
-                        (rtid,),
-                    )
-                    all_ritems = cur.fetchall()
-
-                real_detail = _resolve_ticket_items(
-                    [
-                        {
-                            "match_id": item[0],
-                            "option_code": item[1],
-                            "sp_value": item[2],
-                            "play_type": item[3],
-                            "handicap": item[4],
-                        }
-                        for item in all_ritems
-                    ],
-                    full_result_map,
-                )
-                if real_detail is None:
-                    continue
-
-                stake = rticket["total_amount"]
-                pass_type = rticket["pass_type"]
-                multiple = rticket["multiple"]
-                prize = calculate_winning_prize(real_detail, pass_type, multiple)
-                real_ticket_won = prize > 0
-
-                tax = _calculate_tax(prize)
-                net_prize = prize - tax
-                profit_loss = net_prize - stake
-                roi = profit_loss / stake if stake > 0 else 0.0
-
-                settled = settle_ticket_atomically(
-                    conn,
-                    {
-                        "ticket_source": "real",
-                        "ticket_id": rtid,
-                        "settle_time": utc_now_iso(),
-                        "is_won": real_ticket_won,
-                        "stake_amount": stake,
-                        "prize_amount": prize,
-                        "tax_amount": tax,
-                        "net_prize": net_prize,
-                        "profit_loss": profit_loss,
-                        "roi": roi,
-                        "settlement_detail_json": {
-                            "source": "real",
-                            "items": real_detail,
-                            "pass_type": pass_type,
-                            "multiple": multiple,
-                            "all_won": all(item["is_won"] for item in real_detail),
-                            "has_winning_combination": real_ticket_won,
-                        },
-                    },
-                    remark=f"实票 #{rtid} 中奖 {prize:.2f}, 税后 {net_prize:.2f}",
-                )
-
-                if settled:
-                    total_settled += 1
-                    real_settled += 1
-                    total_prize += prize
-
-        return {
+        outcome = {
             "status": "ok",
-            "settled": total_settled,
-            "simulation_settled": sim_settled,
-            "simulator_settled": simulator_settled,
-            "real_settled": real_settled,
+            "settled": sum(settled_by_source.values()),
+            "simulation_settled": settled_by_source["simulation"],
+            "simulator_settled": settled_by_source["simulator"],
+            "real_settled": settled_by_source["real"],
             "total_prize": round(total_prize, 2),
             "legacy_repairs": legacy_repairs,
             "orphaned_real_reopened": orphaned_real_reopened,
         }
+        if not pending_items:
+            outcome["note"] = "no pending ticket items"
+        elif not results:
+            outcome["note"] = "no actionable results for pending tickets"
+        return outcome
 
 
 if __name__ == "__main__":

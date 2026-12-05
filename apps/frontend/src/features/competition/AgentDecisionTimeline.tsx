@@ -2,6 +2,8 @@ import type { AgentDailyDecision } from '../../core/types';
 import EmptyState from '../../shared/components/EmptyState';
 
 const STATUS_META = {
+  waiting_prediction: { label: '等待预测', color: 'var(--fqp-text-muted)' },
+  insufficient_conditions: { label: '条件不足', color: 'var(--fqp-warning, #d97706)' },
   purchased: { label: '智能代理虚拟推荐', color: 'var(--fqp-success, #16a34a)' },
   abstained: { label: '已放弃', color: 'var(--fqp-warning, #d97706)' },
   failed: { label: '执行失败', color: 'var(--fqp-danger, #dc2626)' },
@@ -22,7 +24,7 @@ export default function AgentDecisionTimeline({ decisions }: { decisions: AgentD
       <EmptyState
         icon="决策"
         title="暂无智能代理每日决策"
-        description="北京时间 16:00 执行后，会记录购买或放弃原因"
+        description="北京时间 16:00 起检查，赛前预测完成后会更新决策。"
       />
     );
   }

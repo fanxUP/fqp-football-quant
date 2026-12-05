@@ -6,9 +6,10 @@ import RecommendationsPage, {
 } from './RecommendationsPage';
 import type { LiveRecommendation, SimulationTicket } from '../core/types';
 
-const { tickets, liveRecommendations } = vi.hoisted(() => ({
+const { tickets, liveRecommendations, recommendationCandidates } = vi.hoisted(() => ({
   tickets: vi.fn(async () => ({ tickets: [] as SimulationTicket[], total: 0 })),
   liveRecommendations: vi.fn(),
+  recommendationCandidates: vi.fn(),
 }));
 
 const recommendation: LiveRecommendation = {
@@ -59,6 +60,7 @@ vi.mock('../core/apiClient', () => ({
   api: {
     tickets,
     liveRecommendations,
+    recommendationCandidates,
   },
 }));
 
@@ -76,12 +78,29 @@ describe('RecommendationsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     tickets.mockResolvedValue({ tickets: [], total: 0 });
+    recommendationCandidates.mockResolvedValue({ candidates: [], total: 0, note: '等待可用赛前预测' });
     liveRecommendations.mockResolvedValue({
       status: 'ok',
       recommendations: [recommendation],
       total: 1,
       sales_window: { is_open: true },
     });
+  });
+
+  it('shows a late fixture in the candidate list when its prediction becomes available', async () => {
+    render(<RecommendationsPage />);
+    expect(await screen.findByText('等待可用赛前预测')).toBeInTheDocument();
+
+    recommendationCandidates.mockResolvedValue({
+      candidates: [{
+        match_id: 902, home_team: '临时加赛主队', away_team: '临时加赛客队',
+        play_type: 'spf', option_code: '3', model_probability: 0.6, sp_value: 2.1, handicap: null,
+      }],
+      total: 1, note: '',
+    });
+    fireEvent.click(screen.getByRole('button', { name: '刷新候选' }));
+    expect(await screen.findByText('临时加赛主队 vs 临时加赛客队')).toBeInTheDocument();
+    expect(screen.queryByText('等待可用赛前预测')).not.toBeInTheDocument();
   });
 
   it('keeps uncalibrated recommendations available without displaying zero confidence', async () => {

@@ -20,11 +20,16 @@ def test_event_catalog_defaults_to_official_and_supports_explicit_season_dates(c
     payload = response.json()
     assert payload["source"] == "official"
     sql, params = cursor.execute.call_args.args
-    assert "source = %s" in sql
+    assert "source = %(source)s" in sql
     assert "source_match_code IS NOT NULL" in sql
-    assert "kickoff_time::date >= %s" in sql
-    assert "kickoff_time::date <= %s" in sql
-    assert params == ("official", "2026-01-01", "2026-07-11", 5000, 0)
+    assert "kickoff_time::date >= %(start_date)s" in sql
+    assert "kickoff_time::date <= %(end_date)s" in sql
+    assert (params["source"], params["start_date"], params["end_date"]) == (
+        "official",
+        "2026-01-01",
+        "2026-07-11",
+    )
+    assert (params["limit"], params["offset"]) == (5000, 0)
 
 
 def test_event_catalog_returns_total_count_for_pagination(client):
@@ -39,4 +44,4 @@ def test_event_catalog_returns_total_count_for_pagination(client):
     assert response.status_code == 200
     assert response.json()["total"] == 5179
     _, params = cursor.execute.call_args.args
-    assert params == ("official", 50, 100)
+    assert (params["source"], params["limit"], params["offset"]) == ("official", 50, 100)

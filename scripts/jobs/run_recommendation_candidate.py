@@ -12,11 +12,11 @@ Only three hard boundaries remain:
 
 from __future__ import annotations
 
-import os
-from datetime import datetime
+import logging
+from dataclasses import dataclass, field
+from datetime import date
 from math import floor
-from typing import Any
-from zoneinfo import ZoneInfo
+from typing import Any, NamedTuple
 
 from apps.backend.src.db import get_db
 from scripts.agents.task_queue import finish_tracked_job, start_tracked_job
@@ -24,9 +24,12 @@ from scripts.competition_storage import AGENT_DAILY_BUDGET
 from scripts.daily_decision_storage import upsert_agent_daily_decision
 from scripts.model_storage import MAX_SINGLE_TICKET_MULTIPLE, store_simulation_ticket
 from scripts.prediction_input_fence import CURRENT_PREDICTION_INPUT_SQL
-from scripts.recommendation_prediction_loader import load_actionable_predictions
+from scripts.recommendation_prediction_loader import (
+    has_sellable_recommendation_markets,
+    load_actionable_predictions,
+)
 from scripts.simulator_calculator import payout_cap
-from scripts.sporttery_sales import get_sporttery_sales_window
+from scripts.sporttery_sales import SportterySalesWindow, get_sporttery_sales_window
 
 ALL_MODELS = ["market_baseline", "elo_rating", "dixon_coles", "maher_poisson"]
 MIN_EVIDENCE_QUALITY = 30
@@ -34,36 +37,24 @@ STAKE_UNIT = 2.0
 # 体彩单张票最多 50 倍。日预算可分拆为多张票，不限制推荐计划的总倍投。
 MAX_TICKET_STAKE = STAKE_UNIT * MAX_SINGLE_TICKET_MULTIPLE
 MAX_DAILY_SELECTIONS = 5
+logger = logging.getLogger(__name__)
 
 
-def _business_today():
-    timezone_name = os.getenv("FQP_TIMEZONE", "Asia/Shanghai")
-    return datetime.now(ZoneInfo(timezone_name)).date()
+@dataclass
+class CandidatePool:
+    status: str
+    note: str
+    candidates: list[dict[str, Any]] = field(default_factory=list)
+    single_allowed: set[tuple[int, str]] = field(default_factory=set)
+    pass_allowed: set[tuple[int, str]] = field(default_factory=set)
 
 
-def _record_daily_decision(
-    result: dict[str, Any] | None = None,
-    error: str | None = None,
-) -> None:
-    tickets = int((result or {}).get("tickets") or 0)
-    total_stake = float((result or {}).get("total_stake") or 0)
-    if error:
-        status = "failed"
-        reason = f"推荐任务执行失败：{error}"
-    elif tickets > 0:
-        status = "purchased"
-        reason = (result or {}).get("note") or f"已生成 {tickets} 张 Agent 虚拟推荐票"
-    else:
-        status = "abstained"
-        reason = (result or {}).get("note") or "暂无可信模型与官方赔率组合"
-    with get_db() as conn:
-        upsert_agent_daily_decision(
-            conn,
-            decision_date=_business_today(),
-            status=status,
-            total_stake=total_stake,
-            reason=reason,
-        )
+class LockedBudgetPlan(NamedTuple):
+    id: int
+    status: str | None
+    budget_allocated: bool
+    reason: str | None
+    has_tickets: bool
 
 
 def _official_stake(value: float) -> float:
@@ -157,8 +148,8 @@ def _select_daily_candidates(candidates: list[dict[str, Any]]) -> list[dict[str,
 
 def _market_allows_pass(raw_json: dict[str, Any] | None) -> bool:
     pool = (raw_json or {}).get("_pool") or {}
-    for field in ("allUp", "bettingAllup", "cbtAllUp", "intAllUp"):
-        value = pool.get(field)
+    for permission_key in ("allUp", "bettingAllup", "cbtAllUp", "intAllUp"):
+        value = pool.get(permission_key)
         if value is True or value == 1 or value == "1":
             return True
     return False
@@ -297,15 +288,14 @@ def _make_item(candidate: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _load_reusable_ticket_summary(conn: Any) -> tuple[int, float]:
+def _load_reusable_ticket_summary(conn: Any, plan_id: int) -> tuple[int, float]:
     """Reuse only today's tickets whose evidence is still independently valid."""
     with conn.cursor() as cur:
         cur.execute(
             """
             SELECT COUNT(*), COALESCE(SUM(st.suggested_stake), 0)
             FROM simulation_tickets st
-            JOIN daily_budget_plans bp ON bp.id = st.budget_plan_id
-            WHERE bp.plan_date = timezone('Asia/Shanghai', NOW())::date
+            WHERE st.budget_plan_id = %(plan_id)s
               AND st.ticket_status <> 'invalid'
               AND EXISTS (
                   SELECT 1
@@ -331,26 +321,26 @@ def _load_reusable_ticket_summary(conn: Any) -> tuple[int, float]:
                     )
               )
             """,
-            {"min_quality": MIN_EVIDENCE_QUALITY},
+            {"plan_id": plan_id, "min_quality": MIN_EVIDENCE_QUALITY},
         )
         count, stake = cur.fetchone()
     return int(count or 0), float(stake or 0)
 
 
-def _has_outdated_ticket_inputs(conn: Any) -> bool:
+def _has_outdated_ticket_inputs(conn: Any, plan_id: int) -> bool:
     """Keep existing tickets/ledgers intact; do not spend today's budget again."""
     with conn.cursor() as cur:
         cur.execute(
             f"""SELECT EXISTS (
                 SELECT 1 FROM simulation_tickets st
-                JOIN daily_budget_plans bp ON bp.id=st.budget_plan_id
                 JOIN simulation_ticket_items sti ON sti.ticket_id=st.id
                 JOIN model_predictions mp ON mp.id=sti.model_prediction_id
-                WHERE bp.plan_date=timezone('Asia/Shanghai',NOW())::date
+                WHERE st.budget_plan_id=%s
                     AND st.ticket_status<>'invalid'
                     AND st.strategy_pool='agent_virtual_recommendation'
                     AND NOT ({CURRENT_PREDICTION_INPUT_SQL})
-            )"""
+            )""",
+            (plan_id,),
         )
         return bool(cur.fetchone()[0])
 
@@ -368,6 +358,7 @@ def _parse_candidates(
         play_type = prediction[3]
         if quality < MIN_EVIDENCE_QUALITY or not market_quality.get((match_id, play_type), False):
             continue
+        handicap = prediction[18] if len(prediction) > 18 else None
         candidates.append(
             {
                 "prediction_id": prediction[0],
@@ -387,75 +378,18 @@ def _parse_candidates(
                 "league": prediction[14],
                 "sp_value": _prediction_sp_value(prediction),
                 "model_name": prediction[17],
+                "handicap": float(handicap) if handicap is not None else None,
                 "data_quality": quality,
             }
         )
     return candidates
 
 
-def _buy_ticket(conn: Any, ticket: dict, items: list[dict]) -> int | None:
-    if ticket.get("suggested_stake", 0) <= 0:
-        return None
-    try:
-        return store_simulation_ticket(conn, ticket, items)
-    except Exception as exc:
-        conn.rollback()
-        print(f"[_buy_ticket] error creating ticket: {exc}")
-        return None
-
-
-def _run_impl(dry_run: bool = False) -> dict[str, Any]:
-    if dry_run:
-        return {"status": "dry_run", "message": "recommendation candidate (dry run)"}
-
-    sales_window = get_sporttery_sales_window()
-    if not sales_window.is_open:
-        return {
-            "status": "ok",
-            "tickets": 0,
-            "quality_status": "not_due",
-            "note": sales_window.message,
-            "sales_window": sales_window.as_dict(),
-        }
-
-    with get_db() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO daily_budget_plans (
-                    plan_date, total_budget, suggested_stake,
-                    unused_budget, risk_mode, status
-                ) VALUES (
-                    timezone('Asia/Shanghai', NOW())::date,
-                    %s, 0.00, %s, 'virtual', 'active'
-                ) ON CONFLICT (plan_date) DO NOTHING
-                """,
-                (AGENT_DAILY_BUDGET, AGENT_DAILY_BUDGET),
-            )
-        conn.commit()
-
-        if _has_outdated_ticket_inputs(conn):
-            return {
-                "status": "ok",
-                "tickets": 0,
-                "quality_status": "input_invalidated",
-                "note": "今日历史推荐的输入已更新，保留原记录，本次不重复生成或分配虚拟预算",
-            }
-
-        existing_count, existing_stake = _load_reusable_ticket_summary(conn)
-        if existing_count > 0:
-            return {
-                "status": "ok",
-                "tickets": existing_count,
-                "total_stake": existing_stake,
-                "reused": True,
-                "note": f"今日已存在 {existing_count} 张 Agent 虚拟推荐票，本次不重复创建",
-            }
-
-        predictions = load_actionable_predictions(conn, ALL_MODELS)
-        if not predictions:
-            return {"status": "ok", "tickets": 0, "note": "暂无可用模型预测"}
-
+def load_recommendation_candidates(conn: Any) -> CandidatePool:
+    """Read current qualifying predictions with the same rules used for virtual tickets."""
+    predictions = load_actionable_predictions(conn, ALL_MODELS)
+    market_permissions = []
+    if predictions:
         match_ids = sorted({prediction[1] for prediction in predictions})
         with conn.cursor() as cur:
             cur.execute(
@@ -468,91 +402,197 @@ def _run_impl(dry_run: bool = False) -> dict[str, Any]:
             )
             market_permissions = cur.fetchall()
         open_markets = {(row[0], row[1]) for row in market_permissions}
-        predictions = [
-            prediction
-            for prediction in predictions
-            if (prediction[1], prediction[3]) in open_markets
-        ]
-        if not predictions:
-            return {"status": "ok", "tickets": 0, "note": "暂无官方在售推荐选项"}
+        predictions = [row for row in predictions if (row[1], row[3]) in open_markets]
+    if not predictions:
+        if has_sellable_recommendation_markets(conn):
+            return CandidatePool("waiting_prediction", "等待可用赛前预测")
+        return CandidatePool("insufficient_conditions", "暂无符合销售条件的官方在售场次")
 
-        market_quality, _valid_match_count = _market_sp_quality(predictions)
-        quality_map = _load_prediction_feature_quality(conn, predictions)
-        parsed = _parse_candidates(predictions, quality_map, market_quality)
-        candidates = _select_daily_candidates(parsed)
-        if not candidates:
+    market_quality, _valid_match_count = _market_sp_quality(predictions)
+    quality_map = _load_prediction_feature_quality(conn, predictions)
+    candidates = _select_daily_candidates(
+        _parse_candidates(predictions, quality_map, market_quality)
+    )
+    if not candidates:
+        return CandidatePool(
+            "insufficient_conditions",
+            f"官方赔率不可用或模型证据完整度未达到 {MIN_EVIDENCE_QUALITY} 分",
+        )
+    return CandidatePool(
+        "ready",
+        "",
+        candidates,
+        single_allowed={(row[0], row[1]) for row in market_permissions if row[2]},
+        pass_allowed={
+            (row[0], row[1]) for row in market_permissions if _market_allows_pass(row[3])
+        },
+    )
+
+
+def _lock_daily_budget_plan(conn: Any, decision_date: date) -> LockedBudgetPlan:
+    with conn.cursor() as cur:
+        cur.execute(
+            """INSERT INTO daily_budget_plans (
+                plan_date, total_budget, suggested_stake, unused_budget, risk_mode, status
+            ) VALUES (%s, %s, 0, %s, 'virtual', 'active')
+            ON CONFLICT (plan_date) DO NOTHING""",
+            (decision_date, AGENT_DAILY_BUDGET, AGENT_DAILY_BUDGET),
+        )
+        cur.execute(
+            """SELECT id, status, COALESCE(suggested_stake, 0) > 0, reason
+               FROM daily_budget_plans WHERE plan_date = %s FOR UPDATE""",
+            (decision_date,),
+        )
+        plan_id, status, budget_allocated, reason = cur.fetchone()
+        cur.execute(
+            "SELECT EXISTS (SELECT 1 FROM simulation_tickets WHERE budget_plan_id = %s)",
+            (plan_id,),
+        )
+        return LockedBudgetPlan(plan_id, status, budget_allocated, reason, cur.fetchone()[0])
+
+
+def _existing_decision(conn: Any, plan: LockedBudgetPlan) -> dict[str, Any] | None:
+    if not (plan.has_tickets or plan.status == "purchased" or plan.budget_allocated):
+        return None
+    if plan.has_tickets:
+        if _has_outdated_ticket_inputs(conn, plan.id):
             return {
                 "status": "ok",
                 "tickets": 0,
-                "note": f"模型证据完整度未达到 {MIN_EVIDENCE_QUALITY} 分，暂不生成推荐",
+                "quality_status": "input_invalidated",
+                "note": "今日历史推荐的输入已更新，保留原记录，本次不重复生成或分配虚拟预算",
             }
+        count, stake = _load_reusable_ticket_summary(conn, plan.id)
+        if count:
+            return {
+                "status": "ok",
+                "tickets": count,
+                "total_stake": stake,
+                "reused": True,
+                "note": f"今日已存在 {count} 张 Agent 虚拟推荐票，本次不重复创建",
+            }
+    return {
+        "status": "ok",
+        "tickets": 0,
+        "quality_status": "already_decided",
+        "note": "今日虚拟预算已分配",
+    }
 
-        single_allowed = {(row[0], row[1]) for row in market_permissions if row[2]}
-        pass_allowed = {
-            (row[0], row[1]) for row in market_permissions if _market_allows_pass(row[3])
-        }
-        planned = _build_virtual_recommendation_tickets(
-            candidates,
-            single_allowed=single_allowed,
-            pass_allowed=pass_allowed,
-        )
-        if not planned:
-            return {"status": "ok", "tickets": 0, "note": "推荐方向当前没有可用单关或过关路径"}
 
-        tickets_created = 0
-        total_stake = 0.0
-        for entry in planned:
-            ticket = entry["ticket"]
-            items = [_make_item(candidate) for candidate in entry["items"]]
-            if _buy_ticket(conn, ticket, items):
-                tickets_created += 1
-                total_stake += float(ticket["suggested_stake"])
-
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE daily_budget_plans
-                SET suggested_stake = %(stake)s,
-                    unused_budget = GREATEST(total_budget - %(stake)s, 0),
-                    updated_at = now()
-                WHERE plan_date = timezone('Asia/Shanghai', NOW())::date
-                """,
-                {"stake": total_stake},
-            )
-        conn.commit()
+def _generate_daily_tickets(conn: Any, plan_id: int, decision_date: date) -> dict[str, Any]:
+    pool = load_recommendation_candidates(conn)
+    if not pool.candidates:
+        return {"status": "ok", "tickets": 0, "quality_status": pool.status, "note": pool.note}
+    planned = _build_virtual_recommendation_tickets(
+        pool.candidates, single_allowed=pool.single_allowed, pass_allowed=pool.pass_allowed
+    )
+    if not planned:
         return {
             "status": "ok",
-            "tickets": tickets_created,
-            "total_stake": round(total_stake, 2),
-            "total_budget": AGENT_DAILY_BUDGET,
-            "unused": round(AGENT_DAILY_BUDGET - total_stake, 2),
-            "candidate_count": len(candidates),
-            "note": (
-                f"已用 {total_stake:.0f} 元虚拟资金生成 {tickets_created} 张 Agent 推荐票；"
-                "是否真实购买由用户自行决定"
-            ),
+            "tickets": 0,
+            "quality_status": "insufficient_conditions",
+            "note": "推荐方向当前没有可用单关或过关路径",
         }
 
+    current_window = get_sporttery_sales_window()
+    if not current_window.is_open or current_window.current_time.date() != decision_date:
+        return {
+            "status": "ok",
+            "tickets": 0,
+            "quality_status": "not_due",
+            "note": current_window.message,
+        }
 
-def run(dry_run: bool = False) -> dict[str, Any]:
+    total_stake = 0.0
+    for entry in planned:
+        ticket = entry["ticket"]
+        items = [_make_item(candidate) for candidate in entry["items"]]
+        if (
+            store_simulation_ticket(conn, ticket, items, budget_plan_id=plan_id, commit=False)
+            is None
+        ):
+            raise RuntimeError("Agent 虚拟推荐票写入失败")
+        total_stake += float(ticket["suggested_stake"])
+    return {
+        "status": "ok",
+        "tickets": len(planned),
+        "total_stake": round(total_stake, 2),
+        "total_budget": AGENT_DAILY_BUDGET,
+        "unused": round(AGENT_DAILY_BUDGET - total_stake, 2),
+        "candidate_count": len(pool.candidates),
+        "note": f"已用 {total_stake:.0f} 元虚拟资金生成 {len(planned)} 张 Agent 推荐票",
+    }
+
+
+def _run_impl(
+    dry_run: bool = False, *, sales_window: SportterySalesWindow | None = None
+) -> dict[str, Any]:
+    if dry_run:
+        return {"status": "dry_run", "message": "recommendation candidate (dry run)"}
+
+    sales_window = sales_window or get_sporttery_sales_window()
+    if sales_window.current_time < sales_window.opens_at:
+        return {
+            "status": "ok",
+            "tickets": 0,
+            "quality_status": "not_due",
+            "note": sales_window.message,
+            "sales_window": sales_window.as_dict(),
+        }
+
+    decision_date = sales_window.current_time.date()
+    with get_db() as conn, conn:
+        plan = _lock_daily_budget_plan(conn, decision_date)
+        existing = _existing_decision(conn, plan)
+        if existing is not None:
+            return existing
+
+        if sales_window.is_open:
+            result = _generate_daily_tickets(conn, plan.id, decision_date)
+            if result.get("quality_status") == "not_due":
+                return result
+            status = "purchased" if result["tickets"] else result["quality_status"]
+        else:
+            status = "abstained"
+            reason = "今日竞彩销售已结束，未生成虚拟推荐票"
+            if plan.reason:
+                reason = plan.reason if plan.status == "abstained" else f"{reason}。{plan.reason}"
+            result = {"status": "ok", "tickets": 0, "quality_status": status, "note": reason}
+        upsert_agent_daily_decision(
+            conn, decision_date, status, result.get("total_stake", 0), result["note"], commit=False
+        )
+        return result
+
+
+def run(
+    dry_run: bool = False, *, sales_window: SportterySalesWindow | None = None
+) -> dict[str, Any]:
     run_id = None
+    sales_window = None if dry_run else (sales_window or get_sporttery_sales_window())
     try:
         run_id = start_tracked_job(
             "recommendation_candidate",
             "recommendation_agent",
             {"dry_run": dry_run},
-            dependencies=[] if dry_run else ["official_odds_snapshot", "model_prediction"],
         )
-        result = _run_impl(dry_run=dry_run)
-        finish_tracked_job(run_id, result.get("status", "completed"), {"result": result})
-        if not dry_run:
-            _record_daily_decision(result=result)
-        return result
+        result = _run_impl(dry_run=dry_run, sales_window=sales_window)
     except Exception as exc:
-        finish_tracked_job(run_id, "failed", error=str(exc))
-        if not dry_run:
-            _record_daily_decision(error=str(exc))
+        try:
+            finish_tracked_job(run_id, "failed", error=str(exc))
+            if sales_window is not None and sales_window.is_open:
+                with get_db() as conn:
+                    upsert_agent_daily_decision(
+                        conn,
+                        sales_window.current_time.date(),
+                        "failed",
+                        0,
+                        f"推荐任务执行失败：{exc}",
+                    )
+        except Exception:
+            logger.exception("Failed to record recommendation job failure: %s", run_id)
         raise
+    finish_tracked_job(run_id, result.get("status", "completed"), {"result": result})
+    return result
 
 
 if __name__ == "__main__":

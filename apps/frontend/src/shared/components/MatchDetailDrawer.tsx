@@ -13,7 +13,7 @@ import type {
 import useManualEvidence from '../../pages/useManualEvidence';
 import ReadEvidenceStatus from '../../pages/ReadEvidenceStatus';
 import '../../pages/BusinessEvidence.css';
-import { optionLabel, statusLabel } from '../constants';
+import { matchResultStatusLabel, matchSaleStatusLabel, matchStatusLabel, optionLabel } from '../constants';
 import TeamLogo from './TeamLogo';
 import { formatRosterTime } from '../../features/tactics/RosterEvidencePanel';
 
@@ -433,9 +433,11 @@ function MatchDetailQuery({ matchId, onClose }: { matchId: number; onClose: () =
   function renderScoreboard() {
     if (!d) return null;
     const hasScore = d.scores && (d.scores.ft_home != null || d.scores.ft_away != null);
-    const statusText = d.match.match_status ? statusLabel(d.match.match_status) : d.match.match_status;
-    const isSettled = d.match.match_status === 'Settled' || d.match.match_status === 'Finished';
-    const isSelling = d.match.match_status === 'Selling';
+    const matchStatus = d.match.match_status?.trim().toLowerCase() ?? '';
+    const statusText = d.match.status_note || matchStatusLabel(matchStatus);
+    const isSettled = ['settled', 'finished', 'completed'].includes(matchStatus);
+    const isPlaying = matchStatus === 'playing';
+    const resultStatus = d.match.result_status ?? d.scores?.result_status;
 
     const anim = (delay: number): React.CSSProperties => ({
       animation: mounted ? `dropIn 0.35s ease-out ${delay}ms both` : 'none',
@@ -457,6 +459,7 @@ function MatchDetailQuery({ matchId, onClose }: { matchId: number; onClose: () =
         {/* Top info row */}
         <div style={{
           display: 'flex', alignItems: 'center', justifyContent: 'center',
+          flexWrap: 'wrap',
           gap: '8px', marginBottom: '14px',
           fontSize: '11px', ...fadeAnim(0),
         }}>
@@ -470,11 +473,13 @@ function MatchDetailQuery({ matchId, onClose }: { matchId: number; onClose: () =
           <span style={{
             padding: '2px 8px', borderRadius: '4px',
             fontWeight: 600, fontSize: '10px',
-            background: isSettled ? 'rgba(23,201,100,0.12)' : isSelling ? 'rgba(245,165,36,0.12)' : 'var(--fqp-hover-bg)',
-            color: isSettled ? 'var(--fqp-success)' : isSelling ? 'var(--fqp-warning)' : 'var(--fqp-text-muted)',
+            background: isSettled ? 'rgba(23,201,100,0.12)' : isPlaying ? 'rgba(245,165,36,0.12)' : 'var(--fqp-hover-bg)',
+            color: isSettled ? 'var(--fqp-success)' : isPlaying ? 'var(--fqp-warning)' : 'var(--fqp-text-muted)',
           }}>
-            {statusText || d.match.sale_status || '—'}
+            {statusText}
           </span>
+          {d.match.sale_status && <span>销售记录 · {matchSaleStatusLabel(d.match.sale_status)}</span>}
+          {resultStatus && resultStatus !== 'missing' && <span>{matchResultStatusLabel(resultStatus)}</span>}
         </div>
 
         {/* Team logos + VS + Score */}

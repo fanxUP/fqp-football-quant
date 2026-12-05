@@ -8,6 +8,7 @@ Stage 7: all jobs are wrapped with agent audit logging (ai_job_runs table).
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from collections.abc import Callable
@@ -16,6 +17,7 @@ from datetime import time as clock_time
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from scripts.sporttery_sales import get_sporttery_sales_window
 from scripts.weather_schedule import weather_collection_cron
 
 # Sporttery may add matches or change sale/pool permissions after midnight.
@@ -23,6 +25,8 @@ from scripts.weather_schedule import weather_collection_cron
 OFFICIAL_SCHEDULE_CRON = {"minute": "8,18,28,38,48,58"}
 TRADITIONAL_SCHEDULE_CRON = {"minute": "5,15,25,35,45,55"}
 MODEL_PREDICTION_CRON = {"minute": "*"}
+# Recover missed handoffs and finalize after the published weekday/weekend window.
+RECOMMENDATION_DECISION_CRON = {"hour": "16-23", "minute": "0,30"}
 # Run the bounded statistics refresh after prediction windows and before the
 # cold-review jobs, avoiding a same-minute start with cold evidence collection.
 PREDICTION_STATISTICS_REFRESH_CRON = {"minute": "18,48"}
@@ -68,6 +72,7 @@ STARTUP_RECOVERY_JOB_CODES = (
     "build_feature_snapshots",
     "run_recommendation_candidate",
 )
+logger = logging.getLogger(__name__)
 
 
 def _scheduler_timezone_name() -> str:
@@ -84,15 +89,16 @@ def _should_run_recommendation_catchup(
     now: datetime,
     decision_status: str | None,
 ) -> bool:
-    """Catch up only after 16:00 when today's decision is not terminal."""
-    return now.timetz().replace(tzinfo=None) >= clock_time(hour=16) and decision_status not in {
-        "purchased",
-        "abstained",
-    }
+    """Retry open decisions and recover legacy early abstentions during sales."""
+    return (
+        now.hour >= 16
+        and decision_status != "purchased"
+        and (decision_status != "abstained" or get_sporttery_sales_window(now).is_open)
+    )
 
 
 def _daily_decision_status(decision_date: date) -> str | None:
-    """Read the Agent's terminal decision state for one business date."""
+    """Read the Agent's decision state for one business date."""
     from apps.backend.src.db import get_db
 
     with get_db() as conn, conn.cursor() as cur:
@@ -105,21 +111,33 @@ def _daily_decision_status(decision_date: date) -> str | None:
 
 
 def _run_recommendation_catchup() -> dict[str, Any]:
-    """Recover a missed 16:00 recommendation after a scheduler restart."""
+    """Run one daily decision check after the starting time."""
     now = _business_now()
+    if now.hour < 16:
+        return {"status": "skipped", "reason": "before_cutoff"}
     decision_status = _daily_decision_status(now.date())
     if not _should_run_recommendation_catchup(now, decision_status):
-        result = {
-            "status": "skipped",
-            "reason": "before_cutoff" if now.hour < 16 else "decision_exists",
-        }
-        print(f"[scheduler] recommendation startup catch-up: {result}")
-        return result
+        return {"status": "skipped", "reason": "decision_exists"}
 
     from scripts.jobs.run_recommendation_candidate import run
 
     result = run()
-    print(f"[scheduler] recommendation startup catch-up: {result}")
+    print(f"[scheduler] recommendation decision: {result}")
+    return result
+
+
+def _run_scheduled_prediction() -> dict[str, Any]:
+    from scripts.jobs.run_model_prediction import run_due
+
+    result = run_due()
+    has_new_forecast = (
+        result.get("predictions", 0) > 0 or result.get("output_groups_completed", 0) > 0
+    )
+    if result.get("status") == "ok" and has_new_forecast:
+        try:
+            _run_recommendation_catchup()
+        except Exception:
+            logger.exception("Recommendation check after committed predictions failed")
     return result
 
 
@@ -739,9 +757,7 @@ def main() -> None:
                     "run_model_prediction",
                     "模型预测执行",
                     "model_agent",
-                    lambda: __import__(
-                        "scripts.jobs.run_model_prediction", fromlist=["run_due"]
-                    ).run_due(),
+                    _run_scheduled_prediction,
                 ),
                 "cron",
                 **MODEL_PREDICTION_CRON,
@@ -750,20 +766,19 @@ def main() -> None:
                 coalesce=True,
             )
 
-            # Daily at 16:00: generate recommendation candidates
+            # Start at 16:00 and make bounded checks for missed handoffs and sales close.
             scheduler.add_job(
                 _audited_job(
                     "run_recommendation_candidate",
                     "推荐候选生成",
                     "recommendation_agent",
-                    lambda: __import__(
-                        "scripts.jobs.run_recommendation_candidate", fromlist=["run"]
-                    ).run(),
+                    _run_recommendation_catchup,
                 ),
                 "cron",
-                hour=16,
-                minute=0,
+                **RECOMMENDATION_DECISION_CRON,
                 id="run_recommendation_candidate",
+                max_instances=1,
+                coalesce=True,
             )
 
             # ----- Stage 5: settlement and review jobs -----

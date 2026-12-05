@@ -11,7 +11,8 @@ export async function loadActiveMatches(params: MatchCatalogQuery = {}) {
   if (matches.some(match => typeof match.match_status !== 'string' || (match.match_num_str != null && typeof match.match_num_str !== 'string'))) {
     throw new Error('赛事状态或编号格式异常');
   }
-  if (matches.some(match => (match.result_status !== undefined && typeof match.result_status !== 'string')
+  if (matches.some(match => (match.sale_status !== undefined && typeof match.sale_status !== 'string')
+    || (match.result_status !== undefined && typeof match.result_status !== 'string')
     || (match.status_note != null && typeof match.status_note !== 'string'))) throw new Error('赛事证据格式异常');
   if (matches.length > limit || !Number.isSafeInteger(response.total) || response.total < matches.length
     || !Number.isSafeInteger(response.offset) || response.offset < 0

@@ -15,7 +15,7 @@ def test_match_detail_preserves_zero_and_unknown_numeric_evidence(client, value)
     conn.cursor.return_value.__enter__.return_value = cur
     kickoff = datetime(2026, 10, 29, 20)
     match = (101, "联赛", "主队", "客队", kickoff, "scheduled", "selling")
-    cur.fetchone.side_effect = [match + (None,) * 16, (value,) * 21]
+    cur.fetchone.side_effect = [match + (None,) * 17, (value,) * 21]
     cur.fetchall.side_effect = [
         [("maher_poisson", "spf", "3", value, value, value, value, value, kickoff)],
         [],
@@ -255,6 +255,7 @@ def test_match_detail_uses_latest_prematch_features_and_all_option_predictions(c
         None,
         None,
         None,
+        None,
     )
     conn = MagicMock()
     cur = MagicMock()
@@ -288,7 +289,7 @@ def _roster_detail_cursor():
 
     def one():
         query = state["query"]
-        if "FROM official_matches m" in query and "WHERE m.id = %s" in query:
+        if "FROM official_matches m" in query and "WHERE m.id = %(match_id)s" in query:
             return (
                 101,
                 "联赛",
@@ -310,6 +311,7 @@ def _roster_detail_cursor():
                 None,
                 2,
                 "客队",
+                None,
                 None,
                 None,
                 None,

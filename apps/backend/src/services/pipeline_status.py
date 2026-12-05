@@ -118,7 +118,7 @@ JOB_DEFINITIONS: dict[str, JobDefinition] = {
     ),
     "recommendation_candidate": JobDefinition(
         "推荐候选生成",
-        "每日 16:00（启动时补偿）",
+        "每日 16:00 起检查，预测完成触发，半小时补查",
         "model",
         ("run_recommendation_candidate",),
         timedelta(hours=30),

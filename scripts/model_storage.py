@@ -216,29 +216,40 @@ def store_committee_vote(conn: Any, vote: dict) -> int | None:
 # ---------------------------------------------------------------------------
 
 
-def store_simulation_ticket(conn: Any, ticket: dict, items: list[dict]) -> int | None:
-    """Insert a simulation ticket with its items. Returns the ticket id."""
+def store_simulation_ticket(
+    conn: Any,
+    ticket: dict,
+    items: list[dict],
+    *,
+    budget_plan_id: int | None = None,
+    commit: bool = True,
+) -> int | None:
+    """Insert a ticket and its items, optionally inside a caller-owned transaction."""
     if not items:
-        conn.rollback()
+        if commit:
+            conn.rollback()
         return None
     try:
         multiple = int(ticket.get("multiple", 1))
     except TypeError, ValueError:
-        conn.rollback()
+        if commit:
+            conn.rollback()
         return None
     if not 1 <= multiple <= MAX_SINGLE_TICKET_MULTIPLE:
-        conn.rollback()
+        if commit:
+            conn.rollback()
         return None
 
     with conn.cursor() as cur:
         # 1. Get today's budget plan
-        cur.execute(
-            """SELECT id FROM daily_budget_plans
-               WHERE plan_date = timezone('Asia/Shanghai', NOW())::date
-               LIMIT 1"""
-        )
-        plan_row = cur.fetchone()
-        budget_plan_id = plan_row[0] if plan_row else None
+        if budget_plan_id is None:
+            cur.execute(
+                """SELECT id FROM daily_budget_plans
+                   WHERE plan_date = timezone('Asia/Shanghai', NOW())::date
+                   LIMIT 1"""
+            )
+            plan_row = cur.fetchone()
+            budget_plan_id = plan_row[0] if plan_row else None
 
         # 2. Insert ticket
         cur.execute(
@@ -272,7 +283,8 @@ def store_simulation_ticket(conn: Any, ticket: dict, items: list[dict]) -> int |
         )
         row = cur.fetchone()
         if not row:
-            conn.rollback()
+            if commit:
+                conn.rollback()
             return None
         ticket_id = row[0]
 
@@ -314,7 +326,8 @@ def store_simulation_ticket(conn: Any, ticket: dict, items: list[dict]) -> int |
                 },
             )
 
-    conn.commit()
+    if commit:
+        conn.commit()
     return ticket_id
 
 

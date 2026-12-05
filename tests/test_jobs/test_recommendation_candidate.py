@@ -5,7 +5,6 @@ from zoneinfo import ZoneInfo
 from scripts.jobs import run_recommendation_candidate as recommendation
 from scripts.jobs.run_recommendation_candidate import (
     _build_virtual_recommendation_tickets,
-    _buy_ticket,
     _load_prediction_feature_quality,
     _load_reusable_ticket_summary,
     _market_allows_pass,
@@ -148,43 +147,15 @@ def test_sp_quality_isolated_by_match_and_play_type():
     assert valid_match_count == 1
 
 
-def test_agent_purchase_uses_agent_ticket_ledger(monkeypatch):
-    stored = {}
-
-    def fake_store(conn, ticket, items):
-        stored.update({"conn": conn, "ticket": ticket, "items": items})
-        return 91
-
-    monkeypatch.setattr(recommendation, "store_simulation_ticket", fake_store)
-    conn = object()
-    ticket = {"suggested_stake": 20, "strategy_pool": "agent_value"}
-    items = [{"match_id": 7}]
-
-    assert _buy_ticket(conn, ticket, items) == 91
-    assert stored == {"conn": conn, "ticket": ticket, "items": items}
-
-
-def test_agent_purchase_rolls_back_failed_ticket_write(monkeypatch):
-    conn = MagicMock()
-    monkeypatch.setattr(
-        recommendation,
-        "store_simulation_ticket",
-        lambda conn, ticket, items: (_ for _ in ()).throw(RuntimeError("write failed")),
-    )
-
-    assert _buy_ticket(conn, {"suggested_stake": 20}, [{"match_id": 7}]) is None
-    conn.rollback.assert_called_once()
-
-
 def test_only_current_independent_model_tickets_are_reusable(mock_conn):
     conn, cur = mock_conn
     cur.fetchone.return_value = (0, 0)
 
-    assert _load_reusable_ticket_summary(conn) == (0, 0.0)
+    assert _load_reusable_ticket_summary(conn, 17) == (0, 0.0)
 
     query = " ".join(cur.execute.call_args.args[0].split())
-    assert "JOIN daily_budget_plans bp ON bp.id = st.budget_plan_id" in query
-    assert "bp.plan_date = timezone('Asia/Shanghai', NOW())::date" in query
+    assert "st.budget_plan_id = %(plan_id)s" in query
+    assert cur.execute.call_args.args[1]["plan_id"] == 17
     assert "st.ticket_status <> 'invalid'" in query
     assert "mv.is_active IS NOT true" in query
     assert "mp.validation_status <> 'valid'" in query

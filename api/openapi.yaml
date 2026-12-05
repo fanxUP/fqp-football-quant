@@ -63,14 +63,20 @@ paths:
         '200': { description: 赔率快照列表 }
   /api/v1/models/predict/date/{date}:
     post:
-      summary: 生成指定日期模型预测
+      summary: 执行当日已到排程时间的模型预测
+      description: 日期须为当前北京时间业务日，比赛按体彩业务日归属。
       parameters:
         - name: date
           in: path
           required: true
           schema: { type: string, format: date }
+        - name: dry_run
+          in: query
+          description: 默认只校验日期。传 false 才执行作业。
+          schema: { type: boolean, default: true }
       responses:
-        '202': { description: 预测任务已提交 }
+        '200': { description: 日期校验结果或预测作业结果 }
+        '422': { description: 日期无效或超出当前业务日 }
   /api/v1/models/predictions:
     get:
       summary: 查询模型预测结果
@@ -120,20 +126,33 @@ paths:
       parameters:
         - name: date
           in: query
-          required: true
+          description: 默认为当前北京时间业务日，只接受当前业务日。
           schema: { type: string, format: date }
+        - name: dry_run
+          in: query
+          description: 默认只校验日期。传 false 才执行作业。
+          schema: { type: boolean, default: true }
       responses:
-        '200': { description: 推荐结果或熔断原因 }
+        '200': { description: 日期校验结果或推荐作业结果 }
+        '422': { description: 日期无效或超出当前业务日 }
   /api/v1/recommendations/daily:
     get:
-      summary: 查询每日推荐
+      summary: 查询指定业务日已留存的推荐票单
       parameters:
         - name: date
           in: query
-          required: true
+          description: 默认为当前北京时间业务日。优先使用票单的预算日期，无预算关联的旧票单按北京时间创建日筛选。
           schema: { type: string, format: date }
+        - name: limit
+          in: query
+          description: 传 0 仅返回匹配总数，tickets 为空。
+          schema: { type: integer, minimum: 0, default: 20 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
       responses:
-        '200': { description: 每日推荐票单 }
+        '200': { description: 业务日期、票单分页和该日期的匹配总数 }
+        '422': { description: 日期或分页参数无效 }
   /api/v1/recommendations/live:
     get:
       summary: 查询当前正 EV 推荐候选
@@ -166,12 +185,19 @@ paths:
     get:
       summary: 查询模拟推荐票单
       parameters:
+        - name: status
+          in: query
+          schema: { type: string }
         - name: limit
           in: query
-          required: false
-          schema: { type: integer, default: 20 }
+          description: 传 0 仅返回匹配总数，tickets 为空。
+          schema: { type: integer, minimum: 0, default: 20 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
       responses:
-        '200': { description: 模拟推荐票单列表 }
+        '200': { description: 模拟推荐票单分页及分页前的匹配总数 }
+        '422': { description: 分页参数无效 }
   /api/v1/tickets/ocr:
     post:
       summary: 上传实票照片并进行 OCR 识别

@@ -73,6 +73,7 @@ export interface TodayMatch {
   completeness: number | null;
   odds_count: number;
   business_date?: string;
+  sale_status?: string;
   result_status?: string;
   status_note?: string | null;
 }
@@ -139,6 +140,9 @@ export interface EventCatalogMatch {
   match_status: string;
   ft_home_goals: number | null;
   ft_away_goals: number | null;
+  sale_status?: string;
+  result_status?: string;
+  status_note?: string | null;
 }
 
 // ---- Official collection history ----
@@ -232,6 +236,7 @@ export interface MatchDetailTeam {
   short_name: string | null;
   country: string | null;
   logo_url: string;
+  identity_status?: 'resolved' | 'unresolved' | 'ambiguous';
 }
 
 export interface MatchDetailScores {
@@ -372,6 +377,8 @@ export interface MatchDetail {
     kickoff_time: string;
     match_status: string;
     sale_status: string;
+    result_status?: string;
+    status_note?: string | null;
   };
   scores: MatchDetailScores | null;
   teams: {
@@ -1239,6 +1246,11 @@ export interface LiveRecommendation {
   half_full_result: string | null;
 }
 
+export type RecommendationCandidate = Pick<LiveRecommendation,
+  'match_id' | 'home_team' | 'away_team' | 'play_type' | 'option_code' | 'model_probability' | 'sp_value'> & {
+  handicap: number | null;
+};
+
 export interface ModelPlayTypeRecommendation {
   rank: number;
   model_name: string;
@@ -1609,7 +1621,7 @@ export interface CompetitionTicket {
 
 export interface AgentDailyDecision {
   decisionDate: string;
-  status: 'purchased' | 'abstained' | 'failed';
+  status: 'waiting_prediction' | 'insufficient_conditions' | 'purchased' | 'abstained' | 'failed';
   totalBudget: number;
   totalStake: number;
   unusedBudget: number;

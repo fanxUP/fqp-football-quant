@@ -4,9 +4,39 @@ from datetime import date, timedelta
 from typing import Any, Literal
 
 from scripts.business_time import business_now
+from scripts.result_status import VOID_STATUSES
 
 RECENT_MATCH_HOURS = 48
-FINAL_STATUSES = ("finished", "settled", "completed", "cancelled", "canceled", "stopped")
+FINAL_MATCH_STATUSES = ("finished", "settled", "completed", "cancelled", "canceled", "stopped")
+CONFIRMED_RESULT_STATUSES = ("confirmed", "final")
+TERMINAL_RESULT_STATUSES = (*CONFIRMED_RESULT_STATUSES, *sorted(VOID_STATUSES))
+
+# Catalog and detail queries use the same official match (m) and result (r) aliases.
+MATCH_STATUS_SQL = "COALESCE(NULLIF(BTRIM(m.match_status),''),'unknown')"
+SALE_STATUS_SQL = "COALESCE(NULLIF(BTRIM(m.sale_status),''),'unknown')"
+RESULT_STATUS_SQL = "COALESCE(NULLIF(BTRIM(r.result_status),''),'missing')"
+_FINAL_MATCH_SQL = f"LOWER({MATCH_STATUS_SQL}) IN %(final_matches)s"
+_TERMINAL_RESULT_SQL = f"LOWER({RESULT_STATUS_SQL}) IN %(terminal_results)s"
+MATCH_STATUS_NOTE_SQL = f"""CASE
+    WHEN ({_TERMINAL_RESULT_SQL}) AND NOT ({_FINAL_MATCH_SQL}) THEN
+        CASE WHEN LOWER({RESULT_STATUS_SQL}) IN %(confirmed_results)s
+             THEN '已收录确认赛果，来源比赛状态待同步'
+             ELSE '已收录取消或退款结果，来源比赛状态待同步'
+        END
+    WHEN m.kickoff_time <= %(now)s
+         AND LOWER({MATCH_STATUS_SQL}) IN ('unknown','scheduled','selling','not_started')
+        THEN '开球时间已过，实际状态待核实'
+    ELSE NULL
+END"""
+
+
+def match_state_params() -> dict[str, Any]:
+    return {
+        "now": business_now().replace(tzinfo=None),
+        "final_matches": FINAL_MATCH_STATUSES,
+        "terminal_results": TERMINAL_RESULT_STATUSES,
+        "confirmed_results": CONFIRMED_RESULT_STATUSES,
+    }
 
 
 def read_match_catalog(
@@ -24,11 +54,12 @@ def read_match_catalog(
     selected_id: int | None,
     upcoming_only: bool,
 ) -> dict:
-    now = business_now().replace(tzinfo=None)
+    state_params = match_state_params()
+    now = state_params["now"]
     since = now - timedelta(hours=RECENT_MATCH_HOURS)
-    current = """m.kickoff_time >= %(since)s
-        AND LOWER(COALESCE(m.match_status,'')) NOT IN %(final)s
-        AND COALESCE(r.result_status,'') <> 'confirmed'"""
+    current = f"""m.kickoff_time >= %(since)s
+        AND NOT ({_FINAL_MATCH_SQL})
+        AND NOT ({_TERMINAL_RESULT_SQL})"""
     scope_filter = (
         f"({current})"
         if scope == "current"
@@ -37,9 +68,8 @@ def read_match_catalog(
     direction = "DESC" if sort == "desc" else "ASC"
     search = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     params = {
-        "now": now,
+        **state_params,
         "since": since,
-        "final": FINAL_STATUSES,
         "date_from": date_from,
         "date_to": date_to,
         "q": f"%{search}%",
@@ -56,21 +86,16 @@ def read_match_catalog(
             WITH scoped AS MATERIALIZED (
                 SELECT m.id AS match_id, m.league_name, m.home_team_name,
                        m.away_team_name, m.kickoff_time, m.business_date,
-                       COALESCE(NULLIF(m.match_status,''),'unknown') AS match_status,
+                       {MATCH_STATUS_SQL} AS match_status,
+                       {SALE_STATUS_SQL} AS sale_status,
                        COALESCE(m.raw_json->>'matchNumStr',m.official_match_code) AS match_num_str,
-                       COALESCE(r.result_status,'missing') AS result_status,
-                       CASE WHEN r.result_status='confirmed'
-                            AND LOWER(COALESCE(m.match_status,'')) NOT IN %(final)s
-                            THEN '已收录确认赛果，来源比赛状态待同步'
-                            WHEN m.kickoff_time <= %(now)s
-                            AND LOWER(COALESCE(m.match_status,''))
-                                IN ('','scheduled','selling','not_started')
-                            AND COALESCE(r.result_status,'') <> 'confirmed'
-                            THEN '开球时间已过，实际状态待核实' ELSE NULL END AS status_note
+                       {RESULT_STATUS_SQL} AS result_status,
+                       {MATCH_STATUS_NOTE_SQL} AS status_note
                 FROM official_matches m
                 LEFT JOIN official_results r ON r.match_id=m.id
                 WHERE m.sport_type='football'
                   AND m.official_match_code ~ '^周[一二三四五六日][0-9]{{3}}$'
+                  AND m.raw_json->>'source' IS DISTINCT FROM '500.com'
                   AND {scope_filter}
             ), filtered AS MATERIALIZED (
                 SELECT *, ROW_NUMBER() OVER (ORDER BY kickoff_time {direction},match_id) AS ordinal

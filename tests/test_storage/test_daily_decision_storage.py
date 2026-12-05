@@ -58,10 +58,11 @@ def test_list_daily_decisions_maps_decision_contract():
         }
     ]
 
-    sql, _ = cur.execute.call_args.args
+    sql, params = cur.execute.call_args.args
     assert "ticket_type = 'training_observation'" in sql
     assert "COALESCE(st.strategy_pool, '') LIKE '%%observation%%'" in sql
     assert "decision_type" in sql
+    assert params["statuses"] == ["abstained", "failed", "purchased"]
 
 
 def test_list_daily_decisions_identifies_observation_ticket() -> None:

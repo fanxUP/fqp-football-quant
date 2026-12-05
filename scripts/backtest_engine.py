@@ -2422,8 +2422,10 @@ def load_research_matches(
     return sorted(matches.values(), key=lambda row: (row.business_date, row.candidate.match_id))
 
 
-def evaluate_prediction_replay(conn: Any, prediction_run_id: str) -> dict[str, Any]:
-    """Evaluate only complete, stored SPF groups from one P106-03 prediction run."""
+def evaluate_prediction_replay(
+    conn: Any, prediction_run_id: str, *, allow_missing_market: bool = False
+) -> dict[str, Any]:
+    """Evaluate stored SPF groups, allowing market-free research when requested."""
     from scripts.evaluation_metrics import compute_match_metrics
     from scripts.model_prediction_run_identity import (
         verify_prediction_artifact_binding,
@@ -2486,6 +2488,9 @@ def evaluate_prediction_replay(conn: Any, prediction_run_id: str) -> dict[str, A
     evaluated = []
     excluded: list[dict[str, Any]] = []
     run_manifest_sha256 = None
+    options = ("3", "1", "0")
+    option_set = set(options)
+    empty_market_vector = dict.fromkeys(options)
     run_integrity_error = None
     try:
         first = rows[0]
@@ -2568,32 +2573,45 @@ def evaluate_prediction_replay(conn: Any, prediction_run_id: str) -> dict[str, A
         expected = sorted(str(option) for option in (row["expected_options"] or []))
         model = row["probability_vector"] or {}
         market = row["market_vector"] or {}
-        if reason is None and (expected != ["0", "1", "3"] or row["option_count"] != 3):
+        recorded_ids = row["odds_snapshot_ids"] or {}
+        output_ids = row["output_snapshot_ids"] or {}
+        recorded_times = row["odds_snapshot_times"] or {}
+        market_missing = (
+            allow_missing_market
+            and market == output_ids == recorded_ids == empty_market_vector
+            and not recorded_times
+        )
+        if reason is None and (expected != sorted(options) or row["option_count"] != 3):
             reason = "incomplete_prediction_group"
-        if reason is None and (set(model) != {"3", "1", "0"} or set(market) != {"3", "1", "0"}):
+        if reason is None and (
+            set(model) != option_set or (not market_missing and set(market) != option_set)
+        ):
             reason = "incomplete_probability_vector"
-        if reason is None:
-            recorded_ids = row["odds_snapshot_ids"] or {}
-            output_ids = row["output_snapshot_ids"] or {}
-            recorded_times = row["odds_snapshot_times"] or {}
+        if reason is None and not market_missing:
             if (
-                set(recorded_ids) != {"3", "1", "0"}
-                or set(output_ids) != {"3", "1", "0"}
-                or set(recorded_times) != {"3", "1", "0"}
-                or any(str(recorded_ids[key]) != str(output_ids[key]) for key in recorded_ids)
+                set(recorded_ids) != option_set
+                or set(output_ids) != option_set
+                or set(recorded_times) != option_set
+                or any(
+                    type(output_ids[key]) is not int
+                    or output_ids[key] <= 0
+                    or str(recorded_ids[key]) != str(output_ids[key])
+                    for key in options
+                )
             ):
                 reason = "market_snapshot_identity_missing"
             elif any(
-                _research_datetime(recorded_times[key]) > row["predict_time"]
-                for key in ("3", "1", "0")
+                _research_datetime(recorded_times[key]) > row["predict_time"] for key in options
             ):
                 reason = "market_snapshot_after_prediction_time"
         if reason is not None:
             excluded.append({"match_id": int(row["match_id"]), "reason": reason})
             continue
         try:
-            model_probs = {option: float(model[option]) for option in ("3", "1", "0")}
-            market_probs = {option: float(market[option]) for option in ("3", "1", "0")}
+            model_probs = {option: float(model[option]) for option in options}
+            market_probs = (
+                None if market_missing else {option: float(market[option]) for option in options}
+            )
         except (TypeError, ValueError) as _exc:
             excluded.append(
                 {
@@ -2602,10 +2620,8 @@ def evaluate_prediction_replay(conn: Any, prediction_run_id: str) -> dict[str, A
                 }
             )
             continue
-        if any(
-            not math.isfinite(value) or value < 0
-            for value in (*model_probs.values(), *market_probs.values())
-        ):
+        vectors = (model_probs,) if market_probs is None else (model_probs, market_probs)
+        if any(not math.isfinite(p) or p < 0 for vector in vectors for p in vector.values()):
             excluded.append(
                 {
                     "match_id": int(row["match_id"]),
@@ -2613,8 +2629,8 @@ def evaluate_prediction_replay(conn: Any, prediction_run_id: str) -> dict[str, A
                 }
             )
             continue
-        if not math.isclose(math.fsum(model_probs.values()), 1.0, abs_tol=1e-5) or not math.isclose(
-            math.fsum(market_probs.values()), 1.0, abs_tol=1e-5
+        if any(
+            not math.isclose(math.fsum(vector.values()), 1.0, abs_tol=1e-5) for vector in vectors
         ):
             excluded.append(
                 {
@@ -2624,11 +2640,15 @@ def evaluate_prediction_replay(conn: Any, prediction_run_id: str) -> dict[str, A
             )
             continue
         model_metric = compute_match_metrics(
-            model_probs, market_probs, row["spf_result"], "stored_prediction"
+            model_probs, market_probs or {}, row["spf_result"], "stored_prediction"
         )
-        market_metric = compute_match_metrics(
-            market_probs, market_probs, row["spf_result"], "market_baseline"
-        )
+        metric_names = ("brier_score", "log_loss", "rps")
+        metrics = {"model": {name: model_metric[name] for name in metric_names}}
+        if market_probs is not None:
+            market_metric = compute_match_metrics(
+                market_probs, market_probs, row["spf_result"], "market_baseline"
+            )
+            metrics["market_baseline"] = {name: market_metric[name] for name in metric_names}
         evaluated.append(
             {
                 "group_id": str(row["group_id"]),
@@ -2649,20 +2669,14 @@ def evaluate_prediction_replay(conn: Any, prediction_run_id: str) -> dict[str, A
                 "model_probabilities": model_probs,
                 "market_probabilities": market_probs,
                 "actual_result": row["spf_result"],
-                "metrics": {
-                    "model": {
-                        name: model_metric[name] for name in ("brier_score", "log_loss", "rps")
-                    },
-                    "market_baseline": {
-                        name: market_metric[name] for name in ("brier_score", "log_loss", "rps")
-                    },
-                },
+                "metrics": metrics,
             }
         )
     if not evaluated:
         raise ValueError("prediction run has no complete paired SPF observations")
     model_ids = [row["match_id"] for row in evaluated]
-    market_ids = [row["match_id"] for row in evaluated]
+    paired_market_rows = [row for row in evaluated if row["market_probabilities"] is not None]
+    market_ids = [row["match_id"] for row in paired_market_rows]
     return {
         "schema_version": "fqp.model-time-split-evaluation/v1",
         "evaluation_mode": "prediction_replay",
@@ -2675,11 +2689,11 @@ def evaluate_prediction_replay(conn: Any, prediction_run_id: str) -> dict[str, A
         "sample_count": len(evaluated),
         "model_match_ids": model_ids,
         "market_match_ids": market_ids,
-        "model_market_match_ids": model_ids,
+        "model_market_match_ids": market_ids,
         "metrics": {
             "model": _research_metric_summary([row["metrics"]["model"] for row in evaluated]),
             "market_baseline": _research_metric_summary(
-                [row["metrics"]["market_baseline"] for row in evaluated]
+                [row["metrics"]["market_baseline"] for row in paired_market_rows]
             ),
         },
         "excluded": excluded,

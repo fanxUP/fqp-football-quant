@@ -154,6 +154,58 @@ export function statusLabel(code: string): string {
   return STATUS_LABELS[code] || code;
 }
 
+const MATCH_STATUS_LABELS: Record<string, string> = {
+  scheduled: '待开赛',
+  not_started: '待开赛',
+  playing: '比赛进行中',
+  finished: '已完赛',
+  settled: '已完赛',
+  completed: '已完赛',
+  stopped: '比赛中止',
+  cancelled: '比赛取消',
+  canceled: '比赛取消',
+  postponed: '比赛延期',
+  awaiting_result: '等待赛果',
+  schedule_conflict: '赛程待核实',
+};
+
+const MATCH_SALE_STATUS_LABELS: Record<string, string> = {
+  selling: '在售',
+  not_started: '未开售',
+  paused: '暂停销售',
+  closed: '已停售',
+  stopped: '已停售',
+  finished: '已停售',
+};
+
+const MATCH_RESULT_STATUS_LABELS: Record<string, string> = {
+  confirmed: '赛果已确认',
+  final: '赛果已确认',
+  missing: '赛果待补',
+  void: '场次无效',
+  voided: '场次无效',
+  invalid: '场次无效',
+  cancelled: '比赛取消',
+  canceled: '比赛取消',
+  refund: '退款结果',
+  refunded: '退款结果',
+};
+
+export function matchStatusLabel(code: string): string {
+  const label = MATCH_STATUS_LABELS[code.trim().toLowerCase()];
+  return typeof label === 'string' ? label : '赛况待核实';
+}
+
+export function matchSaleStatusLabel(code: string): string {
+  const label = MATCH_SALE_STATUS_LABELS[code.trim().toLowerCase()];
+  return typeof label === 'string' ? label : '状态待核实';
+}
+
+export function matchResultStatusLabel(code: string): string {
+  const label = MATCH_RESULT_STATUS_LABELS[code.trim().toLowerCase()];
+  return typeof label === 'string' ? label : '赛果待确认';
+}
+
 // ── Source type labels ──────────────────────────────────────────
 
 export const SOURCE_TYPE_LABELS: Record<string, string> = {

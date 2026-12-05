@@ -751,11 +751,15 @@ export const api = {
     request<{ status: string; recommendations: import('./types').LiveRecommendation[]; total: number; sales_window?: import('./types').SportterySalesWindow }>(
       `/api/recommendations/live${qs({ limit: params?.limit, min_ev: params?.min_ev, min_confidence: params?.min_confidence })}`,
     ),
+  recommendationCandidates: () =>
+    request<{ candidates: import('./types').RecommendationCandidate[]; total: number; note: string }>(
+      '/api/recommendations/candidates',
+    ),
 
   // Recommendation tickets
-  tickets: (params?: { status?: string; limit?: number }) =>
+  tickets: (params?: { status?: string; limit?: number; offset?: number }) =>
     request<{ tickets: SimulationTicket[]; total: number }>(
-      `/api/tickets${qs({ status: params?.status, limit: params?.limit ?? 50 })}`,
+      `/api/tickets${qs({ status: params?.status, limit: params?.limit ?? 50, offset: params?.offset })}`,
     ),
 
   // Settlements
@@ -1052,7 +1056,7 @@ export const api = {
 
     decisions: (limit = 14) =>
       request<{ decisions: import('./types').AgentDailyDecision[]; total: number }>(
-        `/api/competition/decisions${qs({ limit })}`,
+        `/api/competition/decisions${qs({ limit, include_pending: 'true' })}`,
       ),
 
     currentTickets: () =>

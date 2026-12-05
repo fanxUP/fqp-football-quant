@@ -23,6 +23,13 @@ it('does not claim health or reliable lineup for successful empty evidence', asy
   mocks.detail.mockResolvedValue({...fixture(),lineups:{home:null,away:null}});render(<RosterEvidencePanel matchId={101}/>);
   expect((await screen.findAllByText('尚无阵容快照')).length).toBe(2);expect(screen.getByText(/空列表不代表全员健康/)).toBeInTheDocument();
 });
+it('explains the unresolved team identity and keeps the other team lineup', async () => {
+  const data = fixture();
+  mocks.detail.mockResolvedValue({ ...data, teams: { ...data.teams, away: { id: null, identity_status: 'unresolved' } } });
+  render(<RosterEvidencePanel matchId={101} />);
+  expect(await screen.findByText('球队身份待匹配，阵容与伤停待核实。')).toBeInTheDocument();
+  expect(screen.getByText('来源标记为确认首发 · 11/11')).toBeInTheDocument();
+});
 it('distinguishes predicted, incomplete and missing provenance lineups', async () => {
   const data=fixture();data.lineups.home.lineup_type='predicted';data.lineups.home.players=data.lineups.home.players.slice(0,2);data.lineups.home.source='';
   mocks.detail.mockResolvedValue(data);render(<RosterEvidencePanel matchId={101}/>);await screen.findByText('预估名单 · 2/11');

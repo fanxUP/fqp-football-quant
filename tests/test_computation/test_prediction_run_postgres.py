@@ -3914,6 +3914,11 @@ def test_recommendation_loader_scopes_canonical_rows_to_selling_matches(
         cursor.execute("ALTER TABLE official_matches ADD COLUMN sale_status TEXT")
         cursor.execute("ALTER TABLE official_matches ADD COLUMN sale_stop_time TIMESTAMP")
         cursor.execute("ALTER TABLE official_matches ADD COLUMN league_name TEXT")
+        cursor.execute("ALTER TABLE official_matches ADD COLUMN official_match_code TEXT")
+        cursor.execute("ALTER TABLE official_odds_snapshots ADD COLUMN handicap NUMERIC(5,2)")
+        cursor.execute("""CREATE TABLE sporttery_schedule_notices (
+            evidence JSONB NOT NULL, published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ
+        )""")
         cursor.execute(
             "ALTER TABLE model_versions ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT true"
         )
@@ -4062,7 +4067,7 @@ def test_recommendation_loader_scopes_canonical_rows_to_selling_matches(
     # Both predictions remain stored, but neither is actionable.
     assert prediction_ids[5] not in [row[0] for row in rows]
     assert prediction_ids[6] not in [row[0] for row in rows]
-    assert len(rows[0]) == 18 and rows[0][1] == selling_matches[1]
+    assert len(rows[0]) == 19 and rows[0][1] == selling_matches[1]
     assert float(rows[0][7]) == pytest.approx(0.32)
     assert rows[0][10] == odds_snapshot_id
     query = capture.statement
@@ -6608,58 +6613,154 @@ def test_match_review_executes_canonical_prediction_read_for_review_match_set(is
     assert {card["matchId"] for card in cards} == set(review_match_ids[:2])
 
 
-def test_upset_review_prediction_evidence_executes_match_scoped_canonical_read(isolated_database):
-    from scripts.upset.review_storage import _prediction_evidence
+def test_upset_review_reads_evidence_in_batches_with_event_specific_cutoffs(
+    isolated_database, monkeypatch
+):
+    from apps.backend.src.services.read_performance import ReadProbe, TimedConnection
+    from scripts.upset import review_storage
 
-    conn, _schema_name = isolated_database
+    conn, _ = isolated_database
     with conn.cursor() as cursor:
-        cursor.execute("ALTER TABLE model_versions ADD version TEXT")
+        cursor.execute("""
+            ALTER TABLE model_versions ADD version TEXT;
+            ALTER TABLE official_matches ADD official_match_code TEXT;
+            ALTER TABLE official_results ADD updated_at TIMESTAMP;
+            CREATE TABLE competitions (id BIGINT PRIMARY KEY);
+            CREATE TABLE seasons (id BIGINT PRIMARY KEY);
+            CREATE TABLE players (id BIGINT PRIMARY KEY);
+            CREATE TABLE match_feature_snapshots (
+                id BIGSERIAL PRIMARY KEY, match_id BIGINT NOT NULL, snapshot_time TIMESTAMP NOT NULL,
+                feature_version TEXT, data_completeness_score NUMERIC,
+                source_confidence_score NUMERIC, uncertainty_score NUMERIC,
+                home_lineup_confirmed BOOLEAN, away_lineup_confirmed BOOLEAN
+            );
+            """)
+        migrations = Path(__file__).resolve().parents[2] / "sql"
+        cursor.execute((migrations / "48_upset_intelligence_schema.sql").read_text())
+        cursor.execute("""
+            INSERT INTO official_matches (
+                business_date,kickoff_time,match_status,home_team_name,away_team_name,
+                official_match_code
+            ) VALUES
+                ('2026-08-09','2026-08-09 18:00','finished','home-a','away-a','周日001'),
+                ('2026-08-08','2026-08-08 19:00','finished','home-b','away-b','周六001'),
+                ('2026-08-07','2026-08-07 20:00','finished','home-out','away-out','周五001')
+            RETURNING id
+            """)
+        match_a, match_b, match_outside = [row[0] for row in cursor.fetchall()]
         cursor.execute(
-            """INSERT INTO official_matches (
-                   kickoff_time,match_status,home_team_name,away_team_name
-               ) VALUES
-                   ('2026-08-09 18:00','finished','target-home','target-away'),
-                   ('2026-08-09 18:00','finished','other-home','other-away')
-               RETURNING id"""
+            """
+            INSERT INTO official_results (
+                match_id,full_home_goals,full_away_goals,spf_result,result_status,official_publish_time
+            ) SELECT id,1,0,'3','confirmed',kickoff_time + interval '2 hours' FROM official_matches;
+            INSERT INTO upset_events (
+                match_id,business_date,detect_rule_version_id,official_result_id,
+                primary_play_type,primary_upset_type,actual_outcome,actual_outcome_probability,
+                surprise_bits
+            ) SELECT match.id,match.business_date,rule.id,result.id,
+                     CASE WHEN match.id=%s THEN 'bqc' ELSE 'spf' END,'upset','3',0.2,2
+              FROM official_matches match
+              JOIN official_results result ON result.match_id=match.id
+              CROSS JOIN upset_rule_versions rule
+            RETURNING id, match_id
+            """,
+            (match_b,),
         )
-        target_match_id, other_match_id = [row[0] for row in cursor.fetchall()]
+        event_ids = {match_id: event_id for event_id, match_id in cursor.fetchall()}
+        cursor.execute(
+            """
+            INSERT INTO upset_market_signals (
+                upset_event_id,match_id,play_type,closing_snapshot_time,closing_odds_json,
+                market_probabilities_json,actual_outcome,actual_outcome_probability,surprise_bits
+            ) SELECT event.id,event.match_id,event.primary_play_type,
+                     match.kickoff_time - CASE WHEN match.id=%s THEN interval '0 seconds'
+                                              ELSE interval '1 hour' END,
+                     '{}','{}','3',0.2,2
+              FROM upset_events event JOIN official_matches match ON match.id=event.match_id
+            """,
+            (match_b,),
+        )
+        cursor.execute(
+            """
+            INSERT INTO match_feature_snapshots (match_id,snapshot_time,feature_version)
+                VALUES (%s,'2026-08-09 15:00','pre'),(%s,'2026-08-09 18:00','at-kickoff'),
+                       (%s,'2026-08-08 19:01','post')
+            """,
+            (match_a, match_a, match_b),
+        )
         cursor.execute(
             "INSERT INTO model_versions (model_name,version) VALUES ('review_fixture','v1') RETURNING id"
         )
-        model_version_id = cursor.fetchone()[0]
-        cursor.execute(
-            """INSERT INTO model_predictions (
-                   match_id,model_version_id,predict_time,play_type,option_code,
-                   model_probability,validation_status,uncertainty_reason
-               ) VALUES (%s,%s,'2026-08-09 10:00','spf','3',0.61,'valid',
-                         '{"model_independent":true}'::jsonb)
-               RETURNING id""",
-            (target_match_id, model_version_id),
-        )
-        target_prediction_id = cursor.fetchone()[0]
-        cursor.execute(
-            """INSERT INTO model_predictions (
-                   match_id,model_version_id,predict_time,play_type,option_code,
-                   model_probability,validation_status,uncertainty_reason
-               ) VALUES (%s,%s,'2026-08-09 10:00','spf','3',0.99,'valid',
-                         '{"model_independent":true}'::jsonb)""",
-            (other_match_id, model_version_id),
+        model_version = cursor.fetchone()[0]
+        cursor.executemany(
+            """
+            INSERT INTO model_predictions (
+                match_id,model_version_id,predict_time,play_type,option_code,model_probability,
+                validation_status,uncertainty_reason
+            ) VALUES (%s,%s,%s,%s,%s,%s,'valid','{"model_independent":true}')
+            """,
+            [
+                (match_a, model_version, "2026-08-09 10:00", "spf", "3", 0.61),
+                (match_a, model_version, "2026-08-09 10:00", "spf", "0", 0.39),
+                (match_a, model_version, "2026-08-09 18:00", "spf", "1", 0.98),
+                (match_b, model_version, "2026-08-08 11:00", "bqc", "30", 0.53),
+                (match_b, model_version, "2026-08-08 11:30", "spf", "3", 0.99),
+                (match_outside, model_version, "2026-08-07 10:00", "spf", "3", 0.99),
+            ],
         )
 
-    evidence = _prediction_evidence(
-        conn,
-        {
-            "id": 45,
-            "match_id": target_match_id,
-            "primary_play_type": "spf",
-            "kickoff_time": datetime.fromisoformat("2026-08-09T18:00:00"),
-        },
-    )
+    probe = ReadProbe("upset-evidence-test", deadline=None)
+    insert_evidence = review_storage.insert_evidence
+    write_statements = 0
 
-    assert evidence is not None
-    assert evidence["source_reference"] == f"model_prediction:{target_prediction_id}"
-    assert float(evidence["factor_value_json"]["model_probability"]) == 0.61
-    assert evidence["available_before_kickoff"] is True
+    def count_writes(connection, record):
+        nonlocal write_statements
+        before = probe.statements
+        inserted = insert_evidence(connection, record)
+        write_statements += probe.statements - before
+        return inserted
+
+    with monkeypatch.context() as patch:
+        patch.setattr(review_storage, "insert_evidence", count_writes)
+        assert review_storage.collect_evidence(TimedConnection(conn, probe), limit=2) == {
+            "events": 2,
+            "inserted": 7,
+        }
+    assert probe.statements - write_statements == 4
+    assert review_storage.collect_evidence(conn, limit=2) == {"events": 2, "inserted": 0}
+    with conn.cursor() as cursor:
+        cursor.execute("""
+            SELECT upset_event_id,factor_category,factor_value_json,available_before_kickoff
+            FROM upset_factor_evidence
+            """)
+        evidence = {
+            (event_id, category): (value, prematch)
+            for event_id, category, value, prematch in cursor.fetchall()
+        }
+    event_a, event_b = event_ids[match_a], event_ids[match_b]
+    assert {event_id for event_id, _ in evidence} == {event_a, event_b}
+    assert evidence[event_a, "feature"][0]["feature_version"] == "pre"
+    assert (event_b, "feature") not in evidence
+    assert evidence[event_a, "model"][0]["option_code"] == "3"
+    assert evidence[event_b, "model"][0]["option_code"] == "30"
+    assert float(evidence[event_a, "model"][0]["model_probability"]) == 0.61
+    assert evidence[event_a, "model"][1] is True
+    assert evidence[event_b, "market"][1] is False
+    assert "event_id" not in evidence[event_a, "model"][0]
+
+    review_probe = ReadProbe("upset-review-test", deadline=None)
+    assert review_storage.generate_reviews(TimedConnection(conn, review_probe), limit=2) == {
+        "events": 2,
+        "written": 2,
+    }
+    assert review_probe.statements == 4
+    with conn.cursor() as cursor:
+        cursor.execute("""
+            SELECT upset_event_id, model_postmortem_json->>'predicted_option',
+                   jsonb_array_length(prematch_signals_json)
+            FROM upset_reviews
+            """)
+        assert set(cursor.fetchall()) == {(event_a, "3", 3), (event_b, "30", 1)}
 
 
 def test_daily_review_prediction_count_executes_date_scoped_canonical_read(isolated_database):
@@ -7306,3 +7407,66 @@ def test_p111_shadow_uses_p106_run_group_replay_and_research_storage(isolated_da
     assert paired["sample_count"] == 2
     assert paired["report"]["paired_match_ids"] == match_ids
     assert paired["report"]["incumbent_active_status_attested_by_replay"] is True
+
+    selected_markets = {first_match_id: market_ids[first_match_id]}
+    for snapshots in (selected_markets, {}):
+        without_full_market = run_dynamic_team_p106_shadow(
+            conn,
+            parent_training_manifest=dataset.manifest.to_dict(),
+            season_context_by_match=contexts,
+            competition_id=77,
+            competition_season_id=20262027,
+            target_fixtures=fixtures,
+            market_snapshot_ids_by_match=snapshots,
+            release_id="p111-p106-isolated-test",
+        )
+        missing_run_id = without_full_market["run_id"]
+        assert without_full_market["prediction_count"] == 2
+        assert without_full_market["market_match_count"] == len(snapshots)
+        report = evaluate_dynamic_team_p106_shadow(
+            conn, prediction_run_id=missing_run_id, name="P111 optional market replay"
+        )["report"]
+        assert report["model_match_ids"] == match_ids
+        assert report["market_match_ids"] == report["model_market_match_ids"] == list(snapshots)
+        assert report["metrics"]["model"] == replay["metrics"]["model"]
+        assert [row["model_probabilities"] for row in report["predictions"]] == [
+            row["model_probabilities"] for row in replay["predictions"]
+        ]
+        assert report["metrics"]["model_on_market_sample"]["sample_count"] == len(snapshots)
+        assert report["metrics"]["market_baseline"]["sample_count"] == len(snapshots)
+        assert report["metrics"]["paired_model_market"]["sample_count"] == len(snapshots)
+        assert report["metrics"]["paired_model_training_frequency"]["sample_count"] == 2
+        assert report["training_frequency_baseline"] == {
+            "training_match_count": 17,
+            "training_manifest_sha256": without_full_market["training_manifest_sha256"],
+            "probabilities": {"3": 0.75, "1": 0.20, "0": 0.05},
+        }
+        for row in report["predictions"]:
+            if row["match_id"] not in snapshots:
+                assert row["market_probabilities"] is None
+                assert "market_baseline" not in row["metrics"]
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT input_manifest FROM model_prediction_runs WHERE id=%s", (missing_run_id,)
+            )
+            stored_fixtures = cursor.fetchone()[0]["fixtures"]
+            assert [item["market_status"] for item in stored_fixtures] == [
+                "available" if match_id in snapshots else "unavailable" for match_id in match_ids
+            ]
+            cursor.execute(
+                """SELECT mp.odds_snapshot_id, mp.market_probability, mp.ev, mp.validation_status
+                   FROM model_prediction_groups g
+                   JOIN model_prediction_group_options o ON o.group_id=g.id
+                   JOIN model_predictions mp ON mp.id=o.prediction_id
+                   WHERE g.run_id=%s AND g.match_id=%s""",
+                (missing_run_id, match_ids[1]),
+            )
+            assert cursor.fetchall() == [(None, None, None, "invalid")] * 3
+        conn.commit()
+        if snapshots:
+            assert evaluate_prediction_replay(conn, missing_run_id)["model_match_ids"] == [
+                first_match_id
+            ]
+        else:
+            with pytest.raises(ValueError, match="no complete paired SPF observations"):
+                evaluate_prediction_replay(conn, missing_run_id)

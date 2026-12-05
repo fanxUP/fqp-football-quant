@@ -36,6 +36,20 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('MatchDetailDrawer section reads', () => {
+  it('shows the void result and sales closure even without a score', async () => {
+    mocks.detailSection.mockImplementation(async (id, name) => {
+      const data = section(id, name);
+      return { ...data, match: {
+        ...data.match, sale_status: 'closed', result_status: 'void',
+        status_note: '已收录取消或退款结果，来源比赛状态待同步',
+      } };
+    });
+    render(<MatchDetailDrawer matchId={101} onClose={vi.fn()} />);
+    expect(await screen.findByText('场次无效')).toBeInTheDocument();
+    expect(screen.getByText('销售记录 · 已停售')).toBeInTheDocument();
+    expect(screen.getByText('已收录取消或退款结果，来源比赛状态待同步')).toBeInTheDocument();
+  });
+
   it('shows core before slow overview and requests other sections only when selected', async () => {
     let resolve!: (value: unknown) => void;
     mocks.detailSection.mockImplementation((id, name) => name === 'overview' ? new Promise(r => { resolve = r; }) : Promise.resolve(section(id, name)));

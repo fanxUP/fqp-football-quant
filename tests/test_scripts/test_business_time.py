@@ -43,18 +43,19 @@ def test_result_settlement_uses_business_dates_during_utc_evening():
 
 
 def test_business_time_sql_is_used_for_naive_match_timestamps():
-    files = [
-        "apps/backend/src/routers/predictions.py",
-        "apps/backend/src/routers/teams.py",
-        "scripts/jobs/run_model_prediction.py",
-        "scripts/jobs/run_recommendation_candidate.py",
-    ]
+    files = {
+        "apps/backend/src/routers/predictions.py": "NOW()",
+        "apps/backend/src/routers/teams.py": "NOW()",
+        "scripts/jobs/run_model_prediction.py": "NOW()",
+        "scripts/recommendation_prediction_loader.py": "statement_timestamp()",
+    }
 
-    for file in files:
+    for file, clock in files.items():
         source = Path(file).read_text(encoding="utf-8")
-        assert "timezone('Asia/Shanghai', NOW())" in source, file
+        assert f"timezone('Asia/Shanghai', {clock})" in source, file
         assert "CURRENT_TIMESTAMP" not in source, file
         assert "m.kickoff_time > NOW()" not in source, file
+        assert "m.kickoff_time > statement_timestamp()" not in source, file
 
     # The simulator route gets Beijing business time from the official sales
     # window and binds that value as `now`; its API regression checks the exact
