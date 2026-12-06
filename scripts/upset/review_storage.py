@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from psycopg2.extras import Json, RealDictCursor
@@ -63,7 +63,7 @@ _PREDICTION_ROWS_SQL = f"""
 
 _STORED_EVIDENCE_SQL = """
     SELECT evidence.upset_event_id AS event_id, evidence.*
-    FROM upset_factor_evidence evidence
+    FROM upset_review_evidence evidence
     WHERE evidence.upset_event_id = ANY(%(event_ids)s::bigint[])
     ORDER BY evidence.upset_event_id, evidence.available_at, evidence.id
 """
@@ -122,16 +122,22 @@ def _market_evidence(event: dict[str, Any], row: dict[str, Any]) -> dict[str, An
         f"{row['play_type'].upper()}实际结果{row['actual_outcome']}的"
         f"临场去水概率为{probability:.1%}"
     )
+    closing_time = row["closing_snapshot_time"]
+    result_time = event["official_publish_time"]
+    if result_time is None and event["result_updated_at"] is not None:
+        # Match and odds times are Shanghai wall time; the update audit clock is naive UTC.
+        result_time = event["result_updated_at"] + timedelta(hours=8)
+    available_at = max(closing_time, event["kickoff_time"], result_time or event["kickoff_time"])
     return evidence_record(
         event_id=int(event["id"]),
         category="market",
         code=f"closing_probability:{row['play_type']}:{row['id']}",
         value={"text": text, **row},
-        phase="prematch",
+        phase="postmatch",
         source_type="official_odds_snapshot",
         source_reference=f"upset_market_signal:{row['id']}",
-        observed_at=row["closing_snapshot_time"],
-        available_at=row["closing_snapshot_time"],
+        observed_at=closing_time,
+        available_at=available_at,
         kickoff_time=event["kickoff_time"],
     )
 
@@ -198,17 +204,37 @@ def _prediction_evidence(event: dict[str, Any], prediction: dict[str, Any]) -> d
 
 def insert_evidence(conn: Any, record: dict[str, Any]) -> bool:
     with conn.cursor() as cur:
-        cur.execute(
-            """
-            DELETE FROM upset_factor_evidence
-            WHERE upset_event_id=%(upset_event_id)s
-              AND factor_code=%(factor_code)s
-              AND source_type=%(source_type)s
-              AND source_reference IS NOT DISTINCT FROM %(source_reference)s
-              AND raw_payload_hash IS DISTINCT FROM %(raw_payload_hash)s
-            """,
-            record,
-        )
+        if record["source_type"] == "official_odds_snapshot" and record["factor_code"].startswith(
+            "closing_probability:"
+        ):
+            # Historical evidence can already supply this fact through the corrected view.
+            cur.execute(
+                """
+                SELECT 1 FROM upset_factor_evidence
+                WHERE upset_event_id = %(upset_event_id)s
+                  AND factor_code = %(factor_code)s
+                  AND source_type = %(source_type)s
+                  AND source_reference = %(source_reference)s
+                  AND factor_value_json = %(factor_value_json)s
+                  AND observed_at = %(observed_at)s
+                LIMIT 1
+                """,
+                {**record, "factor_value_json": _json(record["factor_value_json"])},
+            )
+            if cur.fetchone():
+                return False
+        else:
+            cur.execute(
+                """
+                DELETE FROM upset_factor_evidence
+                WHERE upset_event_id=%(upset_event_id)s
+                  AND factor_code=%(factor_code)s
+                  AND source_type=%(source_type)s
+                  AND source_reference IS NOT DISTINCT FROM %(source_reference)s
+                  AND raw_payload_hash IS DISTINCT FROM %(raw_payload_hash)s
+                """,
+                record,
+            )
         cur.execute(
             """
             INSERT INTO upset_factor_evidence (

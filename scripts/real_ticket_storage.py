@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from math import isfinite
 from typing import Any
 
 from psycopg2 import DataError
 from psycopg2.errors import ForeignKeyViolation
 
 from scripts.business_time import utc_now_iso
+from scripts.simulator_calculator import MAX_TICKET_COST
 
 # ---------------------------------------------------------------------------
 # Audit log (shared utility)
@@ -106,27 +108,34 @@ class TicketInputError(ValueError):
     """The submitted confirmed ticket cannot be stored as a complete purchase."""
 
 
+def _nonnegative_ticket_value(value: Any, field: str) -> Decimal:
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation, ValueError:
+        raise TicketInputError(f"{field} 必须是有效非负数") from None
+    if not number.is_finite() or number < 0:
+        raise TicketInputError(f"{field} 必须是有效非负数")
+    return number
+
+
+def _validate_ticket_amount(value: Any) -> None:
+    if _nonnegative_ticket_value(value, "total_amount") > MAX_TICKET_COST:
+        raise TicketInputError(f"单票金额不得超过{MAX_TICKET_COST:g}元")
+
+
 def _validate_ticket_purchase(ticket: dict, items: list[dict]) -> None:
     if not isinstance(ticket, dict):
         raise TicketInputError("ticket 必须是对象")
     if not isinstance(items, list) or not items:
         raise TicketInputError("彩票必须包含至少一条明细")
 
-    def nonnegative(value: Any, field: str) -> None:
-        try:
-            number = Decimal(str(value))
-        except InvalidOperation, ValueError:
-            raise TicketInputError(f"{field} 必须是有效非负数") from None
-        if not number.is_finite() or number < 0:
-            raise TicketInputError(f"{field} 必须是有效非负数")
-
     def text(value: Any, field: str, length: int) -> None:
         if not isinstance(value, str) or not value.strip() or len(value) > length:
             raise TicketInputError(f"{field} 必须是非空字符串，且不超过 {length} 字符")
 
-    nonnegative(ticket.get("total_amount", 0), "total_amount")
+    _validate_ticket_amount(ticket.get("total_amount", 0))
     if ticket.get("theoretical_max_prize") is not None:
-        nonnegative(ticket["theoretical_max_prize"], "theoretical_max_prize")
+        _nonnegative_ticket_value(ticket["theoretical_max_prize"], "theoretical_max_prize")
     multiple = ticket.get("multiple", 1)
     if type(multiple) is not int or multiple < 1:
         raise TicketInputError("multiple 必须是正整数")
@@ -139,7 +148,14 @@ def _validate_ticket_purchase(ticket: dict, items: list[dict]) -> None:
             raise TicketInputError(f"第 {index} 条明细必须包含有效比赛编号")
         text(item.get("play_type", "spf"), f"第 {index} 条 play_type", 32)
         text(item.get("option_code"), f"第 {index} 条 option_code", 64)
-        nonnegative(item.get("sp_value", 0), f"第 {index} 条 sp_value")
+        _nonnegative_ticket_value(item.get("sp_value", 0), f"第 {index} 条 sp_value")
+        if type(item.get("is_dan", False)) is not bool:
+            raise TicketInputError(f"第 {index} 条 is_dan 必须是布尔值")
+        handicap = item.get("handicap")
+        if handicap is not None and (
+            type(handicap) not in {int, float} or abs(handicap) >= 1000 or not isfinite(handicap)
+        ):
+            raise TicketInputError(f"第 {index} 条 handicap 必须是有效数值")
 
 
 def create_real_ticket_with_items(
@@ -185,6 +201,8 @@ def update_real_ticket(conn: Any, ticket_id: int, updates: dict) -> bool:
     filtered = {k: v for k, v in updates.items() if k in allowed}
     if not filtered:
         return False
+    if "total_amount" in filtered:
+        _validate_ticket_amount(filtered["total_amount"])
 
     set_clauses = [f"{k} = %({k})s" for k in filtered]
     filtered["id"] = ticket_id
@@ -349,12 +367,12 @@ def create_real_ticket_items_batch(
             real_ticket_id, match_id, official_match_code,
             play_type, option_code, option_name, sp_value,
             odds_snapshot_id, odds_snapshot_time, odds_source,
-            is_matched_with_model, deviation_type, created_at
+            is_matched_with_model, deviation_type, is_dan, handicap, created_at
         ) VALUES (
             %(real_ticket_id)s, %(match_id)s, %(official_match_code)s,
             %(play_type)s, %(option_code)s, %(option_name)s, %(sp_value)s,
             %(odds_snapshot_id)s, %(odds_snapshot_time)s, %(odds_source)s,
-            %(is_matched_with_model)s, %(deviation_type)s, now()
+            %(is_matched_with_model)s, %(deviation_type)s, %(is_dan)s, %(handicap)s, now()
         )
         RETURNING id
     """
@@ -374,6 +392,8 @@ def create_real_ticket_items_batch(
                 "odds_source": item.get("odds_source"),
                 "is_matched_with_model": item.get("is_matched_with_model", False),
                 "deviation_type": item.get("deviation_type"),
+                "is_dan": item.get("is_dan", False),
+                "handicap": item.get("handicap"),
             }
             cur.execute(sql, params)
             row = cur.fetchone()
@@ -392,7 +412,7 @@ def list_real_ticket_items(conn: Any, ticket_id: int) -> list[dict]:
                rti.option_name, rti.sp_value,
                rti.is_matched_with_model, rti.deviation_type,
                rti.created_at,
-               m.home_team_name, m.away_team_name
+               m.home_team_name, m.away_team_name, rti.is_dan, rti.handicap
         FROM real_ticket_items rti
         LEFT JOIN official_matches m ON m.id = rti.match_id
         WHERE rti.real_ticket_id = %(ticket_id)s
@@ -420,6 +440,8 @@ def list_real_ticket_items(conn: Any, ticket_id: int) -> list[dict]:
             else None,
             "home_team_name": r[11],
             "away_team_name": r[12],
+            "is_dan": r[13],
+            "handicap": float(r[14]) if r[14] is not None else None,
         }
         for r in rows
     ]

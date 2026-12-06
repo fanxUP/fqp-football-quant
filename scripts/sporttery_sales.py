@@ -11,11 +11,59 @@ from datetime import datetime, time, timedelta
 from typing import Any
 
 from scripts.business_time import business_now
+from scripts.odds_capture_policy import CAPTURE_INTERVAL
 
 WEEKDAY_OPEN_TIME = time(11, 0)
 WEEKDAY_CLOSE_TIME = time(22, 0)
 WEEKEND_OPEN_TIME = time(11, 0)
 WEEKEND_CLOSE_TIME = time(23, 0)
+LIVE_STATUS_MAX_AGE = timedelta(minutes=20)
+LIVE_ODDS_MAX_AGE = CAPTURE_INTERVAL + timedelta(minutes=5)
+
+
+def live_official_status_sql(status_since: str, utc_now: str) -> str:
+    """Require a recent official selling observation (match alias m)."""
+    return f"""
+        m.updated_at BETWEEN {status_since} AND {utc_now}
+        AND m.raw_json->>'matchStatus' = 'Selling'
+        AND m.raw_json->>'sellStatus' = '1'
+    """
+
+
+def fixture_quote_identity_sql(quote: str) -> str:
+    return f"""
+        {quote}.raw_json->>'_sporttery_match_id' = m.source_match_id
+        AND {quote}.raw_json->>'_scheduled_kickoff' =
+            to_char(m.kickoff_time, 'YYYY-MM-DD"T"HH24:MI:SS')
+    """
+
+
+MISSING_OFFICIAL_CUTOFF_SQL = """
+    m.sale_stop_time IS NULL
+    AND NOT jsonb_path_exists(m.raw_json, '$.**.poolCloseDate ? (@ != "")')
+    AND NOT jsonb_path_exists(m.raw_json, '$.**.poolCloseTime ? (@ != "")')
+"""
+
+
+def missing_cutoff_quote_sql(quote: str, local_now: str) -> str:
+    """Check the fresh quote and matching pool when no cutoff was published."""
+    seconds = int(LIVE_ODDS_MAX_AGE.total_seconds())
+    return f"""
+        {quote}.snapshot_time BETWEEN {local_now} - interval '{seconds} seconds' AND {local_now}
+        AND ({fixture_quote_identity_sql(quote)})
+        AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(m.raw_json->'poolList') = 'array'
+                     THEN m.raw_json->'poolList' ELSE '[]'::jsonb END
+            ) pool
+            WHERE pool->>'poolCode' = {quote}.raw_json->'_pool'->>'poolCode'
+              AND pool->>'poolStatus' = 'Selling'
+              AND COALESCE(pool->>'poolCloseDate', '') = ''
+              AND COALESCE(pool->>'poolCloseTime', '') = ''
+              AND COALESCE({quote}.raw_json->'_pool'->>'poolCloseDate', '') = ''
+              AND COALESCE({quote}.raw_json->'_pool'->>'poolCloseTime', '') = ''
+        )
+    """
 
 
 @dataclass(frozen=True)

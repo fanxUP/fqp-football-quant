@@ -1022,7 +1022,6 @@ def test_performance_refresh_scopes_latest_rows_before_ranking_archive(
             ADD COLUMN updated_at TIMESTAMPTZ, ADD COLUMN rqspf_result TEXT,
             ADD COLUMN total_goals_result TEXT, ADD COLUMN score_result TEXT,
             ADD COLUMN half_full_result TEXT""")
-        cursor.execute("ALTER TABLE official_odds_snapshots ADD COLUMN handicap NUMERIC")
         cursor.execute("""INSERT INTO model_versions (model_name)
             VALUES ('maher_poisson'), ('maher_poisson'), ('elo_rating')""")
         cursor.execute("""INSERT INTO official_matches (business_date, kickoff_time, updated_at)
@@ -1076,7 +1075,21 @@ def test_performance_refresh_scopes_latest_rows_before_ranking_archive(
         """)
         cursor.execute("""INSERT INTO official_odds_snapshots
             (match_id, play_type, option_code, sp_value, snapshot_time, handicap)
-            VALUES (101,'rqspf','h',2,(CURRENT_DATE-1)+TIME '11:00',1)""")
+            VALUES (101,'rqspf','h',2,(CURRENT_DATE-1)+TIME '10:50',0)
+            RETURNING id""")
+        bound_rq = cursor.fetchone()[0]
+        cursor.execute(
+            """
+            UPDATE model_predictions SET odds_snapshot_id=%s
+            WHERE match_id=101 AND play_type='rqspf';
+            UPDATE official_results SET rqspf_result='0' WHERE match_id=101;
+            INSERT INTO official_odds_snapshots
+                (match_id,play_type,option_code,sp_value,snapshot_time,handicap)
+            VALUES (101,'rqspf','h',3,(CURRENT_DATE-1)+TIME '10:55',-2),
+                   (101,'rqspf','h',4,(CURRENT_DATE-1)+TIME '11:01',-3);
+            """,
+            (bound_rq,),
+        )
     conn.commit()
     run_id = uuid.uuid4()
     create_prediction_run(
@@ -2565,8 +2578,10 @@ def test_backtest_uses_consistent_spf_truth_without_changing_other_play_results(
             VALUES (124,1,'2026-07-29','spf','unknown',0.9,0.3,0.9,'valid',
                     '{"model_independent":true}')""")
         cursor.execute("""INSERT INTO official_odds_snapshots
-                (match_id,play_type,option_code,sp_value,snapshot_time)
-            SELECT m.id,p.play,p.option_code,s.value,s.at_time
+                (match_id,play_type,option_code,sp_value,snapshot_time,handicap)
+            SELECT m.id,p.play,p.option_code,s.value,s.at_time,
+                   CASE WHEN p.play='rqspf' AND m.id=114 THEN 0
+                        WHEN p.play='rqspf' THEN -2 END
             FROM official_matches m CROSS JOIN (VALUES
                 ('spf','h'),('spf','d'),('spf','a'),('rqspf','d'),('zjq','2'),
                 ('total_goals','2'),('bf','20'),('score','20'),('bqc','13'),('half_full','13')
@@ -2575,6 +2590,18 @@ def test_backtest_uses_consistent_spf_truth_without_changing_other_play_results(
                 (2.0,'2026-07-27'::timestamp), (2.5,'2026-07-28'::timestamp),
                 (9.0,'2026-07-31'::timestamp)) s(value,at_time)
             WHERE m.id<>131""")
+        cursor.execute("""
+            UPDATE official_results SET rqspf_result='0' WHERE match_id IN (101,112);
+            UPDATE model_predictions prediction SET odds_snapshot_id=quote.id
+            FROM official_odds_snapshots quote
+            WHERE quote.match_id=112 AND quote.play_type='rqspf' AND quote.option_code='d'
+              AND quote.snapshot_time='2026-07-28' AND prediction.match_id=quote.match_id
+              AND prediction.play_type=quote.play_type;
+            INSERT INTO official_odds_snapshots
+                (match_id,play_type,option_code,sp_value,snapshot_time,handicap)
+            VALUES (101,'rqspf','d',9,'2026-07-29 00:01',-3),
+                   (112,'rqspf','d',8,'2026-07-28 23:59',-3);
+            """)
     conn.commit()
 
     for match_id, completed in ((126, True), (127, False), (128, True)):
@@ -3229,8 +3256,8 @@ def test_backtest_preserves_sparse_groups_without_mixing_or_hiding_bad_peers(
         cursor.execute("""UPDATE model_predictions SET confidence_score=NULL,ev=NULL
             WHERE match_id IN (27,28) AND option_code='0'""")
         cursor.execute("""INSERT INTO official_odds_snapshots
-                (match_id,play_type,option_code,sp_value,snapshot_time)
-            SELECT id,p.play,o,2,'2026-07-28'::timestamp
+                (match_id,play_type,option_code,sp_value,snapshot_time,handicap)
+            SELECT id,p.play,o,2,'2026-07-28'::timestamp,CASE WHEN p.play='rqspf' THEN -2 END
             FROM official_matches CROSS JOIN unnest(ARRAY['h','d','a']) o
             CROSS JOIN (VALUES ('spf'),('rqspf')) p(play)""")
         cursor.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO fqp").format(sql.Identifier(schema)))
@@ -3705,7 +3732,6 @@ def test_rqspf_handicap_uses_latest_value_at_or_before_fixed_cutoff(isolated_dat
     conn, _schema = isolated_database
     cutoff = "2026-10-23 10:00:00"
     with conn.cursor() as cursor:
-        cursor.execute("ALTER TABLE official_odds_snapshots ADD COLUMN handicap NUMERIC(5,2)")
         cursor.execute(
             """INSERT INTO official_matches (
                    business_date, kickoff_time, home_team_name, away_team_name
@@ -3842,6 +3868,7 @@ def isolated_database(request):
                 play_type VARCHAR(32) NOT NULL,
                 option_code VARCHAR(16) NOT NULL,
                 sp_value NUMERIC(10,4) NOT NULL,
+                handicap NUMERIC(5,2),
                 snapshot_time TIMESTAMP NOT NULL,
                 is_open BOOLEAN NOT NULL DEFAULT true,
                 raw_hash VARCHAR(128),
@@ -3915,7 +3942,13 @@ def test_recommendation_loader_scopes_canonical_rows_to_selling_matches(
         cursor.execute("ALTER TABLE official_matches ADD COLUMN sale_stop_time TIMESTAMP")
         cursor.execute("ALTER TABLE official_matches ADD COLUMN league_name TEXT")
         cursor.execute("ALTER TABLE official_matches ADD COLUMN official_match_code TEXT")
-        cursor.execute("ALTER TABLE official_odds_snapshots ADD COLUMN handicap NUMERIC(5,2)")
+        cursor.execute("""
+            ALTER TABLE official_matches
+                ADD COLUMN updated_at TIMESTAMP DEFAULT now(),
+                ADD COLUMN raw_json JSONB,
+                ADD COLUMN source_match_id TEXT;
+            ALTER TABLE official_odds_snapshots ADD COLUMN raw_json JSONB;
+            """)
         cursor.execute("""CREATE TABLE sporttery_schedule_notices (
             evidence JSONB NOT NULL, published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ
         )""")
@@ -4100,6 +4133,51 @@ def test_recommendation_loader_scopes_canonical_rows_to_selling_matches(
         flush=True,
     )
     assert examined < 5000, "recommendation lookup must ignore closed-match prediction history"
+
+    conn.rollback()
+    with conn.cursor() as cursor:
+        cursor.execute(
+            """
+            UPDATE official_matches
+            SET source_match_id='test-live-match',
+                updated_at=timezone('UTC', statement_timestamp()),
+                raw_json='{"matchStatus":"Selling","sellStatus":1,
+                           "poolList":[{"poolCode":"HAD","poolStatus":"Selling"}]}'
+            WHERE id=%s;
+            INSERT INTO official_odds_snapshots (
+                match_id,play_type,option_code,sp_value,snapshot_time,raw_json
+            )
+            SELECT id,'spf','h',2,timezone('Asia/Shanghai',statement_timestamp()),jsonb_build_object(
+                '_sporttery_match_id',source_match_id,
+                '_scheduled_kickoff',to_char(kickoff_time,'YYYY-MM-DD"T"HH24:MI:SS'),
+                '_pool', '{"poolCode":"HAD","poolStatus":"Selling"}'::jsonb
+            ) FROM official_matches WHERE id=%s
+            RETURNING id
+            """,
+            (selling_matches[4], selling_matches[4]),
+        )
+        fresh_quote = cursor.fetchone()[0]
+    assert {row[0] for row in load_actionable_predictions(conn, ["maher_poisson"])} == {
+        prediction_ids[2],
+        prediction_ids[5],
+    }
+
+    for update in (
+        "is_open = false",
+        'raw_json = raw_json || \'{"_sporttery_match_id":"superseded"}\'',
+        "snapshot_time = snapshot_time - INTERVAL '36 minutes'",
+    ):
+        with conn.cursor() as cursor:
+            cursor.execute("SAVEPOINT unavailable_quote")
+            cursor.execute(
+                f"UPDATE official_odds_snapshots SET {update} WHERE id=%s", (fresh_quote,)
+            )
+        assert [row[0] for row in load_actionable_predictions(conn, ["maher_poisson"])] == [
+            prediction_ids[2]
+        ]
+        with conn.cursor() as cursor:
+            cursor.execute("ROLLBACK TO unavailable_quote")
+            cursor.execute("RELEASE unavailable_quote")
 
 
 def test_evaluation_scope_seeks_only_settled_match_histories(isolated_database):
@@ -6505,7 +6583,6 @@ def test_agent_interpretation_executes_match_scoped_prediction_read(isolated_dat
             "ALTER TABLE official_matches ADD official_match_code TEXT, "
             "ADD league_name TEXT, ADD sale_status TEXT"
         )
-        cursor.execute("ALTER TABLE official_odds_snapshots ADD handicap NUMERIC(10,4)")
         cursor.execute("INSERT INTO model_versions (model_name) VALUES ('fixture') RETURNING id")
         model_version_id = cursor.fetchone()[0]
         cursor.execute(
@@ -6551,9 +6628,7 @@ def test_match_review_executes_canonical_prediction_read_for_review_match_set(is
             "ALTER TABLE official_results ADD rqspf_result TEXT, "
             "ADD total_goals_result TEXT, ADD score_result TEXT, ADD half_full_result TEXT"
         )
-        cursor.execute(
-            "ALTER TABLE official_odds_snapshots ADD option_name TEXT, ADD handicap NUMERIC"
-        )
+        cursor.execute("ALTER TABLE official_odds_snapshots ADD option_name TEXT")
         cursor.execute(
             """CREATE TABLE match_review_evidence (
                    id BIGSERIAL PRIMARY KEY, match_id BIGINT, evidence_phase TEXT,
@@ -6617,14 +6692,17 @@ def test_upset_review_reads_evidence_in_batches_with_event_specific_cutoffs(
     isolated_database, monkeypatch
 ):
     from apps.backend.src.services.read_performance import ReadProbe, TimedConnection
-    from scripts.upset import review_storage
+    from scripts.upset import queries, review_storage
 
     conn, _ = isolated_database
     with conn.cursor() as cursor:
         cursor.execute("""
             ALTER TABLE model_versions ADD version TEXT;
             ALTER TABLE official_matches ADD official_match_code TEXT;
+            ALTER TABLE official_matches ADD league_name TEXT;
             ALTER TABLE official_results ADD updated_at TIMESTAMP;
+            ALTER TABLE official_results ADD half_home_goals INTEGER;
+            ALTER TABLE official_results ADD half_away_goals INTEGER;
             CREATE TABLE competitions (id BIGINT PRIMARY KEY);
             CREATE TABLE seasons (id BIGINT PRIMARY KEY);
             CREATE TABLE players (id BIGINT PRIMARY KEY);
@@ -6637,6 +6715,8 @@ def test_upset_review_reads_evidence_in_batches_with_event_specific_cutoffs(
             """)
         migrations = Path(__file__).resolve().parents[2] / "sql"
         cursor.execute((migrations / "48_upset_intelligence_schema.sql").read_text())
+        cursor.execute((migrations / "103_model_performance_scored_picks.sql").read_text())
+        cursor.execute((migrations / "141_repair_evaluation_projections.sql").read_text())
         cursor.execute("""
             INSERT INTO official_matches (
                 business_date,kickoff_time,match_status,home_team_name,away_team_name,
@@ -6745,6 +6825,7 @@ def test_upset_review_reads_evidence_in_batches_with_event_specific_cutoffs(
     assert evidence[event_b, "model"][0]["option_code"] == "30"
     assert float(evidence[event_a, "model"][0]["model_probability"]) == 0.61
     assert evidence[event_a, "model"][1] is True
+    assert evidence[event_a, "market"][1] is False
     assert evidence[event_b, "market"][1] is False
     assert "event_id" not in evidence[event_a, "model"][0]
 
@@ -6760,7 +6841,66 @@ def test_upset_review_reads_evidence_in_batches_with_event_specific_cutoffs(
                    jsonb_array_length(prematch_signals_json)
             FROM upset_reviews
             """)
-        assert set(cursor.fetchall()) == {(event_a, "3", 3), (event_b, "30", 1)}
+        assert set(cursor.fetchall()) == {(event_a, "3", 2), (event_b, "30", 1)}
+        cursor.execute(
+            """
+            UPDATE model_performance_scored_picks_state SET full_refreshed_at=now();
+            UPDATE upset_factor_evidence SET available_at=observed_at,
+                available_before_kickoff=true,evidence_phase='prematch'
+            WHERE upset_event_id=%s AND factor_category='market'
+            RETURNING id
+            """,
+            (event_a,),
+        )
+        evidence_id = cursor.fetchone()[0]
+        cursor.execute(
+            """
+            UPDATE upset_reviews SET prematch_signals_json =
+                prematch_signals_json || jsonb_build_array(
+                    jsonb_build_object('text','旧的赛果对应概率','evidence_id',%s::bigint)
+                )
+            WHERE upset_event_id=%s
+            """,
+            (evidence_id, event_a),
+        )
+    conn.commit()
+    with conn.cursor() as cursor:
+        cursor.execute((migrations / "141_repair_evaluation_projections.sql").read_text())
+        cursor.execute(
+            """
+            SELECT evidence.evidence_phase,evidence.available_before_kickoff,evidence.available_at,
+                   jsonb_array_length(review.prematch_signals_json),review.facts_json,
+                   (SELECT full_refreshed_at FROM model_performance_scored_picks_state)
+            FROM upset_review_evidence evidence
+            JOIN upset_reviews review ON review.upset_event_id=evidence.upset_event_id
+            WHERE evidence.id=%s
+            """,
+            (evidence_id,),
+        )
+        phase, before_kickoff, available, prematch_count, facts, refreshed_at = cursor.fetchone()
+        assert (phase, before_kickoff, available, prematch_count, refreshed_at) == (
+            "postmatch",
+            False,
+            datetime(2026, 8, 9, 20),
+            3,
+            None,
+        )
+        assert evidence_id in {fact["evidence_id"] for fact in facts}
+        cursor.execute(
+            "SELECT evidence_phase, available_at = observed_at FROM upset_factor_evidence WHERE id=%s",
+            (evidence_id,),
+        )
+        assert cursor.fetchone() == ("prematch", True)
+
+    assert review_storage.collect_evidence(conn, limit=2) == {"events": 2, "inserted": 0}
+    monkeypatch.setattr(queries, "_event_tickets", lambda *_: [])
+    detail = queries.get_upset_detail(conn, event_a)
+    assert detail is not None
+    market = next(item for item in detail["evidence"] if item["id"] == evidence_id)
+    assert market["evidence_phase"] == "postmatch"
+    assert market["available_at"] == datetime(2026, 8, 9, 20)
+    assert len(detail["review"]["prematch_signals_json"]) == 2
+    assert detail["review"]["facts_json"] == facts
 
 
 def test_daily_review_prediction_count_executes_date_scoped_canonical_read(isolated_database):

@@ -757,6 +757,8 @@ export const api = {
     ),
 
   // Recommendation tickets
+  recommendationTicket: (ticketId: number) =>
+    request<SimulationTicket>(`/api/recommendations/tickets/${ticketId}`),
   tickets: (params?: { status?: string; limit?: number; offset?: number }) =>
     request<{ tickets: SimulationTicket[]; total: number }>(
       `/api/tickets${qs({ status: params?.status, limit: params?.limit ?? 50, offset: params?.offset })}`,

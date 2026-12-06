@@ -25,18 +25,20 @@ export default function RecommendationDetailPage({ ticketId }: RecommendationDet
     setLoading(true);
     setError(null);
 
-    // Fetch all tickets and find ours (no single-ticket endpoint for simulation tickets)
     api
-      .tickets({ limit: 200 })
-      .then((res) => {
+      .recommendationTicket(ticketId)
+      .then((result) => {
         if (cancelled) return;
-        const found = res.tickets.find((t) => t.id === ticketId) || null;
-        setTicket(found);
+        setTicket(result);
         setLoading(false);
       })
       .catch((e) => {
         if (!cancelled) {
-          setError(e instanceof ApiError ? e.message : '加载失败');
+          if (e instanceof ApiError && e.status === 404) {
+            setTicket(null);
+          } else {
+            setError(e instanceof ApiError ? e.message : '加载失败');
+          }
           setLoading(false);
         }
       });

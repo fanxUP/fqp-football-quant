@@ -13,7 +13,7 @@ from math import comb
 
 UNIT_STAKE = 2.0
 MAX_MULTIPLE = 50
-MAX_TICKET_COST = 20_000.0
+MAX_TICKET_COST = 6_000.0
 
 
 def payout_cap(match_count: int) -> float:
@@ -176,7 +176,9 @@ def calculate_multi_all(items: list[dict], pass_types: str | list[str], multiple
         "combinations": [combo for result in results for combo in result["combinations"]],
     }
     if result["total_cost"] > MAX_TICKET_COST:
-        raise ValueError(f"单票金额不得超过20000元，当前为{result['total_cost']:.2f}元")
+        raise ValueError(
+            f"单票金额不得超过{MAX_TICKET_COST:g}元，当前为{result['total_cost']:.2f}元"
+        )
     return result
 
 
@@ -345,6 +347,14 @@ def calculate_winning_prize(
     return round(total, 2)
 
 
+def calculate_refunded_stake(items: list[dict], pass_type: str, multiple: int) -> float:
+    """Pay back stakes for combinations where every leg was void."""
+    if not any(item.get("is_void") for item in items):
+        return 0.0
+    void_only = [{**item, "is_won": bool(item.get("is_void")), "sp_value": 1.0} for item in items]
+    return calculate_winning_prize(void_only, pass_type, multiple)
+
+
 def calculate_all(
     items: list[dict],
     pass_type: str,
@@ -374,7 +384,7 @@ def calculate_all(
     bet_count = len(combos)
     total_cost = round(bet_count * UNIT_STAKE * multiple, 2)
     if total_cost > MAX_TICKET_COST:
-        raise ValueError(f"单票金额不得超过20000元，当前为{total_cost:.2f}元")
+        raise ValueError(f"单票金额不得超过{MAX_TICKET_COST:g}元，当前为{total_cost:.2f}元")
     max_prize = calculate_max_prize(combos, multiple)
 
     # Format combinations for response

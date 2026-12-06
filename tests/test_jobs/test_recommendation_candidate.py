@@ -58,7 +58,9 @@ def test_actionable_predictions_are_latest_per_match_model_play_and_option(mock_
     assert "m.sale_status = 'selling'" in query
     assert "m.sale_stop_time IS NOT NULL" in query
     assert "m.sale_stop_time > timezone('Asia/Shanghai', statement_timestamp())" in query
-    assert "m.sale_stop_time IS NULL" not in query
+    assert "m.sale_stop_time IS NULL" in query
+    assert "m.raw_json->>'matchStatus' = 'Selling'" in query
+    assert "latest_os.raw_json->>'_sporttery_match_id' = m.source_match_id" in query
     assert "model_independent" in query
     assert "m.kickoff_time > timezone('Asia/Shanghai', statement_timestamp())" in query
     assert "SELECT MAX(predict_time)" not in query
@@ -99,6 +101,70 @@ def test_daily_selection_uses_model_direction_without_ev_or_risk_rejection() -> 
     ]
 
     assert _select_daily_candidates(candidates) == [candidates[2]]
+
+
+def test_daily_pool_preserves_a_playable_single_when_highest_ev_is_pass_only(
+    mock_conn, monkeypatch
+):
+    conn, cur = mock_conn
+    predictions = [
+        (
+            1,
+            7,
+            1,
+            "rqspf",
+            "3",
+            0.6,
+            0.4,
+            0.44,
+            None,
+            None,
+            100,
+            5,
+            "主队",
+            "客队",
+            "联赛",
+            None,
+            2.4,
+            "dixon_coles",
+            -1,
+        ),
+        (
+            2,
+            7,
+            1,
+            "spf",
+            "3",
+            0.6,
+            0.5,
+            0.08,
+            None,
+            None,
+            101,
+            5,
+            "主队",
+            "客队",
+            "联赛",
+            None,
+            1.8,
+            "dixon_coles",
+            None,
+        ),
+    ]
+    cur.fetchall.side_effect = [
+        [(7, "rqspf", False, {"_pool": {"allUp": 1}}), (7, "spf", True, {})],
+        [(5, 75)],
+    ]
+    monkeypatch.setattr(recommendation, "load_actionable_predictions", lambda *_: predictions)
+
+    pool = recommendation.load_recommendation_candidates(conn)
+    assert [item["play_type"] for item in pool.candidates] == ["spf"]
+    tickets = _build_virtual_recommendation_tickets(
+        pool.candidates,
+        single_allowed=pool.single_allowed,
+        pass_allowed=pool.pass_allowed,
+    )
+    assert tickets and all(ticket["ticket"]["pass_type"] == "single" for ticket in tickets)
 
 
 def test_prediction_quality_uses_its_bound_feature_snapshot(mock_conn) -> None:

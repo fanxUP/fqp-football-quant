@@ -35,6 +35,13 @@ from scripts.market_metric_validation import (
     finite_number,
     probability_value,
 )
+from scripts.result_codes import (
+    odds_option_sql,
+    prediction_handicap_quote_join_sql,
+    rqspf_result_sql,
+    score_result_sql,
+    total_goals_result_sql,
+)
 from scripts.training_manifest import (
     RESULT_REVISION_VISIBILITY_CTE,
     CandidateMatch,
@@ -51,7 +58,7 @@ if _PROJECT_ROOT not in sys.path:
 
 # —— 数据结构 ——
 
-CURRENT_METHODOLOGY_VERSION = 5
+CURRENT_METHODOLOGY_VERSION = 6
 MAX_BACKTEST_DAYS = 36500
 MAX_BACKTEST_WINDOWS = 1000
 
@@ -476,40 +483,40 @@ class BacktestEngine:
                 mp.predict_time,
                 CASE
                     WHEN mp.play_type = 'spf' THEN spf.actual_result
-                    WHEN mp.play_type = 'rqspf' THEN NULLIF(r.rqspf_result, '')
-                    WHEN mp.play_type IN ('zjq', 'total_goals') THEN r.total_goals_result
-                    WHEN mp.play_type IN ('bf', 'score') THEN r.score_result
+                    WHEN mp.play_type = 'rqspf' THEN {
+            rqspf_result_sql(
+                "r.full_home_goals",
+                "r.full_away_goals",
+                "COALESCE(bound_rq.handicap, legacy_rq.handicap)",
+            )
+        }
+                    WHEN mp.play_type IN ('zjq', 'total_goals')
+                        THEN {total_goals_result_sql("r.total_goals_result")}
+                    WHEN mp.play_type IN ('bf', 'score') THEN {score_result_sql("r.score_result")}
                     WHEN mp.play_type IN ('bqc', 'half_full')
                         THEN REPLACE(r.half_full_result, '-', '')
                 END AS actual_result,
-                -- Latest odds snapshot for this match before kickoff
-                -- Odds snapshots use h/d/a, model predictions use 3/1/0
-                COALESCE(
-                    (SELECT oos.sp_value
+                -- RQSPF truth and price must use the same prediction-time quote.
+                CASE WHEN mp.play_type = 'rqspf'
+                     THEN COALESCE(bound_rq.sp_value, legacy_rq.sp_value, 0)
+                     ELSE COALESCE((SELECT oos.sp_value
                      FROM official_odds_snapshots oos
                      WHERE oos.match_id = mp.match_id
                        AND oos.play_type = mp.play_type
                        AND oos.snapshot_time <= mp.predict_time
-                       AND oos.option_code = CASE
-                           WHEN mp.play_type IN ('spf', 'rqspf') THEN CASE mp.option_code
-                               WHEN '3' THEN 'h'
-                               WHEN '1' THEN 'd'
-                               WHEN '0' THEN 'a'
-                               ELSE mp.option_code
-                           END
-                           ELSE mp.option_code
-                       END
-                     ORDER BY oos.snapshot_time DESC
-                     LIMIT 1),
-                    0
-                ) AS sp_value
+                       AND oos.option_code = {odds_option_sql("mp.play_type", "mp.option_code")}
+                     ORDER BY oos.snapshot_time DESC, oos.id DESC
+                     LIMIT 1), 0)
+                END AS sp_value
             FROM ranked_predictions mp
             JOIN model_versions mv ON mv.id = mp.model_version_id
             JOIN official_matches m ON m.id = mp.match_id
             JOIN official_results r ON r.match_id = mp.match_id
             LEFT JOIN settled_spf_results spf ON spf.match_id = mp.match_id
+            {prediction_handicap_quote_join_sql("mp")}
             WHERE {where_clause}
               AND r.result_status IN ('final', 'confirmed')
+              AND (mp.play_type <> 'rqspf' OR COALESCE(bound_rq.handicap, legacy_rq.handicap) IS NOT NULL)
             ORDER BY m.business_date ASC, mp.predict_time ASC
         """
 

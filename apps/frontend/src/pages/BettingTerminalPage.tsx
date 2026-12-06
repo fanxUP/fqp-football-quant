@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../core/apiClient';
-import { getAvailablePassTypes, getTicketPlayType, type SportteryPlayType } from '../core/bettingRules';
+import { MAX_TICKET_COST, getAvailablePassTypes, getTicketPlayType, type SportteryPlayType } from '../core/bettingRules';
 import { navigate } from '../core/router';
 import type { BetSlipItem, BettingMatch, BettingOddsOption, CalculationResult, LiveRecommendation, SportterySalesWindow } from '../core/types';
 import { ApiError } from '../core/types';
@@ -323,7 +323,7 @@ export default function BettingTerminalPage() {
   };
 
   const confirmTicket = async () => {
-    if (bettingClosed || selectedPassTypes.length === 0 || !calculation || calculation.total_cost > 20_000 || calculationWarning) return;
+    if (bettingClosed || selectedPassTypes.length === 0 || !calculation || calculation.total_cost > MAX_TICKET_COST || calculationWarning) return;
     setSubmitting(true);
     try {
       const result = timeMachineMode

@@ -43,6 +43,7 @@ def validate_review_payload(
         available_at = _as_datetime(evidence.get("available_at")) if evidence else None
         if (
             not evidence
+            or str(evidence.get("factor_code", "")).startswith("closing_probability:")
             or not evidence.get("available_before_kickoff")
             or available_at is None
             or available_at >= kickoff_time
@@ -88,6 +89,7 @@ def build_review_payload(
         {"text": text, "evidence_id": int(row["id"])}
         for row in verified
         if row.get("available_before_kickoff")
+        and not str(row.get("factor_code", "")).startswith("closing_probability:")
         and (_as_datetime(row.get("available_at")) or kickoff_time) < kickoff_time
         and (text := _evidence_text(row))
     ]

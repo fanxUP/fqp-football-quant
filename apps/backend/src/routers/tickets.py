@@ -128,7 +128,10 @@ def get_real_ticket(ticket_id: int):
 def update_real_ticket(ticket_id: int, body: dict):
     """Update a real ticket (link to simulation, change status, etc.)."""
     with get_db() as conn:
-        ok = _update_ticket(conn, ticket_id, body)
+        try:
+            ok = _update_ticket(conn, ticket_id, body)
+        except TicketInputError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"status": "ok" if ok else "error"}
 
 
@@ -295,7 +298,10 @@ def confirm_real_ticket(ticket_id: int, body: dict | None = None):
     if body:
         updates.update(body)
     with get_db() as conn:
-        ok = _update_ticket(conn, ticket_id, updates)
+        try:
+            ok = _update_ticket(conn, ticket_id, updates)
+        except TicketInputError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"status": "ok" if ok else "not_found", "ticket_id": ticket_id}
 
 

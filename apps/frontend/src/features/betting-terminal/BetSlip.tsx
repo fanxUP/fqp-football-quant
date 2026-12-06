@@ -1,4 +1,5 @@
 import type { BetSlipItem, CalculationResult } from '../../core/types';
+import { MAX_TICKET_COST } from '../../core/bettingRules';
 import { optionLabel } from '../../shared/constants';
 import { formatPassTypes } from './model';
 import { useLanguage } from '../../app/LanguageContext';
@@ -33,7 +34,7 @@ export default function BetSlip(props: BetSlipProps) {
   if (props.selections.length === 0) return null;
   const cost = props.calculation?.total_cost ?? 0;
   const prize = props.calculation?.max_prize ?? 0;
-  const overLimit = cost > 20_000;
+  const overLimit = cost > MAX_TICKET_COST;
   return (
     <aside className="sporttery-bet-slip" role="complementary" aria-label={translate('投注单')}>
       <div className="sporttery-slip-summary">
@@ -93,7 +94,7 @@ export default function BetSlip(props: BetSlipProps) {
           disabled={props.selectedPassTypes.length === 0 || !props.calculation || props.calculating || props.submitting || overLimit || Boolean(props.warning)}
         >{props.submitting ? translate('保存中') : translate('确定')}</button>
       </div>
-      {(props.warning || overLimit) && <div className="sporttery-warning" role="alert">{overLimit ? translate('单票金额不能超过20,000元') : props.warning}</div>}
+      {(props.warning || overLimit) && <div className="sporttery-warning" role="alert">{overLimit ? translate('单票金额不能超过6,000元') : props.warning}</div>}
     </aside>
   );
 }

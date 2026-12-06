@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from scripts.real_ticket_storage import create_bankroll_transaction, create_settlement
+from scripts.ticket_tax import lock_real_tax_ledger, reconcile_real_period_tax
 
 _TICKET_TABLES = {
     "simulation": ("simulation_tickets", "ticket_status", {"generated", "activated"}),
@@ -24,6 +25,8 @@ def settle_ticket_atomically(conn: Any, settlement: dict, *, remark: str) -> boo
     table, status_column, pending_statuses = _TICKET_TABLES[source]
     ticket_id = settlement["ticket_id"]
     try:
+        if source == "real":
+            lock_real_tax_ledger(conn)
         with conn.cursor() as cur:
             # Identifiers come exclusively from the fixed mapping above.
             confirm_check = ", confirm_status" if source == "real" else ""
@@ -50,13 +53,21 @@ def settle_ticket_atomically(conn: Any, settlement: dict, *, remark: str) -> boo
         settlement_id = create_settlement(conn, settlement, commit=False)
         if settlement_id is None:
             raise RuntimeError("Settlement insert returned no identifier")
-        if settlement.get("is_won") and settlement.get("net_prize", 0) > 0:
+        net_prize = settlement.get("net_prize", 0)
+        if source == "real" and settlement.get("is_won"):
+            period_net = reconcile_real_period_tax(conn, ticket_id, uncredited_ticket_id=ticket_id)
+            if period_net is not None:
+                net_prize = period_net
+                remark = (
+                    f"实票 #{ticket_id} 中奖 {settlement['prize_amount']:.2f}, 税后 {net_prize:.2f}"
+                )
+        if settlement.get("is_won") and net_prize > 0:
             transaction_id = create_bankroll_transaction(
                 conn,
                 {
                     "account_type": source,
                     "transaction_type": "prize",
-                    "amount": settlement["net_prize"],
+                    "amount": net_prize,
                     "related_ticket_id": ticket_id,
                     "remark": remark,
                 },

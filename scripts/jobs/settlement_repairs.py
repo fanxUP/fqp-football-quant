@@ -7,12 +7,13 @@ from copy import deepcopy
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from scripts.result_codes import normalize_result
-from scripts.simulator_calculator import calculate_winning_prize
-
-
-def _calculate_tax(prize: float) -> float:
-    return (prize - 10_000) * 0.20 if prize > 10_000 else 0.0
+from scripts.result_codes import normalize_result, official_result_option
+from scripts.simulator_calculator import calculate_refunded_stake, calculate_winning_prize
+from scripts.ticket_tax import (
+    calculate_lottery_tax,
+    lock_real_tax_ledger,
+    reconcile_real_period_tax,
+)
 
 
 def correct_legacy_settlement_detail(detail: dict[str, Any], stake: float) -> dict[str, Any] | None:
@@ -33,7 +34,7 @@ def correct_legacy_settlement_detail(detail: dict[str, Any], stake: float) -> di
             continue
         item["option_code"] = normalized
         item["original_option_code"] = original
-        actual = normalize_result(play_type, item.get("actual_result"))
+        actual = official_result_option(play_type, item.get("actual_result"))
         item["is_won"] = bool(item.get("is_void")) or normalized == actual
         changed = True
 
@@ -43,7 +44,9 @@ def correct_legacy_settlement_detail(detail: dict[str, Any], stake: float) -> di
     pass_type = corrected.get("pass_type") or "single"
     multiple = int(corrected.get("multiple") or 1)
     prize = calculate_winning_prize(items, pass_type, multiple)
-    tax = _calculate_tax(prize)
+    refunded_stake = calculate_refunded_stake(items, pass_type, multiple)
+    corrected["refunded_stake"] = refunded_stake
+    tax = float(calculate_lottery_tax(prize - refunded_stake))
     net_prize = prize - tax
     profit_loss = net_prize - stake
     corrected["all_won"] = all(bool(item.get("is_won")) for item in items)
@@ -112,6 +115,7 @@ def reopen_orphaned_settled_real_tickets(conn: Any) -> int:
 
 def repair_legacy_real_settlements(conn: Any) -> dict[str, Any]:
     """Repair legacy real-ticket settlements once; repeated calls are no-ops."""
+    lock_real_tax_ledger(conn)
     with conn.cursor() as cur:
         cur.execute(
             """
@@ -165,6 +169,9 @@ def repair_legacy_real_settlements(conn: Any) -> dict[str, Any]:
                 ),
             )
         _adjust_real_account(conn, int(ticket_id), delta)
+        period_net = reconcile_real_period_tax(conn, int(ticket_id))
+        if period_net is not None:
+            delta = float(period_net) - float(old_net_prize or 0)
         repaired += 1
         if abs(delta) >= 0.005:
             financial_adjusted += 1

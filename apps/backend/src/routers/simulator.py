@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import UTC, timedelta
+from datetime import UTC
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from apps.backend.src.db import get_db
-from scripts.odds_capture_policy import CAPTURE_INTERVAL
 from scripts.real_ticket_storage import create_bankroll_transaction
 from scripts.simulator_calculator import (
     calculate_multi_all,
@@ -27,7 +26,15 @@ from scripts.simulator_storage import (
     list_simulator_tickets,
     reset_bankroll,
 )
-from scripts.sporttery_sales import get_sporttery_sales_window
+from scripts.sporttery_sales import (
+    LIVE_ODDS_MAX_AGE,
+    LIVE_STATUS_MAX_AGE,
+    MISSING_OFFICIAL_CUTOFF_SQL,
+    fixture_quote_identity_sql,
+    get_sporttery_sales_window,
+    live_official_status_sql,
+    missing_cutoff_quote_sql,
+)
 
 router = APIRouter(tags=["simulator"])
 
@@ -120,13 +127,11 @@ def list_matches(
                 where_parts.extend(
                     [
                         "m.sale_status = 'selling'",
-                        "m.updated_at BETWEEN %(status_since)s AND %(utc_now)s",
-                        "m.raw_json->>'matchStatus' = 'Selling'",
-                        "m.raw_json->>'sellStatus' = '1'",
+                        f"({live_official_status_sql('%(status_since)s', '%(utc_now)s')})",
                         "(m.sale_stop_time IS NULL OR m.sale_stop_time > %(now)s)",
                     ]
                 )
-                params.update(utc_now=utc_now, status_since=utc_now - timedelta(minutes=20))
+                params.update(utc_now=utc_now, status_since=utc_now - LIVE_STATUS_MAX_AGE)
             else:
                 where_parts.append("m.sale_status IN ('selling', 'not_started', 'paused')")
 
@@ -160,12 +165,7 @@ def list_matches(
             match_ids = [r[0] for r in match_rows]
 
             # Preview quotes can be older than the live window, but must match the same fixture.
-            fixture_identity = """
-                s.raw_json->>'_sporttery_match_id' = m.source_match_id
-                AND s.raw_json->>'_scheduled_kickoff' = to_char(
-                    m.kickoff_time, 'YYYY-MM-DD"T"HH24:MI:SS'
-                )
-            """
+            fixture_identity = fixture_quote_identity_sql("s")
             odds_conditions = f"""
                 s.snapshot_time <= LEAST(%(now)s, m.sale_stop_time)
                 AND ({fixture_identity})
@@ -175,36 +175,16 @@ def list_matches(
                 odds_params.update(
                     utc_now=utc_now,
                     status_since=params["status_since"],
-                    odds_since=local_now - CAPTURE_INTERVAL - timedelta(minutes=5),
+                    odds_since=local_now - LIVE_ODDS_MAX_AGE,
                 )
                 odds_conditions = f"""
                   s.snapshot_time BETWEEN %(odds_since)s AND %(now)s
                   AND m.sale_status = 'selling'
                   AND m.kickoff_time > %(now)s
-                  AND m.updated_at BETWEEN %(status_since)s AND %(utc_now)s
-                  AND m.raw_json->>'matchStatus' = 'Selling'
-                  AND m.raw_json->>'sellStatus' = '1'
+                  AND ({live_official_status_sql("%(status_since)s", "%(utc_now)s")})
                   AND (m.sale_stop_time > %(now)s OR (
-                      m.sale_stop_time IS NULL
-                      AND ({fixture_identity})
-                      AND NOT jsonb_path_exists(
-                          m.raw_json, '$.**.poolCloseDate ? (@ != "")'
-                      )
-                      AND NOT jsonb_path_exists(
-                          m.raw_json, '$.**.poolCloseTime ? (@ != "")'
-                      )
-                      AND EXISTS (
-                          SELECT 1 FROM jsonb_array_elements(
-                              CASE WHEN jsonb_typeof(m.raw_json->'poolList') = 'array'
-                                   THEN m.raw_json->'poolList' ELSE '[]'::jsonb END
-                          ) pool
-                          WHERE pool->>'poolCode' = s.raw_json->'_pool'->>'poolCode'
-                            AND pool->>'poolStatus' = 'Selling'
-                            AND COALESCE(pool->>'poolCloseDate', '') = ''
-                            AND COALESCE(pool->>'poolCloseTime', '') = ''
-                            AND COALESCE(s.raw_json->'_pool'->>'poolCloseDate', '') = ''
-                            AND COALESCE(s.raw_json->'_pool'->>'poolCloseTime', '') = ''
-                      )
+                      ({MISSING_OFFICIAL_CUTOFF_SQL})
+                      AND ({missing_cutoff_quote_sql("s", "%(now)s")})
                   ))
                 """
             # Read the latest snapshot per option in a single query for the visible matches.

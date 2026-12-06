@@ -6,6 +6,12 @@ from datetime import date, datetime
 from typing import Any
 
 from scripts.prediction_statistics import canonical_prediction_rows_ctes
+from scripts.result_codes import (
+    prediction_handicap_quote_join_sql,
+    rqspf_result_sql,
+    score_result_sql,
+    total_goals_result_sql,
+)
 
 _PERFORMANCE_HISTORY_SQL = f"""
     WITH RECURSIVE settled_matches AS MATERIALIZED (
@@ -41,6 +47,8 @@ _PERFORMANCE_HISTORY_SQL = f"""
             source_mp.option_code,
             source_mp.model_probability,
             source_mp.predict_time,
+            source_mp.odds_snapshot_id,
+            source_mp.uncertainty_reason,
             m.spf_result,
             m.rqspf_result,
             m.full_home_goals,
@@ -73,6 +81,8 @@ _PERFORMANCE_HISTORY_SQL = f"""
             option_code,
             model_probability,
             predict_time,
+            odds_snapshot_id,
+            uncertainty_reason,
             spf_result,
             rqspf_result,
             full_home_goals,
@@ -103,8 +113,8 @@ _PERFORMANCE_HISTORY_SQL = f"""
             rp.option_code,
             CASE rp.play_type
                 WHEN 'spf' THEN rp.spf_result
-                WHEN 'zjq' THEN rp.total_goals_result
-                WHEN 'bf' THEN rp.score_result
+                WHEN 'zjq' THEN {total_goals_result_sql("rp.total_goals_result")}
+                WHEN 'bf' THEN {score_result_sql("rp.score_result")}
                 WHEN 'bqc' THEN REPLACE(rp.half_full_result, '-', '')
             END AS actual_option
         FROM ranked_predictions rp
@@ -118,28 +128,15 @@ _PERFORMANCE_HISTORY_SQL = f"""
             rp.model_name,
             rp.play_type,
             rp.option_code,
-            COALESCE(
-                NULLIF(rp.rqspf_result, ''),
-                CASE
-                    WHEN rq.handicap IS NULL THEN NULL
-                    WHEN rp.full_home_goals + rq.handicap > rp.full_away_goals THEN '3'
-                    WHEN rp.full_home_goals + rq.handicap = rp.full_away_goals THEN '1'
-                    ELSE '0'
-                END
-            ) AS actual_option
+            {
+    rqspf_result_sql(
+        "rp.full_home_goals",
+        "rp.full_away_goals",
+        "COALESCE(bound_rq.handicap, legacy_rq.handicap)",
+    )
+} AS actual_option
         FROM ranked_predictions rp
-        LEFT JOIN LATERAL (
-            SELECT odds.handicap
-            FROM official_odds_snapshots odds
-            WHERE NULLIF(rp.rqspf_result, '') IS NULL
-              AND odds.match_id = rp.match_id
-              AND odds.play_type = 'rqspf'
-              AND odds.handicap IS NOT NULL
-            ORDER BY
-                ABS(EXTRACT(EPOCH FROM (odds.snapshot_time - rp.predict_time))),
-                odds.id DESC
-            LIMIT 1
-        ) rq ON true
+        {prediction_handicap_quote_join_sql("rp")}
         WHERE rp.choice_rank = 1
           AND rp.play_type = 'rqspf'
     ),

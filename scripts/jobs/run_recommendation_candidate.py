@@ -410,9 +410,16 @@ def load_recommendation_candidates(conn: Any) -> CandidatePool:
 
     market_quality, _valid_match_count = _market_sp_quality(predictions)
     quality_map = _load_prediction_feature_quality(conn, predictions)
-    candidates = _select_daily_candidates(
-        _parse_candidates(predictions, quality_map, market_quality)
-    )
+    qualified = _parse_candidates(predictions, quality_map, market_quality)
+    single_allowed = {(row[0], row[1]) for row in market_permissions if row[2]}
+    pass_allowed = {(row[0], row[1]) for row in market_permissions if _market_allows_pass(row[3])}
+    singles = [
+        item for item in qualified if (item["match_id"], item["play_type"]) in single_allowed
+    ]
+    passes = [item for item in qualified if (item["match_id"], item["play_type"]) in pass_allowed]
+    candidates = _select_daily_candidates(singles or passes)
+    if qualified and not candidates:
+        return CandidatePool("insufficient_conditions", "暂无可投注的单关或串关选项")
     if not candidates:
         return CandidatePool(
             "insufficient_conditions",
@@ -422,10 +429,8 @@ def load_recommendation_candidates(conn: Any) -> CandidatePool:
         "ready",
         "",
         candidates,
-        single_allowed={(row[0], row[1]) for row in market_permissions if row[2]},
-        pass_allowed={
-            (row[0], row[1]) for row in market_permissions if _market_allows_pass(row[3])
-        },
+        single_allowed=single_allowed,
+        pass_allowed=pass_allowed,
     )
 
 

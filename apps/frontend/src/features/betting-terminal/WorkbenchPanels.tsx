@@ -1,4 +1,5 @@
 import type { BetSlipItem, CalculationResult, LiveRecommendation } from '../../core/types';
+import { MAX_TICKET_COST } from '../../core/bettingRules';
 import { optionLabel, playTypeLabel } from '../../shared/constants';
 import { formatPassTypes } from './model';
 import { useLanguage } from '../../app/LanguageContext';
@@ -95,7 +96,7 @@ export function TicketPreview(props: TicketPreviewProps) {
     !props.calculating &&
     !props.submitting &&
     !props.warning &&
-    (props.calculation?.total_cost ?? 0) <= 20_000,
+    (props.calculation?.total_cost ?? 0) <= MAX_TICKET_COST,
   );
   return (
     <aside className={`betting-slip ${props.selections.length > 0 ? 'has-selections' : 'is-empty'}`} aria-label={translate('票面预览')}>

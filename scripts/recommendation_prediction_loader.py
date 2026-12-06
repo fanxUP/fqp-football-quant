@@ -7,13 +7,26 @@ from typing import Any
 from scripts.prediction_input_fence import CURRENT_PREDICTION_INPUT_SQL
 from scripts.prediction_statistics import canonical_prediction_rows_ctes
 from scripts.prematch_schedule import JC_FIXTURE_NOTICE_SUPERSEDED_SQL
+from scripts.result_codes import odds_option_sql, recorded_handicap_matches_sql
+from scripts.sporttery_sales import (
+    LIVE_STATUS_MAX_AGE,
+    MISSING_OFFICIAL_CUTOFF_SQL,
+    live_official_status_sql,
+    missing_cutoff_quote_sql,
+)
 
+_LOCAL_NOW = "timezone('Asia/Shanghai', statement_timestamp())"
+_UTC_NOW = "timezone('UTC', statement_timestamp())"
+_STATUS_SINCE = f"{_UTC_NOW} - interval '{int(LIVE_STATUS_MAX_AGE.total_seconds())} seconds'"
 _SELLABLE_MATCH = f"""
     m.sale_status = 'selling'
     AND LOWER(COALESCE(m.match_status, '')) IN ('scheduled', 'selling', 'not_started')
-    AND m.kickoff_time > timezone('Asia/Shanghai', statement_timestamp())
-    AND m.sale_stop_time IS NOT NULL
-    AND m.sale_stop_time > timezone('Asia/Shanghai', statement_timestamp())
+    AND m.kickoff_time > {_LOCAL_NOW}
+    AND (
+        m.sale_stop_time > {_LOCAL_NOW}
+        OR (({MISSING_OFFICIAL_CUTOFF_SQL})
+            AND ({live_official_status_sql(_STATUS_SINCE, _UTC_NOW)}))
+    )
     AND NOT ({JC_FIXTURE_NOTICE_SUPERSEDED_SQL})
 """
 _RECOMMENDATION_MARKETS = "('spf', 'rqspf', 'bf', 'zjq', 'bqc')"
@@ -29,6 +42,20 @@ def has_sellable_recommendation_markets(conn: Any) -> bool:
                 WHERE {_SELLABLE_MATCH}
                   AND market.play_type IN {_RECOMMENDATION_MARKETS}
                   AND market.is_open = true
+                  AND (m.sale_stop_time IS NOT NULL OR EXISTS (
+                      SELECT 1
+                      FROM (
+                          SELECT DISTINCT ON (os.option_code)
+                              os.is_open, os.sp_value, os.snapshot_time, os.raw_json
+                          FROM official_odds_snapshots os
+                          WHERE os.match_id = m.id
+                            AND os.play_type = market.play_type
+                            AND os.snapshot_time <= {_LOCAL_NOW}
+                          ORDER BY os.option_code, os.snapshot_time DESC, os.id DESC
+                      ) quote
+                      WHERE quote.is_open AND quote.sp_value > 1
+                        AND ({missing_cutoff_quote_sql("quote", _LOCAL_NOW)})
+                  ))
             )"""
         )
         return bool(cur.fetchone()[0])
@@ -86,25 +113,25 @@ def load_actionable_predictions(conn: Any, model_names: list[str]) -> list[tuple
             JOIN model_versions mv ON mv.id = mp.model_version_id
             LEFT JOIN official_odds_snapshots bound_quote
               ON mp.play_type = 'rqspf' AND bound_quote.id = mp.odds_snapshot_id
+             AND bound_quote.match_id = mp.match_id AND bound_quote.play_type = mp.play_type
+             AND bound_quote.snapshot_time <= mp.predict_time
+             AND ({recorded_handicap_matches_sql("mp", "bound_quote")})
             LEFT JOIN LATERAL (
-                SELECT os.id, os.sp_value, os.is_open, os.handicap
+                SELECT os.id, os.sp_value, os.is_open, os.handicap,
+                       os.snapshot_time, os.raw_json
                 FROM official_odds_snapshots os
                 WHERE os.match_id = mp.match_id
                   AND os.play_type = mp.play_type
-                  AND os.option_code = CASE
-                      WHEN mp.play_type IN ('spf', 'rqspf') THEN CASE mp.option_code
-                          WHEN '3' THEN 'h'
-                          WHEN '1' THEN 'd'
-                          WHEN '0' THEN 'a'
-                          ELSE mp.option_code
-                      END
-                      ELSE mp.option_code
-                  END
+                  AND os.option_code = {odds_option_sql("mp.play_type", "mp.option_code")}
                   AND os.snapshot_time < m.kickoff_time
-                  AND os.snapshot_time <= timezone('Asia/Shanghai', statement_timestamp())
+                  AND os.snapshot_time <= {_LOCAL_NOW}
                 ORDER BY os.snapshot_time DESC, os.id DESC
                 LIMIT 1
             ) latest_os ON mp.play_type <> 'rqspf' OR latest_os.handicap = bound_quote.handicap
+            WHERE m.sale_stop_time IS NOT NULL OR (
+                latest_os.is_open AND latest_os.sp_value > 1
+                AND ({missing_cutoff_quote_sql("latest_os", _LOCAL_NOW)})
+            )
             ORDER BY ev DESC NULLS LAST
             """,
             (model_names,),

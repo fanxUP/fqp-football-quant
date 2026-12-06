@@ -153,14 +153,17 @@ def test_two_match_ticket_prize_uses_two_to_three_match_cap():
     assert calculate_winning_prize(items, "2x1", multiple=1) == 200_000.0
 
 
-def test_calculation_rejects_ticket_over_twenty_thousand_yuan():
+def test_calculation_rejects_ticket_over_six_thousand_yuan():
     items = [
         {"match_id": match_id, "play_type": "spf", "option_code": str(option), "sp_value": 2.0}
         for match_id in range(1, 5)
         for option in range(5)
     ]
 
-    with pytest.raises(ValueError, match="单票金额不得超过20000元"):
+    assert calculate_all(items[:15], "3x1", multiple=24)["total_cost"] == 6000
+    with pytest.raises(ValueError, match="单票金额不得超过6000元"):
+        calculate_all(items[:15], "3x1", multiple=25)
+    with pytest.raises(ValueError, match="单票金额不得超过6000元"):
         calculate_all(items, "4x1", multiple=50)
 
 

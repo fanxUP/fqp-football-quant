@@ -286,7 +286,7 @@ def get_upset_detail(conn: Any, event_id: int) -> dict[str, Any] | None:
         signals = _dict_rows(cur)
         cur.execute(
             """
-            SELECT * FROM upset_factor_evidence
+            SELECT * FROM upset_review_evidence
             WHERE upset_event_id = %s
             ORDER BY evidence_phase, available_at, id
             """,
@@ -304,11 +304,25 @@ def get_upset_detail(conn: Any, event_id: int) -> dict[str, Any] | None:
         )
         review_row = cur.fetchone()
 
+    review = dict(review_row) if review_row else None
+    if review is not None and isinstance(review["prematch_signals_json"], list):
+        result_evidence_ids = {
+            str(row["id"])
+            for row in evidence
+            if row["source_type"] == "official_odds_snapshot"
+            and row["factor_code"].startswith("closing_probability:")
+        }
+        review["prematch_signals_json"] = [
+            signal
+            for signal in review["prematch_signals_json"]
+            if not isinstance(signal, dict)
+            or str(signal.get("evidence_id")) not in result_evidence_ids
+        ]
     return {
         "event": dict(event),
         "market_signals": signals,
         "evidence": evidence,
-        "review": dict(review_row) if review_row else None,
+        "review": review,
         "user_tickets": _event_tickets(conn, event_id, "real"),
         "agent_tickets": _event_tickets(conn, event_id, "simulation"),
     }

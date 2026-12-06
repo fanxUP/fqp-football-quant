@@ -24,6 +24,7 @@ from scripts.prediction_statistics import (
     latest_prediction_ctes,
     recent_prediction_rows_ctes,
 )
+from scripts.result_codes import odds_option_sql, recorded_handicap_matches_sql
 from scripts.sporttery_sales import get_sporttery_sales_window
 
 router = APIRouter(tags=["predictions"])
@@ -95,7 +96,7 @@ def get_live_recommendations(
     with get_db() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                """
+                f"""
                 WITH released_items AS (
                     SELECT DISTINCT ON (sti.match_id, sti.play_type, sti.option_code)
                         mp.id AS prediction_id,
@@ -132,38 +133,43 @@ def get_live_recommendations(
                     JOIN official_matches m ON m.id = mp.match_id
                     LEFT JOIN match_feature_snapshots fs
                            ON fs.id = mp.feature_snapshot_id
+                    LEFT JOIN official_odds_snapshots bound_quote
+                           ON sti.play_type = 'rqspf'
+                          AND bound_quote.id = mp.odds_snapshot_id
+                          AND bound_quote.match_id = sti.match_id
+                          AND bound_quote.play_type = sti.play_type
+                          AND bound_quote.snapshot_time <= mp.predict_time
+                          AND ({recorded_handicap_matches_sql("mp", "bound_quote")})
                     JOIN LATERAL (
-                        SELECT os.sp_value, os.handicap, os.snapshot_time
+                        SELECT os.sp_value, os.handicap, os.snapshot_time, os.is_open
                         FROM official_odds_snapshots os
                         WHERE os.match_id = sti.match_id
                           AND os.play_type = sti.play_type
-                          AND os.option_code = CASE
-                              WHEN sti.play_type IN ('spf', 'rqspf') THEN CASE sti.option_code
-                                  WHEN '3' THEN 'h'
-                                  WHEN '1' THEN 'd'
-                                  WHEN '0' THEN 'a'
-                                  ELSE sti.option_code
-                              END
-                              ELSE sti.option_code
-                          END
-                          AND os.is_open = true
+                          AND os.option_code = {odds_option_sql("sti.play_type", "sti.option_code")}
+                          AND os.snapshot_time <= timezone('Asia/Shanghai', statement_timestamp())
                         ORDER BY os.snapshot_time DESC, os.id DESC
                         LIMIT 1
-                    ) current_odds ON true
+                    ) current_odds ON current_odds.is_open AND current_odds.sp_value > 1
+                      AND (sti.play_type <> 'rqspf' OR current_odds.handicap = bound_quote.handicap)
                     JOIN LATERAL (
                         SELECT SUM(1.0 / latest.sp_value)
                                    AS implied_probability_sum
                         FROM (
                             SELECT DISTINCT ON (os.option_code)
-                                os.option_code, os.sp_value
+                                os.option_code, os.sp_value, os.is_open, os.handicap
                             FROM official_odds_snapshots os
                             WHERE os.match_id = sti.match_id
                               AND os.play_type = sti.play_type
-                              AND os.is_open = true
-                              AND os.sp_value > 1
+                              AND os.snapshot_time <= timezone('Asia/Shanghai', statement_timestamp())
                             ORDER BY os.option_code,
                                      os.snapshot_time DESC, os.id DESC
                         ) latest
+                        WHERE latest.is_open AND latest.sp_value > 1
+                          AND (sti.play_type <> 'rqspf' OR (
+                              latest.handicap = current_odds.handicap
+                              AND latest.option_code IN ('h', 'd', 'a')
+                          ))
+                        HAVING sti.play_type <> 'rqspf' OR COUNT(*) = 3
                     ) current_market ON current_market.implied_probability_sum > 0
                     WHERE (st.created_at AT TIME ZONE 'UTC'
                            AT TIME ZONE 'Asia/Shanghai')::date
@@ -885,18 +891,28 @@ def list_daily_recommendations(
 
 @router.post("/api/recommendations/{ticket_id}/invalidate")
 def invalidate_recommendation(ticket_id: int):
-    """Mark a simulation ticket as invalidated."""
+    """Invalidate a recommendation without racing its settlement."""
     with get_db() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                UPDATE simulation_tickets
+                UPDATE simulation_tickets ticket
                 SET ticket_status = 'invalidated'
-                WHERE id = %s
+                WHERE ticket.id = %s
+                  AND ticket.ticket_status IS DISTINCT FROM 'settled'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM ticket_settlements settlement
+                      WHERE settlement.ticket_source = 'simulation'
+                        AND settlement.ticket_id = ticket.id
+                  )
                 """,
                 (ticket_id,),
             )
             ok = cur.rowcount > 0
+            if not ok:
+                cur.execute("SELECT 1 FROM simulation_tickets WHERE id = %s", (ticket_id,))
+                if cur.fetchone():
+                    raise HTTPException(409, "已结算的推荐票不能作废")
         conn.commit()
     return {"status": "ok" if ok else "not_found", "ticket_id": ticket_id}
 
@@ -911,11 +927,28 @@ def list_tickets(
     return _read_ticket_page(limit=limit, offset=offset, status=status)
 
 
+@router.get("/api/recommendations/tickets/{ticket_id}")
+def get_recommendation_ticket(ticket_id: int):
+    """Read one recommendation ticket directly from the archive."""
+    page = _read_ticket_page(limit=1, offset=0, ticket_id=ticket_id)
+    if not page["tickets"]:
+        raise HTTPException(404, "推荐票单不存在")
+    return page["tickets"][0]
+
+
 def _read_ticket_page(
-    *, limit: int, offset: int, status: str | None = None, plan_date: date | None = None
+    *,
+    limit: int,
+    offset: int,
+    status: str | None = None,
+    plan_date: date | None = None,
+    ticket_id: int | None = None,
 ) -> dict[str, Any]:
     filters = []
     params: dict[str, Any] = {"limit": limit, "offset": offset}
+    if ticket_id is not None:
+        filters.append("st.id = %(ticket_id)s")
+        params["ticket_id"] = ticket_id
     if status:
         filters.append("st.ticket_status = %(status)s")
         params["status"] = status

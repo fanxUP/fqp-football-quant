@@ -206,6 +206,7 @@ jobs:
           CREATE ROLE fqp NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
           CREATE DATABASE fqp_p106_test_ci;
           CREATE DATABASE fqp_history_test_ci;
+          CREATE DATABASE fqp_match_catalog_test_ci;
           COMMENT ON DATABASE fqp_p106_test_ci IS 'fqp-p111-p106-isolated-fixtures/v1';
           DO $$
           BEGIN
@@ -231,6 +232,7 @@ jobs:
           from xml.etree import ElementTree as ET
 
           required = {
+              "tests.test_api.test_match_catalog_postgres",
               "tests.test_computation.test_prediction_run_postgres",
               "tests.test_computation.test_prematch_dataset_postgres",
               "tests.test_computation.test_prediction_job_execution_postgres",
@@ -272,6 +274,7 @@ jobs:
           FQP_OBSERVATION_TEST_POSTGRES_DSN: host=127.0.0.1 port=5432 user=fqp_observation_test dbname=fqp_observation_test
           FQP_P106_TEST_DATABASE_URL: postgresql://postgres:fqp_audit_fixture_password@127.0.0.1:5433/fqp_p106_test_ci
           FQP_AUDIT_TEST_DATABASE_URL: postgresql://postgres:fqp_audit_fixture_password@127.0.0.1:5433/fqp_audit_test_ci
+          FQP_MATCH_CATALOG_TEST_DATABASE_URL: postgresql://postgres:fqp_audit_fixture_password@127.0.0.1:5433/fqp_match_catalog_test_ci
           FQP_HISTORY_TEST_DSN: postgresql://postgres:fqp_audit_fixture_password@127.0.0.1:5433/fqp_history_test_ci
           FQP_PLAYER_REGISTRATION_TEST_DSN: postgresql://postgres:fqp_audit_fixture_password@127.0.0.1:5433/fqp_history_test_ci
           PGPASSWORD: fqp_test_password

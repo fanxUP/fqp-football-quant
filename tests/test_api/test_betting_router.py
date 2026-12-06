@@ -262,7 +262,7 @@ def test_create_real_betting_ticket_persists_canonical_pass_type(monkeypatch):
     assert created["pass_type"] == "single"
 
 
-def test_multi_pass_ticket_rejects_combined_cost_over_twenty_thousand():
+def test_multi_pass_ticket_rejects_combined_cost_over_six_thousand():
     items = [
         {
             "match_id": match_id,
@@ -277,7 +277,7 @@ def test_multi_pass_ticket_rejects_combined_cost_over_twenty_thousand():
         for option in range(5)
     ]
 
-    with pytest.raises(HTTPException, match="单票金额不得超过20000元"):
+    with pytest.raises(HTTPException, match="单票金额不得超过6000元"):
         betting._calculate_multi_pass_ticket(items, "3x1,4x1", multiple=10)
 
 

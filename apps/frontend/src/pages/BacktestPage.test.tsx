@@ -103,12 +103,12 @@ describe('BacktestPage', () => {
     expect(screen.queryByText('未完全满足上线门槛')).not.toBeInTheDocument();
   });
 
-  it('将时区校准后的回测标记为当前V3口径', async () => {
+  it('将按预测时点盘口判分的回测标记为当前 V6 口径', async () => {
     apiMocks.list.mockResolvedValue({
       runs: [{
         id: 21,
-        name: '时区校准回测',
-        config: { methodology_version: 3 },
+        name: '预测时点盘口回测',
+        config: { methodology_version: 6 },
         status: 'completed',
         created_at: '2026-07-15',
       }],
@@ -117,11 +117,11 @@ describe('BacktestPage', () => {
 
     render(<BacktestPage />);
 
-    expect(await screen.findByText('当前 V3')).toBeInTheDocument();
+    expect(await screen.findByText('当前 V6')).toBeInTheDocument();
   });
 });
 
-const run = (id: number, name = `界面测试${id}`) => ({ id, name, status: 'completed', created_at: '2026-10-08', config: { methodology_version: 3 } });
+const run = (id: number, name = `界面测试${id}`) => ({ id, name, status: 'completed', created_at: '2026-10-08', config: { methodology_version: 6 } });
 const detail = (id: number) => ({ run: run(id), results: [{ window_index: null, model_name: `model-${id}`, n_bets: 0, n_wins: 0, hit_rate: 0, roi: 0, total_profit: 0 }], windows: [] });
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; };
 

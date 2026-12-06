@@ -14,6 +14,7 @@ export interface PlayRule {
 }
 
 export const STAKE_UNIT = 2;
+export const MAX_TICKET_COST = 6_000;
 
 /**
  * 体彩竞彩足球过关拆分规则。每个元组表示：从 n 场中任选 k 场生成一注。

@@ -89,7 +89,7 @@ export function RulesDialog({ onClose }: { onClose: () => void }) {
             <li>{translate('单场仅限带“单”标记的比赛；过关需选择2–8场。')}</li>
             <li>{translate('同一场多个选择按复式备选展开，不会彼此串成一注。')}</li>
             <li>{translate('胜平负/让球最多8关，总进球最多6关，比分/半全场最多4关。')}</li>
-            <li>{translate('单票金额不得超过20,000元。')}</li>
+            <li>{translate('单票金额不得超过6,000元。')}</li>
             <li>{translate('单注奖金上限：单场10万元，2–3场20万元，4–5场50万元，6场及以上100万元；倍数另计。')}</li>
           </ul>
         </div>

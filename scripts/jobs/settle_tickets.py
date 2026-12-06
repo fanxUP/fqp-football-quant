@@ -20,16 +20,12 @@ from scripts.jobs.settlement_repairs import (
 )
 from scripts.play_type_registry import result_column
 from scripts.result_codes import normalize_result as _normalize_result
+from scripts.result_codes import official_result_option
+from scripts.result_status import VOID_STATUSES
 from scripts.result_status import is_void_official_result as _is_void_result
-from scripts.simulator_calculator import calculate_winning_prize
+from scripts.simulator_calculator import calculate_refunded_stake, calculate_winning_prize
 from scripts.ticket_settlement import settle_ticket_atomically
-
-
-def _calculate_tax(prize: float) -> float:
-    """Chinese lottery tax: 20% on prizes over 10,000 CNY."""
-    if prize > 10000:
-        return (prize - 10000) * 0.20
-    return 0.0
+from scripts.ticket_tax import calculate_lottery_tax
 
 
 def _derive_rqspf_result(handicap: Any, full_home_goals: Any, full_away_goals: Any) -> str | None:
@@ -70,14 +66,14 @@ def _resolve_ticket_items(
             return None
 
         actual_result = None
-        if not is_void and play_type == "rqspf":
+        if not is_void and play_type == "rqspf" and item.get("handicap") is not None:
             actual_result = _derive_rqspf_result(
                 item.get("handicap"),
                 result.get("full_home_goals"),
                 result.get("full_away_goals"),
             )
-        if not is_void and actual_result is None:
-            actual_result = _normalize_result(play_type, result.get(column))
+        elif not is_void:
+            actual_result = official_result_option(play_type, result.get(column))
         if not is_void and actual_result is None:
             return None
 
@@ -145,16 +141,18 @@ _PENDING_TICKET_ITEMS_SQL = """
 
         SELECT 'real', ticket.id, item.id, ticket.pass_type, ticket.multiple,
                ticket.total_amount, NULL, item.match_id, item.play_type, item.option_code,
-               item.sp_value, COALESCE(locked.handicap, (
+               item.sp_value, COALESCE(item.handicap, locked.handicap, (
                    SELECT snapshot.handicap
                    FROM official_odds_snapshots snapshot
                    WHERE snapshot.match_id = item.match_id
                      AND snapshot.play_type = item.play_type
                      AND snapshot.handicap IS NOT NULL
-                     AND snapshot.snapshot_time <= item.created_at
-                   ORDER BY snapshot.snapshot_time DESC
+                     AND snapshot.snapshot_time <= COALESCE(
+                         ticket.purchase_time + INTERVAL '8 hours', item.created_at
+                     )
+                   ORDER BY snapshot.snapshot_time DESC, snapshot.id DESC
                    LIMIT 1
-               )), false
+               )), item.is_dan
         FROM real_tickets ticket
         JOIN real_ticket_items item ON item.real_ticket_id = ticket.id
         LEFT JOIN official_odds_snapshots locked ON locked.id = item.odds_snapshot_id
@@ -177,7 +175,7 @@ _PENDING_MATCH_RESULTS_SQL = """
            result_status, raw_json
     FROM official_results
     WHERE match_id = ANY(%s::bigint[])
-      AND result_status IN ('confirmed', 'void', 'refund', 'refunded')
+      AND LOWER(BTRIM(result_status)) = ANY(%s)
 """
 
 _TICKET_REMARKS = {"simulation": "AI推荐", "simulator": "Simulator", "real": "实票"}
@@ -187,7 +185,10 @@ def _load_results(conn: Any, match_ids: list[int]) -> dict[int, dict[str, Any]]:
     if not match_ids:
         return {}
     with conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute(_PENDING_MATCH_RESULTS_SQL, (match_ids,))
+        cur.execute(
+            _PENDING_MATCH_RESULTS_SQL,
+            (match_ids, sorted(VOID_STATUSES | {"confirmed", "final", "payout"})),
+        )
         rows = cur.fetchall()
 
     results = {}
@@ -216,7 +217,11 @@ def _settle_ready_ticket(
         prize = calculate_winning_prize(detail, pass_type, multiple)
 
     is_won = prize > 0
-    tax = _calculate_tax(prize)
+    refunded_stake = calculate_refunded_stake(detail, pass_type, multiple)
+    if source == "simulation" and refunded_stake:
+        nominal_cost = (ticket["bet_count"] or 1) * 2.0 * multiple
+        refunded_stake = round(refunded_stake * stake / nominal_cost, 2)
+    tax = float(calculate_lottery_tax(prize - refunded_stake))
     net_prize = prize - tax
     profit_loss = net_prize - stake
     settled = settle_ticket_atomically(
@@ -238,6 +243,7 @@ def _settle_ready_ticket(
                 "pass_type": pass_type,
                 "multiple": multiple,
                 "all_won": all(item["is_won"] for item in detail),
+                "refunded_stake": refunded_stake,
                 "has_winning_combination": is_won,
             },
         },

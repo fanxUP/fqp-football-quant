@@ -43,8 +43,10 @@ def ticket_database(monkeypatch):
                 "04_recommendation_ticket_schema.sql",
                 "21_simulator_schema.sql",
                 "30_simulation_ticket_runtime_columns.sql",
+                "39_unified_ticket_numbers.sql",
                 "68_time_machine_ticket_evidence.sql",
                 "104_ticket_settlement_identity.sql",
+                "140_real_ticket_dan.sql",
             ):
                 cur.execute((root / "sql" / migration).read_text())
             cur.execute("""
@@ -128,6 +130,77 @@ def test_agent_ticket_count_stays_exact_on_full_empty_and_count_only_pages(ticke
     assert client.get(f"{url}&limit=5&offset=53").json() == {"tickets": [], "total": 53}
     assert client.get(f"{url}&limit=0").json() == {"tickets": [], "total": 53}
     assert client.get("/api/tickets?status=invalidated").json() == {"tickets": [], "total": 0}
+
+
+def test_old_recommendation_detail_and_settled_invalidation(ticket_database):
+    conn, client = ticket_database
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO simulation_tickets
+                (id,ticket_status,ticket_type,pass_type,strategy_pool,suggested_stake,created_at)
+            SELECT n, CASE WHEN n = 1 THEN 'settled' ELSE 'generated' END,
+                   'single','single','single',2,'2026-11-25 10:00'
+            FROM generate_series(1,202) n;
+            INSERT INTO ticket_settlements(ticket_source, ticket_id, prize_amount)
+            VALUES ('simulation', 1, 12), ('simulation', 2, 8);
+            """)
+    conn.commit()
+
+    assert client.get("/api/recommendations/tickets/1").json()["id"] == 1
+    assert client.get("/api/recommendations/tickets/999").status_code == 404
+    assert client.post("/api/recommendations/1/invalidate").status_code == 409
+    assert client.post("/api/recommendations/2/invalidate").status_code == 409
+    assert client.post("/api/recommendations/3/invalidate").json()["status"] == "ok"
+    assert client.get("/api/recommendations/tickets/3").json()["status"] == "invalidated"
+
+
+def test_live_recommendation_disappears_if_the_latest_handicap_changes(ticket_database):
+    conn, client = ticket_database
+    with conn.cursor() as cur:
+        cur.execute("""
+            CREATE TABLE model_versions (id BIGINT PRIMARY KEY, model_name TEXT);
+            CREATE TABLE match_feature_snapshots (id BIGINT PRIMARY KEY, data_completeness_score NUMERIC);
+            ALTER TABLE model_predictions
+                ADD match_id BIGINT, ADD model_version_id BIGINT,
+                ADD feature_snapshot_id BIGINT, ADD odds_snapshot_id BIGINT,
+                ADD play_type TEXT, ADD predict_time TIMESTAMP,
+                ADD validation_status TEXT, ADD uncertainty_reason JSONB;
+            UPDATE official_matches SET kickoff_time =
+                timezone('Asia/Shanghai', statement_timestamp()) + INTERVAL '2 hours' WHERE id=1;
+            INSERT INTO model_versions VALUES (1,'elo_rating');
+            INSERT INTO match_feature_snapshots VALUES (1,90);
+            INSERT INTO model_predictions VALUES (
+                1,1,1,1,101,'rqspf','2020-01-01 00:01','valid',
+                '{"model_independent":true,"handicap":-2}'
+            );
+            INSERT INTO official_markets (match_id,play_type,is_open) VALUES (1,'rqspf',true);
+            INSERT INTO simulation_tickets (
+                id,ticket_status,ticket_type,pass_type,strategy_pool,suggested_stake
+            ) VALUES (1,'generated','single','single','test',2);
+            INSERT INTO simulation_ticket_items (
+                ticket_id,match_id,model_prediction_id,play_type,option_code,option_name,
+                sp_value,model_probability,confidence_score
+            ) VALUES (1,1,1,'rqspf','0','负',2.3,0.6,0.7);
+            INSERT INTO official_odds_snapshots (
+                match_id,snapshot_time,play_type,option_code,option_name,sp_value,handicap,is_open
+            )
+            SELECT 1, timezone('Asia/Shanghai', statement_timestamp())-INTERVAL '5 minutes',
+                   'rqspf', code, code, sp, -2, true
+            FROM (VALUES ('h',2.4),('d',3.2),('a',2.5)) odds(code,sp);
+            """)
+    conn.commit()
+
+    released = client.get("/api/recommendations/live")
+    assert released.status_code == 200, released.text
+    assert released.json()["total"] == 1
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO official_odds_snapshots (
+                match_id,snapshot_time,play_type,option_code,option_name,sp_value,handicap,is_open
+            ) VALUES (1,timezone('Asia/Shanghai', statement_timestamp()),'rqspf','a','负',3,-1,true)
+            """)
+    conn.commit()
+    assert client.get("/api/recommendations/live").json()["total"] == 0
 
 
 def test_daily_recommendations_use_plan_date_and_half_open_beijing_day_for_legacy_tickets(
@@ -462,3 +535,127 @@ def test_unlinked_legacy_selection_does_not_block_other_tickets(ticket_database,
         assert cur.fetchall() == [(1, "pending"), (2, "settled"), (3, "pending")]
         cur.execute("SELECT related_ticket_id, amount FROM bankroll_transactions")
         assert cur.fetchall() == [(2, 4)]
+
+
+def test_final_results_bucket_scores_and_keep_real_ticket_bankers(ticket_database, monkeypatch):
+    conn, client = ticket_database
+    monkeypatch.setattr(settle_tickets, "get_db", lambda: nullcontext(conn))
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO official_matches (
+                id,business_date,official_match_code,source_match_id,league_name,home_team_name,away_team_name,
+                kickoff_time
+            ) VALUES (3,'2020-01-03','周五001','match-3','联赛','主三','客三','2020-01-03 18:00');
+            INSERT INTO official_results (
+                match_id,full_home_goals,full_away_goals,rqspf_result,total_goals_result,
+                score_result,result_status
+            ) VALUES (1,6,2,'0','8','6:2','final'),
+                     (2,2,6,NULL,'8','2:6','Payout'),
+                     (3,4,4,NULL,'8','4:4','confirmed');
+            """)
+    conn.commit()
+    result = client.post(
+        "/api/betting/tickets",
+        json={
+            "source": "real-user",
+            "ocr_status": "recognized",
+            "pass_type": "2x1",
+            "items": [
+                {
+                    "match_id": 1,
+                    "play_type": "rqspf",
+                    "option_code": "1",
+                    "option_name": "让平",
+                    "sp_value": 3,
+                    "handicap": -3,
+                    "is_dan": True,
+                },
+                {
+                    "match_id": 2,
+                    "play_type": "zjq",
+                    "option_code": "7+",
+                    "option_name": "7+",
+                    "sp_value": 2,
+                },
+                {
+                    "match_id": 3,
+                    "play_type": "bf",
+                    "option_code": "other_d",
+                    "option_name": "平其他",
+                    "sp_value": 2,
+                },
+            ],
+        },
+    )
+    assert result.status_code == 200, result.text
+    ticket_id = result.json()["legacyId"]
+    saved = client.get(f"/api/real-tickets/{ticket_id}").json()["items"]
+    assert saved[0]["is_dan"] is True and saved[0]["handicap"] == -3
+    assert (
+        client.put(f"/api/real-tickets/{ticket_id}", json={"total_amount": 6000.01}).status_code
+        == 422
+    )
+    assert settle_tickets.run()["real_settled"] == 1
+    with conn.cursor() as cur:
+        cur.execute("SELECT prize_amount, settlement_detail_json FROM ticket_settlements")
+        prize, detail = cur.fetchone()
+        assert prize == 0
+        assert [item["actual_result"] for item in detail["items"]] == ["3", "7", "other_d"]
+        assert [item["is_won"] for item in detail["items"]] == [False, True, True]
+
+
+def test_real_tax_reconciles_the_entire_issue_once_when_it_crosses_threshold(ticket_database):
+    conn, _ = ticket_database
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO real_tickets (id,user_id,total_amount,pass_type,confirm_status)
+            VALUES (1,NULL,2,'2x1','confirmed'),(2,1,2,'single','confirmed'),
+                   (3,1,2,'single','confirmed'),(4,1,2,'single','confirmed'),
+                   (5,2,2,'single','confirmed');
+            INSERT INTO real_ticket_items(real_ticket_id,match_id,play_type,option_code)
+            VALUES (1,1,'spf','3'),(1,2,'spf','3'),(2,2,'spf','3'),(3,2,'spf','3'),
+                   (4,1,'spf','3'),(5,2,'spf','3');
+            """)
+    conn.commit()
+
+    def settle(ticket_id, prize):
+        return settle_ticket_atomically(
+            conn,
+            {
+                "ticket_id": ticket_id,
+                "ticket_source": "real",
+                "is_won": True,
+                "stake_amount": 2,
+                "prize_amount": prize,
+                "tax_amount": 0,
+                "net_prize": prize,
+                "profit_loss": prize - 2,
+            },
+            remark="test",
+        )
+
+    assert settle(1, 6000)
+    assert settle(2, 4000)
+    assert settle(4, 9000)
+    assert settle(5, 9000)
+    with conn.cursor() as cur:
+        cur.execute("SELECT SUM(tax_amount) FROM ticket_settlements")
+        assert cur.fetchone()[0] == 0
+
+    assert settle(3, 2000)
+    assert not settle(3, 2000)
+    with conn.cursor() as cur:
+        cur.execute("SELECT ticket_id, tax_amount, net_prize FROM ticket_settlements ORDER BY 1")
+        assert cur.fetchall() == [
+            (1, 1200, 4800),
+            (2, 800, 3200),
+            (3, 400, 1600),
+            (4, 0, 9000),
+            (5, 0, 9000),
+        ]
+        cur.execute("SELECT current_balance FROM bankroll_accounts WHERE account_type='real'")
+        assert cur.fetchone()[0] == 27700
+        cur.execute(
+            "SELECT COUNT(*) FROM bankroll_transactions WHERE transaction_type='settlement_adjustment'"
+        )
+        assert cur.fetchone()[0] == 2

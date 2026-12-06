@@ -174,9 +174,14 @@ def test_backtest_query_maps_each_play_type_to_its_own_result() -> None:
     assert "r.full_home_goals >= 0" in normalized
     assert "r.full_away_goals >= 0" in normalized
     assert "WHEN mp.play_type = 'rqspf'" in normalized
-    assert "r.rqspf_result" in normalized
-    assert "WHEN mp.play_type IN ('zjq', 'total_goals') THEN r.total_goals_result" in normalized
-    assert "WHEN mp.play_type IN ('bf', 'score') THEN r.score_result" in normalized
+    assert "r.rqspf_result" not in normalized
+    assert "bound_rq.id = mp.odds_snapshot_id" in normalized
+    assert "odds.snapshot_time <= mp.predict_time" in normalized
+    assert "COALESCE(bound_rq.handicap, legacy_rq.handicap)" in normalized
+    assert "WHEN mp.play_type IN ('zjq', 'total_goals')" in normalized
+    assert "LEAST(r.total_goals_result::numeric, 7)" in normalized
+    assert "WHEN mp.play_type IN ('bf', 'score')" in normalized
+    assert "'other_h'" in normalized and "r.score_result" in normalized
     assert "WHEN mp.play_type IN ('bqc', 'half_full')" in normalized
     assert "r.result_status IN ('final', 'confirmed')" in normalized
 
@@ -285,13 +290,13 @@ def test_drawdown_is_measured_from_a_real_initial_bankroll() -> None:
 def test_backtest_config_records_current_methodology_version() -> None:
     config = BacktestConfig(name="versioned-backtest")
 
-    assert config.to_dict()["methodology_version"] == 5
+    assert config.to_dict()["methodology_version"] == 6
 
 
 def test_legacy_config_is_upgraded_when_rerun() -> None:
     config = BacktestConfig.from_dict({"name": "legacy-rerun", "methodology_version": 1})
 
-    assert config.to_dict()["methodology_version"] == 5
+    assert config.to_dict()["methodology_version"] == 6
 
 
 def test_backtest_run_is_marked_failed_when_execution_crashes() -> None:
