@@ -28,4 +28,12 @@ describe('shared live evidence', () => {
   it('counts actual reported statuses without treating unobserved jobs as completed', () => {
     expect(pipelineSummary({ jobs: [{ status: 'running' }, { status: 'pending' }, { status: 'stale' }], sources: [{ status: 'degraded' }] })).toEqual({ running: 1, alerts: 2 });
   });
+  it('counts sales-window Sporttery alerts once and ignores raw Sporttery job failures', () => {
+    const value = {
+      jobs: [{ code: 'official_schedule', status: 'failed' }, { code: 'model_prediction', status: 'failed' }],
+      sources: [{ name: 'sporttery', source_type: 'schedule', status: 'error' }],
+    };
+    expect(pipelineSummary({ ...value, collection_alerts: [] })).toEqual({ running: 0, alerts: 1 });
+    expect(pipelineSummary({ ...value, collection_alerts: [{ code: 'schedule' }] })).toEqual({ running: 0, alerts: 2 });
+  });
 });

@@ -1,3 +1,4 @@
+import type { SportteryCollectionIssue } from '../core/types';
 import { formatTimestamp } from '../shared/utils';
 
 export interface PipelineSource {
@@ -24,6 +25,7 @@ export interface PipelineJob {
 export interface PipelineStatus {
   sources: PipelineSource[];
   jobs: PipelineJob[];
+  collection_alerts?: SportteryCollectionIssue[];
 }
 
 export interface DataHealthRow {

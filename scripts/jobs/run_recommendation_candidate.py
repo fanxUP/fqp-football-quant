@@ -29,6 +29,7 @@ from scripts.recommendation_prediction_loader import (
     load_actionable_predictions,
 )
 from scripts.simulator_calculator import payout_cap
+from scripts.sporttery_collection_health import CollectionIssue, get_sporttery_collection_issues
 from scripts.sporttery_sales import SportterySalesWindow, get_sporttery_sales_window
 
 ALL_MODELS = ["market_baseline", "elo_rating", "dixon_coles", "maher_poisson"]
@@ -385,7 +386,12 @@ def _parse_candidates(
     return candidates
 
 
-def load_recommendation_candidates(conn: Any) -> CandidatePool:
+def load_recommendation_candidates(
+    conn: Any,
+    *,
+    sales_window: SportterySalesWindow | None = None,
+    collection_issues: list[CollectionIssue] | None = None,
+) -> CandidatePool:
     """Read current qualifying predictions with the same rules used for virtual tickets."""
     predictions = load_actionable_predictions(conn, ALL_MODELS)
     market_permissions = []
@@ -406,7 +412,14 @@ def load_recommendation_candidates(conn: Any) -> CandidatePool:
     if not predictions:
         if has_sellable_recommendation_markets(conn):
             return CandidatePool("waiting_prediction", "等待可用赛前预测")
-        return CandidatePool("insufficient_conditions", "暂无符合销售条件的官方在售场次")
+        if collection_issues is None:
+            collection_issues = get_sporttery_collection_issues(
+                conn, sales_window or get_sporttery_sales_window()
+            )
+        if collection_issues:
+            note = "；".join(issue["message"] for issue in collection_issues)
+            return CandidatePool("collection_unavailable", f"{note}，暂无法确认推荐条件")
+        return CandidatePool("no_sellable_matches", "暂无符合销售条件的官方在售场次")
 
     market_quality, _valid_match_count = _market_sp_quality(predictions)
     quality_map = _load_prediction_feature_quality(conn, predictions)
@@ -424,6 +437,12 @@ def load_recommendation_candidates(conn: Any) -> CandidatePool:
         return CandidatePool(
             "insufficient_conditions",
             f"官方赔率不可用或模型证据完整度未达到 {MIN_EVIDENCE_QUALITY} 分",
+        )
+    if not singles and len(candidates) < 2:
+        return CandidatePool(
+            "insufficient_conditions",
+            "暂无可用单关，串关需要至少两场符合条件的比赛",
+            candidates,
         )
     return CandidatePool(
         "ready",
@@ -484,9 +503,12 @@ def _existing_decision(conn: Any, plan: LockedBudgetPlan) -> dict[str, Any] | No
     }
 
 
-def _generate_daily_tickets(conn: Any, plan_id: int, decision_date: date) -> dict[str, Any]:
-    pool = load_recommendation_candidates(conn)
-    if not pool.candidates:
+def _generate_daily_tickets(
+    conn: Any, plan_id: int, sales_window: SportterySalesWindow
+) -> dict[str, Any]:
+    decision_date = sales_window.current_time.date()
+    pool = load_recommendation_candidates(conn, sales_window=sales_window)
+    if pool.status != "ready" or not pool.candidates:
         return {"status": "ok", "tickets": 0, "quality_status": pool.status, "note": pool.note}
     planned = _build_virtual_recommendation_tickets(
         pool.candidates, single_allowed=pool.single_allowed, pass_allowed=pool.pass_allowed
@@ -553,7 +575,7 @@ def _run_impl(
             return existing
 
         if sales_window.is_open:
-            result = _generate_daily_tickets(conn, plan.id, decision_date)
+            result = _generate_daily_tickets(conn, plan.id, sales_window)
             if result.get("quality_status") == "not_due":
                 return result
             status = "purchased" if result["tickets"] else result["quality_status"]
@@ -591,7 +613,7 @@ def run(
                         sales_window.current_time.date(),
                         "failed",
                         0,
-                        f"推荐任务执行失败：{exc}",
+                        "推荐任务执行失败",
                     )
         except Exception:
             logger.exception("Failed to record recommendation job failure: %s", run_id)

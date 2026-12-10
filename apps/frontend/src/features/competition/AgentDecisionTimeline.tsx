@@ -4,6 +4,8 @@ import EmptyState from '../../shared/components/EmptyState';
 const STATUS_META = {
   waiting_prediction: { label: '等待预测', color: 'var(--fqp-text-muted)' },
   insufficient_conditions: { label: '条件不足', color: 'var(--fqp-warning, #d97706)' },
+  collection_unavailable: { label: '体彩采集异常', color: 'var(--fqp-warning, #d97706)' },
+  no_sellable_matches: { label: '无符合条件的在售场次', color: 'var(--fqp-text-muted)' },
   purchased: { label: '智能代理虚拟推荐', color: 'var(--fqp-success, #16a34a)' },
   abstained: { label: '已放弃', color: 'var(--fqp-warning, #d97706)' },
   failed: { label: '执行失败', color: 'var(--fqp-danger, #dc2626)' },

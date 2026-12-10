@@ -197,8 +197,14 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
         || !Number.isFinite(candidate.sp_value) || candidate.sp_value <= 0)) {
       throw new Error('候选数据格式不正确');
     }
+    if (data.ticket_state && (!Number.isSafeInteger(data.ticket_state.total) || data.ticket_state.total < 0
+      || typeof data.ticket_state.date !== 'string' || typeof data.ticket_state.reason !== 'string')) {
+      throw new Error('今日出票状态格式不正确');
+    }
     return data;
   }, 60_000);
+  const todayTickets = candidateResource.error ? null : candidateResource.data?.ticket_state;
+  const collectionAlerts = candidateResource.error ? [] : (candidateResource.data?.collection_issues ?? []).filter(issue => issue.alert);
   const tickets = ticketResource.data ?? [];
   const liveRecs = recResource.data?.recommendations ?? [];
   const salesWindow: SportterySalesWindow | null = recResource.data?.salesWindow ?? null;
@@ -614,12 +620,26 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
       )}
 
       <Card title="赛前推荐候选" style={{ marginBottom: 16 }}>
+        {todayTickets && (
+          <div role="status">
+            <strong>今日模拟票 {todayTickets.total} 张</strong>
+            <span className="be-note"> · {todayTickets.date}</span>
+            {todayTickets.reason && <div className="be-note">{todayTickets.reason}</div>}
+          </div>
+        )}
+        {collectionAlerts.length > 0 && (
+          <div className="be-error" role="alert">
+            <strong>体彩采集告警</strong>
+            <ul>{collectionAlerts.map(issue => <li key={issue.code}>{issue.message}</li>)}</ul>
+            <a href="#/data-health">查看数据健康</a>
+          </div>
+        )}
         <div className="be-status" role="status" aria-busy={candidateResource.loading}>
           <span className={candidateResource.error ? 'be-error' : ''}>
             {candidateResource.error
-              ? '候选读取失败，请刷新候选'
-              : candidateResource.data?.note || (candidateResource.data
-                ? `已就绪 ${candidateResource.data.total} 场${candidateResource.data.total > candidateResource.data.candidates.length
+              ? '候选和今日出票状态读取失败，请刷新候选'
+              : (candidateResource.data?.note !== todayTickets?.reason && candidateResource.data?.note) || (candidateResource.data
+                ? candidateResource.data.total === 0 ? '暂无可展示候选' : `候选 ${candidateResource.data.total} 场${candidateResource.data.total > candidateResource.data.candidates.length
                   ? `，显示前 ${candidateResource.data.candidates.length} 场` : ''}`
                 : '正在加载赛前候选…')}
           </span>
@@ -996,7 +1016,7 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
           columns={columns}
           rows={filtered}
           loading={ticketResource.loading}
-          emptyText={ticketResource.error ? '票单读取失败，请刷新票单' : '暂无推荐票单。北京时间 16:00 起，收到符合条件的赛前预测后生成。'}
+          emptyText={ticketResource.error ? '票单读取失败，请刷新票单' : statusFilter ? '该状态下暂无历史票单' : '暂无历史票单'}
           onRowClick={(row) => navigate(`/recommendations/${row.id}`)}
           rowKey={(r) => String(r.id)}
         />

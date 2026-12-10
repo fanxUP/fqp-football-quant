@@ -752,7 +752,7 @@ export const api = {
       `/api/recommendations/live${qs({ limit: params?.limit, min_ev: params?.min_ev, min_confidence: params?.min_confidence })}`,
     ),
   recommendationCandidates: () =>
-    request<{ candidates: import('./types').RecommendationCandidate[]; total: number; note: string }>(
+    request<import('./types').RecommendationCandidatesResponse>(
       '/api/recommendations/candidates',
     ),
 

@@ -1251,6 +1251,20 @@ export type RecommendationCandidate = Pick<LiveRecommendation,
   handicap: number | null;
 };
 
+export interface SportteryCollectionIssue {
+  code: string;
+  message: string;
+  alert: boolean;
+}
+
+export interface RecommendationCandidatesResponse {
+  candidates: RecommendationCandidate[];
+  total: number;
+  note: string;
+  ticket_state?: { date: string; total: number; status: string; reason: string };
+  collection_issues?: SportteryCollectionIssue[];
+}
+
 export interface ModelPlayTypeRecommendation {
   rank: number;
   model_name: string;
@@ -1621,7 +1635,8 @@ export interface CompetitionTicket {
 
 export interface AgentDailyDecision {
   decisionDate: string;
-  status: 'waiting_prediction' | 'insufficient_conditions' | 'purchased' | 'abstained' | 'failed';
+  status: 'waiting_prediction' | 'insufficient_conditions' | 'collection_unavailable'
+    | 'no_sellable_matches' | 'purchased' | 'abstained' | 'failed';
   totalBudget: number;
   totalStake: number;
   unusedBudget: number;

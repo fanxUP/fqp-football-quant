@@ -17,6 +17,7 @@ from datetime import time as clock_time
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from scripts.daily_decision_storage import RECOMMENDATION_START_HOUR
 from scripts.sporttery_sales import get_sporttery_sales_window
 from scripts.weather_schedule import weather_collection_cron
 
@@ -26,7 +27,7 @@ OFFICIAL_SCHEDULE_CRON = {"minute": "8,18,28,38,48,58"}
 TRADITIONAL_SCHEDULE_CRON = {"minute": "5,15,25,35,45,55"}
 MODEL_PREDICTION_CRON = {"minute": "*"}
 # Recover missed handoffs and finalize after the published weekday/weekend window.
-RECOMMENDATION_DECISION_CRON = {"hour": "16-23", "minute": "0,30"}
+RECOMMENDATION_DECISION_CRON = {"hour": f"{RECOMMENDATION_START_HOUR}-23", "minute": "0,30"}
 # Run the bounded statistics refresh after prediction windows and before the
 # cold-review jobs, avoiding a same-minute start with cold evidence collection.
 PREDICTION_STATISTICS_REFRESH_CRON = {"minute": "18,48"}
@@ -91,7 +92,7 @@ def _should_run_recommendation_catchup(
 ) -> bool:
     """Retry open decisions and recover legacy early abstentions during sales."""
     return (
-        now.hour >= 16
+        now.hour >= RECOMMENDATION_START_HOUR
         and decision_status != "purchased"
         and (decision_status != "abstained" or get_sporttery_sales_window(now).is_open)
     )
@@ -113,7 +114,7 @@ def _daily_decision_status(decision_date: date) -> str | None:
 def _run_recommendation_catchup() -> dict[str, Any]:
     """Run one daily decision check after the starting time."""
     now = _business_now()
-    if now.hour < 16:
+    if now.hour < RECOMMENDATION_START_HOUR:
         return {"status": "skipped", "reason": "before_cutoff"}
     decision_status = _daily_decision_status(now.date())
     if not _should_run_recommendation_catchup(now, decision_status):
@@ -143,6 +144,29 @@ def _run_scheduled_prediction() -> dict[str, Any]:
 
 def _official_source_enabled() -> bool:
     return os.getenv("OFFICIAL_SOURCE_ENABLED", "true").lower() == "true"
+
+
+def _sporttery_collection_monitor() -> Callable[[], None]:
+    """Log each active collection alert once per incident in the scheduler."""
+    from apps.backend.src.db import get_db
+    from scripts.sporttery_collection_health import get_sporttery_collection_issues
+
+    active: set[str] = set()
+
+    def check() -> None:
+        window = get_sporttery_sales_window(_business_now())
+        if not window.is_open:
+            active.clear()
+            return
+        with get_db() as conn:
+            issues = get_sporttery_collection_issues(conn, window)
+        alerts = {issue["code"]: issue["message"] for issue in issues if issue["alert"]}
+        for code in alerts.keys() - active:
+            logger.warning("体彩采集告警 %s：%s", code, alerts[code])
+        active.clear()
+        active.update(alerts)
+
+    return check
 
 
 def _startup_health_snapshot_enabled() -> bool:
@@ -504,6 +528,15 @@ def main() -> None:
                     minutes=1,
                     id="crawl_official_odds",
                 )
+
+            scheduler.add_job(
+                _sporttery_collection_monitor(),
+                "interval",
+                minutes=1,
+                id="monitor_sporttery_collection",
+                max_instances=1,
+                coalesce=True,
+            )
 
             # Current selections and official amendments are separate from draw data.
             scheduler.add_job(

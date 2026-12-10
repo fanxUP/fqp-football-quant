@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from contextlib import contextmanager, nullcontext
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -15,9 +15,11 @@ from fastapi.testclient import TestClient
 from psycopg2 import sql
 
 from apps.backend.src.app import create_app
-from apps.backend.src.routers import betting, predictions, tickets, time_machine
+from apps.backend.src.routers import betting, ops, predictions, tickets, time_machine
 from apps.backend.src.services.read_performance import ReadProbe, TimedConnection
-from scripts.jobs import settle_tickets
+from scripts.daily_decision_storage import upsert_agent_daily_decision
+from scripts.jobs import run_recommendation_candidate, settle_tickets
+from scripts.sporttery_sales import get_sporttery_sales_window
 from scripts.ticket_settlement import settle_ticket_atomically
 
 
@@ -41,6 +43,7 @@ def ticket_database(monkeypatch):
             for migration in (
                 "01_core_official_schema.sql",
                 "04_recommendation_ticket_schema.sql",
+                "13_multi_agent_codex_schema.sql",
                 "21_simulator_schema.sql",
                 "30_simulation_ticket_runtime_columns.sql",
                 "39_unified_ticket_numbers.sql",
@@ -74,7 +77,7 @@ def ticket_database(monkeypatch):
             finally:
                 conn.rollback()
 
-        for module in (betting, predictions, tickets, time_machine):
+        for module in (betting, ops, predictions, tickets, time_machine):
             monkeypatch.setattr(module, "get_db", database)
         monkeypatch.setenv("FQP_AUTH_MODE", "none")
         with TestClient(create_app(), raise_server_exceptions=False) as client:
@@ -242,6 +245,124 @@ def test_daily_recommendations_use_plan_date_and_half_open_beijing_day_for_legac
         "tickets": [],
         "total": 0,
     }
+
+
+def test_recommendation_zero_ticket_reason_and_sales_alerts_follow_real_collections(
+    ticket_database, monkeypatch
+):
+    conn, client = ticket_database
+    now = datetime(2026, 12, 10, 12, 35, tzinfo=UTC)
+    monkeypatch.setenv("FQP_TIMEZONE", "Asia/Shanghai")
+    monkeypatch.setenv("OFFICIAL_SOURCE_ENABLED", "true")
+    for module in (ops, predictions):
+        monkeypatch.setattr(
+            module, "get_sporttery_sales_window", lambda: get_sporttery_sales_window(now)
+        )
+    monkeypatch.setattr(run_recommendation_candidate, "load_actionable_predictions", lambda *_: [])
+    monkeypatch.setattr(
+        run_recommendation_candidate, "has_sellable_recommendation_markets", lambda _: False
+    )
+
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO daily_budget_plans (id, plan_date)
+            VALUES (1,'2026-12-09'), (2,'2026-12-10');
+            INSERT INTO simulation_tickets
+                (id,budget_plan_id,strategy_pool,ticket_type,pass_type,suggested_stake)
+            VALUES (1,1,'agent','single','single',2),
+                   (2,2,'observation','training_observation','single',2);
+            INSERT INTO ai_job_runs
+                (job_code,job_name,owner_agent,status,created_at,finished_at,output_refs)
+            VALUES ('official_schedule','schedule','data_agent','completed',
+                    '2026-12-10 12:28','2026-12-10 12:28','{"matches_found":0}'),
+                   ('official_odds_snapshot','odds','data_agent','completed',
+                    '2026-12-10 12:34','2026-12-10 12:34','{"matches_due":0}');
+            """)
+    conn.commit()
+
+    candidates_url = "/api/recommendations/candidates"
+    alerts_url = "/api/ops/pipeline"
+    empty_market = client.get(candidates_url).json()
+    assert empty_market["ticket_state"] == {
+        "date": "2026-12-10",
+        "total": 0,
+        "status": "no_sellable_matches",
+        "reason": "暂无符合销售条件的官方在售场次",
+    }
+    assert client.get(alerts_url).json()["collection_alerts"] == []
+
+    with conn.cursor() as cur:
+        cur.execute("""
+            UPDATE ai_job_runs SET created_at='2026-12-10 12:10',finished_at='2026-12-10 12:10'
+            WHERE job_code='official_schedule';
+            INSERT INTO ai_job_runs
+                (job_code,job_name,owner_agent,status,created_at,finished_at,output_refs)
+            VALUES ('official_schedule','schedule','data_agent','failed',
+                    '2026-12-10 12:29','2026-12-10 12:29',NULL),
+                   ('official_odds_snapshot','odds','data_agent','failed',
+                    '2026-12-10 12:11','2026-12-10 12:11','{"matches_due":2}'),
+                   ('official_odds_snapshot','odds','data_agent','completed',
+                    '2026-12-10 12:31','2026-12-10 12:31','{"matches_due":2,"matches_complete":1}');
+            """)
+    conn.commit()
+
+    now = now.replace(minute=29)
+    assert client.get(alerts_url).json()["collection_alerts"] == []
+    assert client.get(candidates_url).json()["ticket_state"]["status"] == "collection_unavailable"
+
+    now = now.replace(minute=35)
+    outage = client.get(candidates_url).json()
+    assert outage["ticket_state"]["status"] == "collection_unavailable"
+    assert outage["ticket_state"]["total"] == 0
+    assert "体彩赛程采集已连续 20 分钟未成功" in outage["ticket_state"]["reason"]
+    assert {a["code"] for a in client.get(alerts_url).json()["collection_alerts"]} == {
+        "schedule",
+        "odds",
+    }
+    generated = run_recommendation_candidate._generate_daily_tickets(
+        conn, 2, get_sporttery_sales_window(now)
+    )
+    assert generated["quality_status"] == "collection_unavailable"
+    upsert_agent_daily_decision(
+        conn, date(2026, 12, 10), generated["quality_status"], 0, generated["note"]
+    )
+
+    now = now.replace(hour=14)
+    assert client.get(alerts_url).json()["collection_alerts"] == []
+    closed = client.get(candidates_url).json()["ticket_state"]
+    assert closed["status"] == "sales_closed"
+    assert generated["note"] in closed["reason"]
+
+    now = now.replace(hour=12)
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO ai_job_runs
+                (job_code,job_name,owner_agent,status,created_at,finished_at,output_refs)
+            VALUES ('official_schedule','schedule','data_agent','completed',
+                    '2026-12-10 12:33','2026-12-10 12:33','{"matches_found":2}'),
+                   ('official_odds_snapshot','odds','data_agent','completed',
+                    '2026-12-10 12:33','2026-12-10 12:33','{"matches_due":2,"matches_complete":2}');
+            """)
+    conn.commit()
+    monkeypatch.setattr(
+        run_recommendation_candidate, "has_sellable_recommendation_markets", lambda _: True
+    )
+    assert client.get(alerts_url).json()["collection_alerts"] == []
+    assert client.get(candidates_url).json()["ticket_state"]["status"] == "waiting_prediction"
+
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO simulation_tickets
+                (id,budget_plan_id,strategy_pool,ticket_type,pass_type,suggested_stake,created_at)
+            VALUES (3,2,'agent','virtual_recommendation','single',2,'2026-12-10 12:34'),
+                   (4,NULL,'agent','virtual_recommendation','single',2,'2026-12-09 16:00'),
+                   (5,NULL,'agent','single','single',2,'2026-12-10 16:00'),
+                   (6,2,'manual','single','single',2,'2026-12-10 12:35');
+            """)
+    conn.commit()
+    ticket_state = client.get(candidates_url).json()["ticket_state"]
+    assert ticket_state["status"] == "generated"
+    assert ticket_state["total"] == 2
 
 
 def purchase(client, entry, selections, monkeypatch):

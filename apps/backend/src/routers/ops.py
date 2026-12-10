@@ -20,6 +20,8 @@ from scripts.ops_storage import (
     get_recent_contamination_issues,
     is_latest_backup_healthy,
 )
+from scripts.sporttery_collection_health import get_sporttery_collection_issues
+from scripts.sporttery_sales import get_sporttery_sales_window
 
 router = APIRouter(tags=["ops"])
 
@@ -28,7 +30,9 @@ router = APIRouter(tags=["ops"])
 def get_pipeline_status():
     """Get data source health + latest job run statuses for the Data Health dashboard."""
     with get_db() as conn:
-        return get_pipeline_snapshot(conn)
+        snapshot = get_pipeline_snapshot(conn)
+        issues = get_sporttery_collection_issues(conn, get_sporttery_sales_window())
+    return {**snapshot, "collection_alerts": [issue for issue in issues if issue["alert"]]}
 
 
 @router.get("/api/ops/health")

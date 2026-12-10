@@ -11,6 +11,7 @@ from apps.backend.src.services.pipeline_status import (
     _is_stale,
     active_job_definitions,
 )
+from scripts.sporttery_sales import get_sporttery_sales_window
 
 
 def test_pipeline_treats_missing_and_future_timestamps_as_stale():
@@ -296,6 +297,13 @@ def test_backup_status_uses_latest_verified_restore_not_rolling_perfection(clien
 
 
 class TestOpsPipeline:
+    @pytest.fixture(autouse=True)
+    def _outside_sales_window(self, monkeypatch):
+        window = get_sporttery_sales_window(datetime(2026, 7, 15, 16, tzinfo=UTC))
+        monkeypatch.setattr(
+            "apps.backend.src.routers.ops.get_sporttery_sales_window", lambda: window
+        )
+
     def test_pipeline_excludes_dry_runs_and_surfaces_result_error_message(self, client):
         mock_conn, mock_cur = _mock_db_conn()
         mock_cur.fetchall.side_effect = [

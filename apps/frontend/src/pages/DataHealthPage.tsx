@@ -194,6 +194,14 @@ export default function DataHealthPage() {
     <div>
       <PageHeader title="数据源与系统监控" />
 
+      {!!pipeline?.collection_alerts?.length && (
+        <Card title="体彩采集告警" style={{ marginBottom: 20 }}>
+          <ul role="alert">
+            {pipeline.collection_alerts.map(alert => <li key={alert.code}>{alert.message}</li>)}
+          </ul>
+        </Card>
+      )}
+
       {/* Overall health */}
       <Card style={{ marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '16px' }}>
         <StatusBadge

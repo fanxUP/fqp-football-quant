@@ -13,9 +13,18 @@ export interface TodaySummary {
 export interface PipelineSummary { running: number; alerts: number }
 export function pipelineSummary(value: Record<string, unknown>): PipelineSummary {
   if (!Array.isArray(value.jobs) || !Array.isArray(value.sources)) throw new Error('任务状态数据格式异常');
+  const collectionAlerts = Array.isArray(value.collection_alerts) ? value.collection_alerts : null;
+  const jobs = collectionAlerts
+    ? value.jobs.filter(row => row.code !== 'official_schedule' && row.code !== 'official_odds_snapshot')
+    : value.jobs;
+  const sources = collectionAlerts
+    ? value.sources.filter(row => !(['sporttery', 'sporttery_v2'].includes(row.name)
+      && ['schedule', 'odds'].includes(row.source_type)))
+    : value.sources;
   return {
     running: value.jobs.filter(row => row.status === 'running').length,
-    alerts: [...value.jobs, ...value.sources].filter(row => ['failed', 'error', 'degraded', 'stale', 'unavailable'].includes(row.status)).length,
+    alerts: (collectionAlerts?.length ?? 0)
+      + [...jobs, ...sources].filter(row => ['failed', 'error', 'degraded', 'stale', 'unavailable'].includes(row.status)).length,
   };
 }
 async function fetchToday(): Promise<TodaySummary> {

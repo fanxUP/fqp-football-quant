@@ -633,9 +633,29 @@ def test_every_business_scheduler_job_is_visible_in_monitoring():
         "startup_recovery",
         "reconcile_event_seasons_retry",
         "refresh_pre_match_features",
+        "monitor_sporttery_collection",
     }
 
     assert scheduler_ids - monitored_ids - infrastructure_only == set()
+
+
+def test_sporttery_monitor_logs_one_warning_per_active_incident(monkeypatch, caplog):
+    monkeypatch.setattr(
+        run_scheduler,
+        "_business_now",
+        lambda: datetime(2026, 12, 10, 20, tzinfo=ZoneInfo("Asia/Shanghai")),
+    )
+    monkeypatch.setattr("apps.backend.src.db.get_db", MagicMock())
+    issue = {"code": "schedule", "message": "采集持续异常", "alert": True}
+    get_issues = MagicMock(side_effect=[[issue], [issue], [], [issue]])
+    monkeypatch.setattr(
+        "scripts.sporttery_collection_health.get_sporttery_collection_issues", get_issues
+    )
+
+    check = run_scheduler._sporttery_collection_monitor()
+    for _ in range(4):
+        check()
+    assert sum("体彩采集告警" in record.message for record in caplog.records) == 2
 
 
 def test_scheduler_defaults_to_shanghai_timezone(monkeypatch):

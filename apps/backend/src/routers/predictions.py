@@ -18,6 +18,10 @@ from scripts.calibration_review import (
     review_calibration_profile,
     review_calibration_trend,
 )
+from scripts.daily_decision_storage import (
+    RECOMMENDATION_START_HOUR,
+    read_daily_recommendation_summary,
+)
 from scripts.model_prediction_run_loader import load_prediction_group_by_id
 from scripts.prediction_statistics import (
     get_prediction_summary_snapshot,
@@ -25,7 +29,8 @@ from scripts.prediction_statistics import (
     recent_prediction_rows_ctes,
 )
 from scripts.result_codes import odds_option_sql, recorded_handicap_matches_sql
-from scripts.sporttery_sales import get_sporttery_sales_window
+from scripts.sporttery_collection_health import get_sporttery_collection_issues
+from scripts.sporttery_sales import SportterySalesWindow, get_sporttery_sales_window
 
 router = APIRouter(tags=["predictions"])
 
@@ -837,14 +842,28 @@ def get_calibration_profiles(limit: int = Query(12, ge=1, le=60)):
 @router.get("/api/recommendations/candidates")
 def get_recommendation_candidates(limit: int = Query(100, ge=1, le=500)):
     """Return read-only candidates backed by the latest qualifying predictions."""
-    from scripts.jobs.run_recommendation_candidate import load_recommendation_candidates
+    from scripts.jobs.run_recommendation_candidate import (
+        CandidatePool,
+        load_recommendation_candidates,
+    )
 
     sales_window = get_sporttery_sales_window()
-    if not sales_window.is_open:
-        return {"status": "not_due", "candidates": [], "total": 0, "note": sales_window.message}
-
+    day = sales_window.current_time.date()
     with get_db() as conn:
-        pool = load_recommendation_candidates(conn)
+        decision_status, decision_reason, ticket_total = read_daily_recommendation_summary(
+            conn, day
+        )
+        issues = get_sporttery_collection_issues(conn, sales_window)
+        pool = (
+            load_recommendation_candidates(
+                conn, sales_window=sales_window, collection_issues=issues
+            )
+            if sales_window.is_open
+            else CandidatePool("not_due", sales_window.message)
+        )
+    ticket_status, ticket_reason = _recommendation_ticket_status(
+        sales_window, ticket_total, decision_status, decision_reason, pool.status, pool.note
+    )
     fields = (
         "match_id",
         "home_team",
@@ -862,7 +881,54 @@ def get_recommendation_candidates(limit: int = Query(100, ge=1, le=500)):
         ],
         "total": len(pool.candidates),
         "note": pool.note,
+        "ticket_state": {
+            "date": day.isoformat(),
+            "total": ticket_total,
+            "status": ticket_status,
+            "reason": ticket_reason,
+        },
+        "collection_issues": issues,
     }
+
+
+def _recommendation_ticket_status(
+    sales_window: SportterySalesWindow,
+    ticket_total: int,
+    decision_status: str | None,
+    decision_reason: str | None,
+    candidate_status: str,
+    candidate_note: str,
+) -> tuple[str, str]:
+    if ticket_total:
+        return "generated", ""
+    if decision_status == "purchased":
+        return "tickets_missing", "已记录预算分配，但当前查不到推荐票单"
+
+    now = sales_window.current_time
+    if now >= sales_window.closes_at:
+        if decision_status == "abstained" and decision_reason:
+            reason, failure_marker, _ = decision_reason.partition("推荐任务执行失败：")
+            return "sales_closed", f"{reason}推荐任务执行失败" if failure_marker else reason
+        reason = "今日竞彩销售已结束，未生成模拟推荐票"
+        if decision_status == "failed":
+            reason += "。最近一次推荐任务执行失败"
+        elif decision_reason and decision_status in {
+            "collection_unavailable",
+            "waiting_prediction",
+            "no_sellable_matches",
+            "insufficient_conditions",
+        }:
+            reason += f"。最后一次检查：{decision_reason}"
+        return "sales_closed", reason
+    if not sales_window.is_open:
+        return "sales_closed", sales_window.message
+    if now.hour < RECOMMENDATION_START_HOUR:
+        return "not_due", f"北京时间 {RECOMMENDATION_START_HOUR}:00 起检查是否可以生成推荐票"
+    if decision_status == "failed":
+        return "failed", "最近一次推荐任务执行失败，等待调度重试"
+    if candidate_status == "ready":
+        return "waiting_generation", "候选已就绪，等待推荐任务生成票单"
+    return candidate_status, candidate_note
 
 
 @router.post("/api/recommendations/generate")

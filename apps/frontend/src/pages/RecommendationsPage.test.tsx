@@ -103,6 +103,38 @@ describe('RecommendationsPage', () => {
     expect(screen.queryByText('等待可用赛前预测')).not.toBeInTheDocument();
   });
 
+  it('shows today’s zero-ticket reason independently of historical tickets and clears recovered alerts', async () => {
+    tickets.mockResolvedValue({
+      tickets: [{
+        id: 801, strategy_pool: 'agent_virtual_recommendation', pass_type: 'single',
+        suggested_stake: 100, estimated_return: 200, expected_value: 0.1,
+        risk_level: 'reference', status: 'settled', created_at: '2026-12-09T12:30:00Z',
+        item_count: 1,
+      }],
+      total: 1,
+    });
+    const outage = '体彩赛程采集已连续 20 分钟未成功';
+    recommendationCandidates.mockResolvedValue({
+      candidates: [], total: 0, note: '暂无法确认推荐条件',
+      ticket_state: { date: '2026-12-10', total: 0, status: 'collection_unavailable', reason: '暂无法确认推荐条件' },
+      collection_issues: [{ code: 'schedule', message: outage, alert: true }],
+    });
+    render(<RecommendationsPage />);
+    expect(await screen.findByText('今日模拟票 0 张')).toBeInTheDocument();
+    expect(screen.getByText('暂无法确认推荐条件')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(outage);
+    expect(await screen.findByText('#801')).toBeInTheDocument();
+
+    recommendationCandidates.mockResolvedValue({
+      candidates: [], total: 0, note: '等待可用赛前预测',
+      ticket_state: { date: '2026-12-10', total: 0, status: 'waiting_prediction', reason: '等待可用赛前预测' },
+      collection_issues: [],
+    });
+    fireEvent.click(screen.getByRole('button', { name: '刷新候选' }));
+    expect(await screen.findByText('等待可用赛前预测')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('keeps uncalibrated recommendations available without displaying zero confidence', async () => {
     const unknown = { ...recommendation, confidence: null };
     liveRecommendations.mockResolvedValue({ status: 'ok', recommendations: [unknown], total: 1, sales_window: { is_open: true } });

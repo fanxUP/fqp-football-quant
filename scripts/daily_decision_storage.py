@@ -5,10 +5,44 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
+from scripts.business_time import business_timezone
 from scripts.competition_storage import AGENT_DAILY_BUDGET
 
+RECOMMENDATION_START_HOUR = 16
 TERMINAL_DECISION_STATUSES = {"purchased", "abstained", "failed"}
-DECISION_STATUSES = TERMINAL_DECISION_STATUSES | {"waiting_prediction", "insufficient_conditions"}
+DECISION_STATUSES = TERMINAL_DECISION_STATUSES | {
+    "waiting_prediction",
+    "insufficient_conditions",
+    "collection_unavailable",
+    "no_sellable_matches",
+}
+
+
+def read_daily_recommendation_summary(
+    conn: Any, decision_date: date
+) -> tuple[str | None, str | None, int]:
+    """Count formal recommendations for the business date alongside its decision."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT plan.status, plan.reason, (
+                SELECT COUNT(*) FROM simulation_tickets ticket
+                WHERE (ticket.budget_plan_id = plan.id
+                       OR (ticket.budget_plan_id IS NULL
+                           AND ticket.created_at >= timezone('UTC', day.value::timestamp AT TIME ZONE %(zone)s)
+                           AND ticket.created_at < timezone('UTC', (day.value + 1)::timestamp AT TIME ZONE %(zone)s)))
+                  AND (ticket.ticket_type = 'virtual_recommendation'
+                       OR ticket.strategy_pool = 'agent_virtual_recommendation')
+                  AND COALESCE(ticket.ticket_type, '') <> 'training_observation'
+                  AND COALESCE(ticket.strategy_pool, '') NOT LIKE '%%observation%%'
+            )
+            FROM (SELECT %(date)s::date AS value) day
+            LEFT JOIN daily_budget_plans plan ON plan.plan_date = day.value
+            """,
+            {"date": decision_date, "zone": business_timezone().key},
+        )
+        status, reason, count = cur.fetchone()
+    return status, reason, int(count)
 
 
 def _iso(value: Any) -> str | None:
