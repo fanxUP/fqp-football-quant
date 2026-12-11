@@ -6,6 +6,7 @@ import { LANGUAGE_STORAGE_KEY } from '../app/language';
 
 const apiMocks = vi.hoisted(() => ({
   predictions: vi.fn(),
+  researchPredictions: vi.fn(),
   evaluationSummary: vi.fn(),
   performanceHistory: vi.fn(),
   modelOverview: vi.fn(),
@@ -26,6 +27,7 @@ const freshSummaryMeta = {
 vi.mock('../core/apiClient', () => ({
   api: {
     predictions: apiMocks.predictions,
+    researchPredictions: apiMocks.researchPredictions,
     modelProviders: { bindings: apiMocks.bindings },
     modelOverview: apiMocks.modelOverview,
     calibrationProfiles: apiMocks.calibrationProfiles,
@@ -88,6 +90,68 @@ describe('ModelsPage', () => {
         model_count: 19, latest_predict_time: '2026-07-14T12:05:00',
       },
       summary_meta: freshSummaryMeta,
+    });
+    apiMocks.researchPredictions.mockResolvedValue({
+      predictions: [
+        {
+          id: 1,
+          match_id: 101,
+          predict_time: '2026-07-14T12:00:00',
+          model_name: 'elo_rating',
+          play_type: 'spf',
+          option_code: '3',
+          raw_model_probability: 0.48,
+          model_probability: 0.52,
+          feature_adjusted: true,
+          market_probability: 0.5,
+          fair_odds: 1.92,
+          ev: 0.04,
+          confidence: 0.8,
+          home_team: '英格兰',
+          away_team: '阿根廷',
+          research_evidence: {
+            model_version_id: 201,
+            model_version: '1.0',
+            model_type: 'statistical',
+            feature_set_version: 'v1',
+            feature_snapshot_id: 77,
+            feature_snapshot_time: '2026-07-14T11:50:00',
+            feature_version: 'v1',
+            feature_categories: ['strength'],
+            odds_snapshot_id: 31,
+            odds_snapshot_time: '2026-07-14T11:55:00',
+          },
+        },
+        {
+          id: 2,
+          match_id: 102,
+          predict_time: '2026-07-14T12:05:00',
+          model_name: 'market_baseline',
+          play_type: 'spf',
+          option_code: '1',
+          raw_model_probability: 0.31,
+          model_probability: 0.31,
+          feature_adjusted: false,
+          market_probability: 0.33,
+          fair_odds: 3.22,
+          ev: -0.02,
+          confidence: 0.6,
+          home_team: '法国',
+          away_team: '西班牙',
+          research_evidence: {
+            model_version_id: 202,
+            model_version: '1.0',
+            model_type: 'baseline',
+            feature_set_version: 'v1',
+            feature_snapshot_id: 78,
+            feature_snapshot_time: '2026-07-14T11:55:00',
+            feature_version: 'v1',
+            feature_categories: ['strength'],
+            odds_snapshot_id: 32,
+            odds_snapshot_time: '2026-07-14T12:00:00',
+          },
+        },
+      ],
     });
     apiMocks.evaluationSummary.mockResolvedValue({
       status: 'ok',
@@ -175,12 +239,12 @@ describe('ModelsPage', () => {
 
   it('拒绝重复预测身份并在刷新失败时保留研究证据', async () => {
     render(<ModelsPage />);
-    await screen.findByRole('button', { name: /Elo 实力评分 · #1/ });
-    const data = await apiMocks.predictions.mock.results[0].value;
-    apiMocks.predictions.mockResolvedValueOnce({ ...data, predictions: [data.predictions[0], data.predictions[0]] });
+    await screen.findByRole('button', { name: /主胜 · #1/ });
+    const data = await apiMocks.researchPredictions.mock.results[0].value;
+    apiMocks.researchPredictions.mockResolvedValueOnce({ predictions: [data.predictions[0], data.predictions[0]] });
     fireEvent.click(screen.getByRole('button', { name: '刷新预测记录' }));
-    await screen.findAllByText(/预测记录身份、范围或指标格式不正确/);
-    expect(screen.getByRole('button', { name: /Elo 实力评分 · #1/ })).toBeInTheDocument();
+    await screen.findAllByText(/预测记录身份或指标格式不正确/);
+    expect(screen.getByRole('button', { name: /主胜 · #1/ })).toBeInTheDocument();
     expect(screen.getByText(/读取失败，保留上次成功证据/)).toBeInTheDocument();
   });
 
@@ -196,8 +260,8 @@ describe('ModelsPage', () => {
   });
   it('自动读取有界记录，全部统计按需加载且未知值不显示为零', async () => {
     render(<ModelsPage />);
-    await screen.findByRole('button', { name: /Elo 实力评分 · #1/ });
-    expect(apiMocks.predictions).toHaveBeenCalledExactlyOnceWith({ limit: 200, include_summary: false });
+    await screen.findByRole('button', { name: /主胜 · #1/ });
+    expect(apiMocks.researchPredictions).toHaveBeenCalledExactlyOnceWith();
     const overview = screen.getByLabelText('预测概览');
     expect(within(overview).getAllByText('—').length).toBeGreaterThanOrEqual(4);
     expect(within(overview).queryByText('0')).not.toBeInTheDocument();
@@ -208,11 +272,11 @@ describe('ModelsPage', () => {
 
   it('全量统计失败不挡住研究记录，重试空统计保留真实零', async () => {
     render(<ModelsPage />);
-    await screen.findByRole('button', { name: /Elo 实力评分 · #1/ });
+    await screen.findByRole('button', { name: /主胜 · #1/ });
     apiMocks.predictions.mockRejectedValueOnce(new Error('slow aggregate'));
     fireEvent.click(screen.getByRole('button', { name: '加载全量预测统计' }));
     await screen.findByText(/全量预测统计读取失败/);
-    expect(screen.getByRole('button', { name: /Elo 实力评分 · #1/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /主胜 · #1/ })).toBeInTheDocument();
     apiMocks.predictions.mockResolvedValueOnce({ predictions: [], total: 0, summary: { total: 0, positive_ev_count: 0, model_count: 0, avg_confidence: null, latest_predict_time: null }, summary_meta: freshSummaryMeta });
     fireEvent.click(screen.getByRole('button', { name: '加载全量预测统计' }));
     await waitFor(() => expect(within(screen.getByLabelText('预测概览')).getAllByText('0')).toHaveLength(3));
@@ -245,14 +309,14 @@ describe('ModelsPage', () => {
 
   it('统计重读失败保留全量口径，记录刷新不会覆盖统计', async () => {
     render(<ModelsPage />);
-    await screen.findByRole('button', { name: /Elo 实力评分 · #1/ });
+    await screen.findByRole('button', { name: /主胜 · #1/ });
     fireEvent.click(screen.getByRole('button', { name: '加载全量预测统计' }));
     await screen.findByText('4187');
     apiMocks.predictions.mockRejectedValueOnce(new Error('timeout'));
     fireEvent.click(screen.getByRole('button', { name: '加载全量预测统计' }));
     await screen.findByText(/全量预测统计读取失败/);
     expect(screen.getByText('4187')).toBeInTheDocument();
-    apiMocks.predictions.mockResolvedValueOnce({ predictions: [], total: null, summary: null });
+    apiMocks.researchPredictions.mockResolvedValueOnce({ predictions: [] });
     fireEvent.click(screen.getByRole('button', { name: '刷新预测记录' }));
     await screen.findByText('暂无预测记录');
     expect(screen.getByText('4187')).toBeInTheDocument();
@@ -260,7 +324,7 @@ describe('ModelsPage', () => {
 
   it('全量统计使用后端快照年龄，并在刷新失败时标明保留旧数据', async () => {
     render(<ModelsPage />);
-    await screen.findByRole('button', { name: /Elo 实力评分 · #1/ });
+    await screen.findByRole('button', { name: /主胜 · #1/ });
     apiMocks.predictions.mockResolvedValueOnce({
       predictions: [],
       total: 4187,
@@ -283,17 +347,17 @@ describe('ModelsPage', () => {
 
   it('拒绝错口径统计，并保留最近研究记录', async () => {
     render(<ModelsPage />);
-    await screen.findByRole('button', { name: /Elo 实力评分 · #1/ });
+    await screen.findByRole('button', { name: /主胜 · #1/ });
     apiMocks.predictions.mockResolvedValueOnce({ predictions: [], total: 0, summary: { total: 1, positive_ev_count: 0, model_count: 1, avg_confidence: null, latest_predict_time: null }, summary_meta: freshSummaryMeta });
     fireEvent.click(screen.getByRole('button', { name: '加载全量预测统计' }));
     await screen.findByText(/全量统计格式或口径不正确/);
     expect(within(screen.getByLabelText('预测概览')).queryByText('0')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Elo 实力评分 · #1/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /主胜 · #1/ })).toBeInTheDocument();
   });
 
   it('统计请求未完成时不重复读取，也不影响刷新研究记录', async () => {
     render(<ModelsPage />);
-    await screen.findByRole('button', { name: /Elo 实力评分 · #1/ });
+    await screen.findByRole('button', { name: /主胜 · #1/ });
     let complete!: (data: unknown) => void;
     apiMocks.predictions.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
     const button = screen.getByRole('button', { name: '加载全量预测统计' });
@@ -301,7 +365,7 @@ describe('ModelsPage', () => {
     expect(button).toBeDisabled();
     expect(apiMocks.predictions.mock.calls.filter(([params]) => params.summary_only === true)).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: '刷新预测记录' }));
-    await waitFor(() => expect(apiMocks.predictions).toHaveBeenLastCalledWith({ limit: 200, include_summary: false }));
+    await waitFor(() => expect(apiMocks.researchPredictions).toHaveBeenCalledTimes(2));
     complete({ predictions: [], total: 0, summary: { total: 0, positive_ev_count: 0, model_count: 0, avg_confidence: 0, latest_predict_time: null }, summary_meta: freshSummaryMeta });
     await waitFor(() => expect(button).not.toBeDisabled());
     expect(within(screen.getByLabelText('预测概览')).getByText('0.0%')).toBeInTheDocument();
