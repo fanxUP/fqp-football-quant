@@ -3934,7 +3934,10 @@ def test_recommendation_loader_scopes_canonical_rows_to_selling_matches(
     from psycopg2 import sql
 
     from scripts import news_release_gate
-    from scripts.recommendation_prediction_loader import load_actionable_predictions
+    from scripts.recommendation_prediction_loader import (
+        has_sellable_recommendation_markets,
+        load_actionable_predictions,
+    )
 
     conn, schema = isolated_database
     with conn.cursor() as cursor:
@@ -3951,6 +3954,9 @@ def test_recommendation_loader_scopes_canonical_rows_to_selling_matches(
             """)
         cursor.execute("""CREATE TABLE sporttery_schedule_notices (
             evidence JSONB NOT NULL, published_at TIMESTAMPTZ, observed_at TIMESTAMPTZ
+        )""")
+        cursor.execute("""CREATE TABLE official_markets (
+            match_id BIGINT NOT NULL, play_type TEXT NOT NULL, is_open BOOLEAN NOT NULL
         )""")
         cursor.execute(
             "ALTER TABLE model_versions ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT true"
@@ -4135,6 +4141,22 @@ def test_recommendation_loader_scopes_canonical_rows_to_selling_matches(
     assert examined < 5000, "recommendation lookup must ignore closed-match prediction history"
 
     conn.rollback()
+    with conn.cursor() as cursor:
+        cursor.execute("INSERT INTO official_markets VALUES (%s,'spf',true)", (selling_matches[1],))
+    assert has_sellable_recommendation_markets(conn)
+    for offset in ("- INTERVAL '36 minutes'", "+ INTERVAL '1 minute'"):
+        with conn.cursor() as cursor:
+            cursor.execute("SAVEPOINT unavailable_known_cutoff_quote")
+            cursor.execute(
+                f"UPDATE official_odds_snapshots SET snapshot_time = snapshot_time {offset} WHERE id=%s",
+                (odds_snapshot_id,),
+            )
+        assert not has_sellable_recommendation_markets(conn)
+        assert not load_actionable_predictions(conn, ["maher_poisson"])
+        with conn.cursor() as cursor:
+            cursor.execute("ROLLBACK TO SAVEPOINT unavailable_known_cutoff_quote")
+            cursor.execute("RELEASE unavailable_known_cutoff_quote")
+
     with conn.cursor() as cursor:
         cursor.execute(
             """

@@ -18,23 +18,30 @@ DECISION_STATUSES = TERMINAL_DECISION_STATUSES | {
 }
 
 
+def formal_recommendation_ticket_sql(ticket: str) -> str:
+    """Identify formal Agent tickets, including legacy rows with only one label."""
+    return f"""
+        ({ticket}.ticket_type = 'virtual_recommendation'
+         OR {ticket}.strategy_pool = 'agent_virtual_recommendation')
+        AND COALESCE({ticket}.ticket_type, '') <> 'training_observation'
+        AND strpos(COALESCE({ticket}.strategy_pool, ''), 'observation') = 0
+    """
+
+
 def read_daily_recommendation_summary(
     conn: Any, decision_date: date
 ) -> tuple[str | None, str | None, int]:
     """Count formal recommendations for the business date alongside its decision."""
     with conn.cursor() as cur:
         cur.execute(
-            """
+            f"""
             SELECT plan.status, plan.reason, (
                 SELECT COUNT(*) FROM simulation_tickets ticket
                 WHERE (ticket.budget_plan_id = plan.id
                        OR (ticket.budget_plan_id IS NULL
                            AND ticket.created_at >= timezone('UTC', day.value::timestamp AT TIME ZONE %(zone)s)
                            AND ticket.created_at < timezone('UTC', (day.value + 1)::timestamp AT TIME ZONE %(zone)s)))
-                  AND (ticket.ticket_type = 'virtual_recommendation'
-                       OR ticket.strategy_pool = 'agent_virtual_recommendation')
-                  AND COALESCE(ticket.ticket_type, '') <> 'training_observation'
-                  AND COALESCE(ticket.strategy_pool, '') NOT LIKE '%%observation%%'
+                  AND ({formal_recommendation_ticket_sql("ticket")})
             )
             FROM (SELECT %(date)s::date AS value) day
             LEFT JOIN daily_budget_plans plan ON plan.plan_date = day.value

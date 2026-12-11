@@ -7,7 +7,12 @@ from copy import deepcopy
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from scripts.result_codes import normalize_result, official_result_option
+from scripts.result_codes import (
+    normalize_result,
+    official_result_option,
+    score_result_sql,
+    total_goals_result_sql,
+)
 from scripts.simulator_calculator import calculate_refunded_stake, calculate_winning_prize
 from scripts.ticket_tax import (
     calculate_lottery_tax,
@@ -17,7 +22,7 @@ from scripts.ticket_tax import (
 
 
 def correct_legacy_settlement_detail(detail: dict[str, Any], stake: float) -> dict[str, Any] | None:
-    """Normalize H/D/A selections and return corrected settlement values."""
+    """Repair legacy selection codes and outcomes that require an official bucket."""
     corrected = deepcopy(detail)
     changed = False
     items = corrected.get("items")
@@ -30,13 +35,22 @@ def correct_legacy_settlement_detail(detail: dict[str, Any], stake: float) -> di
         play_type = str(item.get("play_type") or "")
         original = str(item.get("option_code") or "")
         normalized = normalize_result(play_type, original) or original
-        if normalized == original:
-            continue
-        item["option_code"] = normalized
-        item["original_option_code"] = original
-        actual = official_result_option(play_type, item.get("actual_result"))
-        item["is_won"] = bool(item.get("is_void")) or normalized == actual
-        changed = True
+        raw_actual = item.get("actual_result")
+        actual = official_result_option(play_type, raw_actual)
+        won = bool(item.get("is_void")) or normalized == actual
+        if normalized != original:
+            item["option_code"] = normalized
+            item.setdefault("original_option_code", original)
+            item["is_won"] = won
+            changed = True
+        elif (
+            play_type in {"zjq", "bf"}
+            and actual is not None
+            and actual != str(raw_actual)
+            and bool(item.get("is_won")) != won
+        ):
+            item["is_won"] = won
+            changed = True
 
     if not changed:
         return None
@@ -118,7 +132,7 @@ def repair_legacy_real_settlements(conn: Any) -> dict[str, Any]:
     lock_real_tax_ledger(conn)
     with conn.cursor() as cur:
         cur.execute(
-            """
+            f"""
             SELECT id, ticket_id, stake_amount, net_prize, settlement_detail_json
             FROM ticket_settlements
             WHERE ticket_source = 'real'
@@ -127,12 +141,22 @@ def repair_legacy_real_settlements(conn: Any) -> dict[str, Any]:
                       CASE WHEN jsonb_typeof(settlement_detail_json->'items') = 'array'
                            THEN settlement_detail_json->'items' ELSE '[]'::jsonb END
                   ) item
+                  CROSS JOIN LATERAL (
+                      SELECT CASE item->>'play_type'
+                          WHEN 'zjq' THEN {total_goals_result_sql("BTRIM(item->>'actual_result')")}
+                          WHEN 'bf' THEN {score_result_sql("item->>'actual_result'")}
+                      END AS actual_option
+                  ) outcome
                   WHERE (item->>'play_type' IN ('spf', 'rqspf', 'bqc')
                          AND item->>'option_code' ~ '[HhDdAa]')
                      OR (item->>'play_type' = 'bf' AND item->>'option_code' <>
                          REPLACE(REPLACE(item->>'option_code', '-', ':'), ' ', ''))
                      OR (item->>'play_type' = 'zjq' AND item->>'option_code' IN ('7+', '7plus', '7以上'))
                      OR item->>'option_code' <> BTRIM(item->>'option_code')
+                     OR (outcome.actual_option <> item->>'actual_result'
+                         AND item->>'is_void' IS DISTINCT FROM 'true'
+                         AND COALESCE(item->>'is_won', 'false') IS DISTINCT FROM
+                             (outcome.actual_option = item->>'option_code')::text)
               )
             ORDER BY id
             FOR UPDATE

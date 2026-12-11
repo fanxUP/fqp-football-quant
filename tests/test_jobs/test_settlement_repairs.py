@@ -1,5 +1,7 @@
 from unittest.mock import MagicMock
 
+import pytest
+
 from scripts.jobs.settlement_repairs import (
     correct_legacy_settlement_detail,
     reopen_orphaned_settled_real_tickets,
@@ -75,6 +77,34 @@ def test_numeric_settlement_detail_needs_no_legacy_repair():
     }
 
     assert correct_legacy_settlement_detail(detail, stake=2.0) is None
+
+
+@pytest.mark.parametrize(
+    ("play_type", "option_code", "actual_result"),
+    [("zjq", "7", "8"), ("bf", "other_h", "6:2")],
+)
+def test_repairs_canonical_selection_with_legacy_unbucketed_result(
+    play_type, option_code, actual_result
+):
+    detail = {
+        "pass_type": "single",
+        "items": [
+            {
+                "match_id": 1,
+                "play_type": play_type,
+                "option_code": option_code,
+                "actual_result": actual_result,
+                "sp_value": 6.0,
+                "is_won": False,
+            }
+        ],
+    }
+    corrected = correct_legacy_settlement_detail(detail, stake=2.0)
+    assert corrected is not None
+    assert corrected["prize_amount"] == 12
+    assert corrected["detail"]["items"][0]["option_code"] == option_code
+    assert corrected["detail"]["items"][0]["actual_result"] == actual_result
+    assert correct_legacy_settlement_detail(corrected["detail"], stake=2.0) is None
 
 
 def test_orphaned_settled_real_tickets_are_reopened_for_automatic_settlement():

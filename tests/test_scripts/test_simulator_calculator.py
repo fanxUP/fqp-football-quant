@@ -97,6 +97,45 @@ def test_multiple_options_on_one_match_expand_as_alternative_bets():
     assert result["max_prize"] == 15.0
 
 
+def test_max_prize_uses_one_result_per_match_for_all_passes():
+    items = [
+        {"match_id": 1, "play_type": "spf", "option_code": "3", "sp_value": 2.0},
+        {"match_id": 1, "play_type": "spf", "option_code": "0", "sp_value": 3.0},
+        {"match_id": 2, "play_type": "spf", "option_code": "3", "sp_value": 4.0},
+    ]
+    assert calculate_all(items[:2], "single")["max_prize"] == 6
+    result = calculate_multi_all(items, ["single", "2x1"])
+    assert result["bet_count"] == 5
+    assert result["total_cost"] == 10
+    assert result["max_prize"] == 6 + 8 + 24
+
+
+def test_max_prize_allows_compatible_mixed_plays_and_uses_the_selected_handicap():
+    items = [
+        {"match_id": 1, "play_type": "spf", "option_code": "3", "sp_value": 2.0},
+        {"match_id": 1, "play_type": "rqspf", "option_code": "1", "sp_value": 3.0, "handicap": -2},
+        {"match_id": 1, "play_type": "bf", "option_code": "2:0", "sp_value": 8.0},
+        {"match_id": 1, "play_type": "bf", "option_code": "1:0", "sp_value": 9.0},
+        {"match_id": 1, "play_type": "bqc", "option_code": "03", "sp_value": 7.0},
+    ]
+    assert calculate_all(items, "single")["max_prize"] == (2 + 3 + 8) * 2
+
+
+def test_max_prize_optimizes_for_the_same_outcome_across_single_and_parlay():
+    items = [
+        {"match_id": 1, "play_type": "spf", "option_code": "3", "sp_value": 2.0},
+        {
+            "match_id": 1,
+            "play_type": "spf",
+            "option_code": "0",
+            "sp_value": 3.0,
+            "is_single_allowed": False,
+        },
+        {"match_id": 2, "play_type": "spf", "option_code": "3", "sp_value": 4.0},
+    ]
+    assert calculate_multi_all(items, ["single", "2x1"])["max_prize"] == 32
+
+
 def test_single_only_option_cannot_enter_a_pass():
     items = _items(2)
     items[0]["is_pass_allowed"] = False

@@ -11,6 +11,7 @@ from scripts.result_codes import odds_option_sql, recorded_handicap_matches_sql
 from scripts.sporttery_sales import (
     LIVE_STATUS_MAX_AGE,
     MISSING_OFFICIAL_CUTOFF_SQL,
+    fresh_official_quote_sql,
     live_official_status_sql,
     missing_cutoff_quote_sql,
 )
@@ -32,6 +33,13 @@ _SELLABLE_MATCH = f"""
 _RECOMMENDATION_MARKETS = "('spf', 'rqspf', 'bf', 'zjq', 'bqc')"
 
 
+def _actionable_quote_sql(quote: str) -> str:
+    return f"""
+        (m.sale_stop_time IS NOT NULL AND ({fresh_official_quote_sql(quote, _LOCAL_NOW)}))
+        OR (m.sale_stop_time IS NULL AND ({missing_cutoff_quote_sql(quote, _LOCAL_NOW)}))
+    """
+
+
 def has_sellable_recommendation_markets(conn: Any) -> bool:
     """Distinguish missing predictions from an empty eligible market."""
     with conn.cursor() as cur:
@@ -42,7 +50,7 @@ def has_sellable_recommendation_markets(conn: Any) -> bool:
                 WHERE {_SELLABLE_MATCH}
                   AND market.play_type IN {_RECOMMENDATION_MARKETS}
                   AND market.is_open = true
-                  AND (m.sale_stop_time IS NOT NULL OR EXISTS (
+                  AND EXISTS (
                       SELECT 1
                       FROM (
                           SELECT DISTINCT ON (os.option_code)
@@ -50,12 +58,13 @@ def has_sellable_recommendation_markets(conn: Any) -> bool:
                           FROM official_odds_snapshots os
                           WHERE os.match_id = m.id
                             AND os.play_type = market.play_type
+                            AND os.snapshot_time < m.kickoff_time
                             AND os.snapshot_time <= {_LOCAL_NOW}
                           ORDER BY os.option_code, os.snapshot_time DESC, os.id DESC
                       ) quote
                       WHERE quote.is_open AND quote.sp_value > 1
-                        AND ({missing_cutoff_quote_sql("quote", _LOCAL_NOW)})
-                  ))
+                        AND ({_actionable_quote_sql("quote")})
+                  )
             )"""
         )
         return bool(cur.fetchone()[0])
@@ -98,14 +107,15 @@ def load_actionable_predictions(conn: Any, model_names: list[str]) -> list[tuple
                 mp.play_type, mp.option_code,
                 mp.model_probability, mp.market_probability,
                 CASE
-                    WHEN latest_os.is_open AND latest_os.sp_value > 0
+                    WHEN latest_os.is_open AND latest_os.sp_value > 1
                     THEN mp.model_probability * latest_os.sp_value - 1
                 END AS ev,
                 mp.confidence_score, mp.risk_score,
                 latest_os.id AS odds_snapshot_id, mp.feature_snapshot_id,
                 m.home_team_name, m.away_team_name, m.league_name,
                 m.kickoff_time,
-                CASE WHEN latest_os.is_open THEN latest_os.sp_value ELSE 0 END AS sp_value,
+                CASE WHEN latest_os.is_open AND latest_os.sp_value > 1
+                     THEN latest_os.sp_value ELSE 0 END AS sp_value,
                 mv.model_name, latest_os.handicap
             FROM latest_prediction_ids latest
             JOIN model_predictions mp ON mp.id = latest.id
@@ -128,10 +138,8 @@ def load_actionable_predictions(conn: Any, model_names: list[str]) -> list[tuple
                 ORDER BY os.snapshot_time DESC, os.id DESC
                 LIMIT 1
             ) latest_os ON mp.play_type <> 'rqspf' OR latest_os.handicap = bound_quote.handicap
-            WHERE m.sale_stop_time IS NOT NULL OR (
-                latest_os.is_open AND latest_os.sp_value > 1
-                AND ({missing_cutoff_quote_sql("latest_os", _LOCAL_NOW)})
-            )
+            WHERE ({_actionable_quote_sql("latest_os")})
+              AND (m.sale_stop_time IS NOT NULL OR (latest_os.is_open AND latest_os.sp_value > 1))
             ORDER BY ev DESC NULLS LAST
             """,
             (model_names,),

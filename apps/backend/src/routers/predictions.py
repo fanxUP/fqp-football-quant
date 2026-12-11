@@ -20,9 +20,11 @@ from scripts.calibration_review import (
 )
 from scripts.daily_decision_storage import (
     RECOMMENDATION_START_HOUR,
+    formal_recommendation_ticket_sql,
     read_daily_recommendation_summary,
 )
 from scripts.model_prediction_run_loader import load_prediction_group_by_id
+from scripts.odds_capture_policy import EXPECTED_OPTION_COUNTS
 from scripts.prediction_statistics import (
     get_prediction_summary_snapshot,
     latest_prediction_ctes,
@@ -66,6 +68,9 @@ BQC_FT = {"3": "胜", "1": "平", "0": "负"}
 # Score-market catch-all outcomes use stable internal codes but must never
 # leak those codes into user-facing Agent recommendations.
 BF_OTHER_NAMES = {"other_h": "胜其他", "other_d": "平其他", "other_a": "负其他"}
+_MARKET_OPTION_COUNT_SQL = " ".join(
+    f"WHEN '{play_type}' THEN {count}" for play_type, count in EXPECTED_OPTION_COUNTS.items()
+)
 
 
 def _option_name(play_type: str, option_code: str, handicap: float | None = None) -> str:
@@ -170,16 +175,16 @@ def get_live_recommendations(
                                      os.snapshot_time DESC, os.id DESC
                         ) latest
                         WHERE latest.is_open AND latest.sp_value > 1
-                          AND (sti.play_type <> 'rqspf' OR (
-                              latest.handicap = current_odds.handicap
-                              AND latest.option_code IN ('h', 'd', 'a')
-                          ))
-                        HAVING sti.play_type <> 'rqspf' OR COUNT(*) = 3
+                          AND (sti.play_type NOT IN ('spf', 'rqspf')
+                               OR latest.option_code IN ('h', 'd', 'a'))
+                          AND (sti.play_type <> 'rqspf' OR latest.handicap = current_odds.handicap)
+                        HAVING COUNT(*) = CASE sti.play_type {_MARKET_OPTION_COUNT_SQL} END
                     ) current_market ON current_market.implied_probability_sum > 0
                     WHERE (st.created_at AT TIME ZONE 'UTC'
                            AT TIME ZONE 'Asia/Shanghai')::date
                           = timezone('Asia/Shanghai', NOW())::date
                       AND st.ticket_status IN ('generated', 'activated', 'purchased')
+                      AND ({formal_recommendation_ticket_sql("st")})
                       AND mp.odds_snapshot_id IS NOT NULL
                       AND mp.feature_snapshot_id IS NOT NULL
                       AND mp.validation_status = 'valid'

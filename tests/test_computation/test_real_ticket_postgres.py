@@ -19,6 +19,7 @@ from apps.backend.src.routers import betting, ops, predictions, tickets, time_ma
 from apps.backend.src.services.read_performance import ReadProbe, TimedConnection
 from scripts.daily_decision_storage import upsert_agent_daily_decision
 from scripts.jobs import run_recommendation_candidate, settle_tickets
+from scripts.jobs.settlement_repairs import repair_legacy_real_settlements
 from scripts.sporttery_sales import get_sporttery_sales_window
 from scripts.ticket_settlement import settle_ticket_atomically
 
@@ -46,6 +47,7 @@ def ticket_database(monkeypatch):
                 "13_multi_agent_codex_schema.sql",
                 "21_simulator_schema.sql",
                 "30_simulation_ticket_runtime_columns.sql",
+                "34_official_odds_capture_batches.sql",
                 "39_unified_ticket_numbers.sql",
                 "68_time_machine_ticket_evidence.sql",
                 "104_ticket_settlement_identity.sql",
@@ -179,7 +181,7 @@ def test_live_recommendation_disappears_if_the_latest_handicap_changes(ticket_da
             INSERT INTO official_markets (match_id,play_type,is_open) VALUES (1,'rqspf',true);
             INSERT INTO simulation_tickets (
                 id,ticket_status,ticket_type,pass_type,strategy_pool,suggested_stake
-            ) VALUES (1,'generated','single','single','test',2);
+            ) VALUES (1,'generated','training_observation','single','observation',2);
             INSERT INTO simulation_ticket_items (
                 ticket_id,match_id,model_prediction_id,play_type,option_code,option_name,
                 sp_value,model_probability,confidence_score
@@ -193,6 +195,34 @@ def test_live_recommendation_disappears_if_the_latest_handicap_changes(ticket_da
             """)
     conn.commit()
 
+    url = "/api/recommendations/live"
+    observed = client.get(url)
+    assert observed.status_code == 200, observed.text
+    assert observed.json()["total"] == 0
+    with conn.cursor() as cur:
+        cur.execute("""
+            UPDATE simulation_tickets SET
+                ticket_type='virtual_recommendation', strategy_pool='agent_virtual_recommendation';
+            UPDATE simulation_ticket_items SET play_type='spf';
+            UPDATE model_predictions SET play_type='spf';
+            UPDATE official_markets SET play_type='spf';
+            UPDATE official_odds_snapshots SET play_type='spf', handicap=NULL
+            WHERE match_id=1 AND handicap=-2 AND option_code IN ('h','d','a');
+            UPDATE official_odds_snapshots SET is_open=false
+            WHERE match_id=1 AND play_type='spf' AND option_code='d';
+            """)
+    conn.commit()
+    assert client.get(url).json()["total"] == 0
+
+    with conn.cursor() as cur:
+        cur.execute("""
+            UPDATE simulation_ticket_items SET play_type='rqspf';
+            UPDATE model_predictions SET play_type='rqspf';
+            UPDATE official_markets SET play_type='rqspf';
+            UPDATE official_odds_snapshots SET play_type='rqspf', handicap=-2, is_open=true
+            WHERE match_id=1 AND play_type='spf';
+            """)
+    conn.commit()
     released = client.get("/api/recommendations/live")
     assert released.status_code == 200, released.text
     assert released.json()["total"] == 1
@@ -363,6 +393,57 @@ def test_recommendation_zero_ticket_reason_and_sales_alerts_follow_real_collecti
     ticket_state = client.get(candidates_url).json()["ticket_state"]
     assert ticket_state["status"] == "generated"
     assert ticket_state["total"] == 2
+
+
+def test_single_match_odds_outage_survives_other_successes_until_that_match_recovers(
+    ticket_database, monkeypatch
+):
+    conn, client = ticket_database
+    now = datetime(2026, 12, 10, 12, 35, tzinfo=UTC)
+    monkeypatch.setenv("OFFICIAL_SOURCE_ENABLED", "true")
+    monkeypatch.setattr(ops, "get_sporttery_sales_window", lambda: get_sporttery_sales_window(now))
+    with conn.cursor() as cur:
+        cur.execute("""
+            SET TIME ZONE 'America/Los_Angeles';
+            UPDATE official_matches SET sale_status='selling', match_status='selling',
+                kickoff_time='2026-12-10 22:00', sale_stop_time='2026-12-10 21:50';
+            INSERT INTO official_odds_capture_batches
+                (match_id,scheduled_for,capture_kind,attempted_at,completed_at,status)
+            SELECT match_id, at, 'retry', at, at, status FROM (VALUES
+                (1,'2026-12-10 12:10+00'::timestamptz,'partial'),
+                (2,'2026-12-10 12:14+00','complete'),
+                (1,'2026-12-10 12:20+00','failed'),
+                (1,'2026-12-10 12:31+00','partial'),
+                (2,'2026-12-10 12:33+00','complete'),
+                (1,'2026-12-10 12:36+00','complete')
+            ) batch(match_id,at,status);
+            INSERT INTO ai_job_runs
+                (job_code,job_name,owner_agent,status,created_at,finished_at,output_refs)
+            VALUES ('official_schedule','schedule','data_agent','completed',
+                    '2026-12-10 12:28','2026-12-10 12:28','{}'),
+                   ('official_odds_snapshot','odds','data_agent','completed',
+                    '2026-12-10 12:31','2026-12-10 12:31','{"matches_due":1,"matches_complete":0}'),
+                   ('official_odds_snapshot','odds','data_agent','completed',
+                    '2026-12-10 12:33','2026-12-10 12:33','{"matches_due":1,"matches_complete":1}');
+            """)
+    conn.commit()
+
+    url = "/api/ops/pipeline"
+    alerts = client.get(url).json()["collection_alerts"]
+    assert len(alerts) == 1
+    assert "周三001" in alerts[0]["message"]
+    assert "周四001" not in alerts[0]["message"]
+
+    with conn.cursor() as cur:
+        cur.execute("UPDATE official_matches SET sale_stop_time='2026-12-10 20:34' WHERE id=1")
+    conn.commit()
+    assert client.get(url).json()["collection_alerts"] == []
+
+    with conn.cursor() as cur:
+        cur.execute("UPDATE official_matches SET sale_stop_time='2026-12-10 21:50' WHERE id=1")
+    conn.commit()
+    now = now.replace(minute=37)
+    assert client.get(url).json()["collection_alerts"] == []
 
 
 def purchase(client, entry, selections, monkeypatch):
@@ -723,6 +804,37 @@ def test_final_results_bucket_scores_and_keep_real_ticket_bankers(ticket_databas
         assert prize == 0
         assert [item["actual_result"] for item in detail["items"]] == ["3", "7", "other_d"]
         assert [item["is_won"] for item in detail["items"]] == [False, True, True]
+
+
+def test_legacy_unbucketed_results_are_repaired_and_credited_once(ticket_database):
+    conn, _ = ticket_database
+    with conn.cursor() as cur:
+        cur.execute("""
+            INSERT INTO real_tickets (id,user_id,total_amount,pass_type,confirm_status,settlement_status)
+            VALUES (1,1,2,'single','confirmed','settled'),(2,1,2,'single','confirmed','settled');
+            INSERT INTO real_ticket_items(real_ticket_id,match_id,play_type,option_code)
+            VALUES (1,1,'zjq','7'),(2,1,'bf','other_h');
+            INSERT INTO ticket_settlements (ticket_source,ticket_id,stake_amount,net_prize,
+                settlement_detail_json)
+            SELECT 'real', id, 2, 0, jsonb_build_object('items', jsonb_build_array(jsonb_build_object(
+                'match_id', 1, 'play_type', play, 'option_code', selection, 'actual_result', result,
+                'sp_value', 6.0, 'is_won', false)))
+            FROM (VALUES (1,'zjq','7','8'),(2,'bf','other_h','6:2')) data(id,play,selection,result);
+            """)
+    conn.commit()
+
+    first = repair_legacy_real_settlements(conn)
+    assert first == {"repaired": 2, "financial_adjusted": 2, "net_delta": 24}
+    assert repair_legacy_real_settlements(conn)["repaired"] == 0
+    with conn.cursor() as cur:
+        cur.execute("SELECT is_won, prize_amount FROM ticket_settlements ORDER BY ticket_id")
+        assert cur.fetchall() == [(True, 12), (True, 12)]
+        cur.execute("SELECT current_balance FROM bankroll_accounts WHERE account_type='real'")
+        assert cur.fetchone() == (124,)
+        cur.execute(
+            "SELECT count(*) FROM bankroll_transactions WHERE transaction_type='settlement_adjustment'"
+        )
+        assert cur.fetchone() == (2,)
 
 
 def test_real_tax_reconciles_the_entire_issue_once_when_it_crosses_threshold(ticket_database):

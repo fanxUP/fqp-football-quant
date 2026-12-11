@@ -462,7 +462,16 @@ def test_real_cache_roundtrip_when_explicitly_requested(database):
     if not path:
         pytest.skip("Real-cache smoke is opt-in; fixture regressions remain independent")
     conn = database[0]
-    report = import_season(conn, load_season(path))
+    season = load_season(path)
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO teams (team_code, team_name_cn) VALUES (%s, %s)",
+            [
+                (link["team_code"], link["evidence"]["canonical_team_name_cn"])
+                for link in season["config"]["team_links"].values()
+            ],
+        )
+    report = import_season(conn, season)
     conn.commit()
     again = import_season(conn, load_season(path))
     conn.commit()

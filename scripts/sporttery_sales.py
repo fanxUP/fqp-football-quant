@@ -45,11 +45,18 @@ MISSING_OFFICIAL_CUTOFF_SQL = """
 """
 
 
+def fresh_official_quote_sql(quote: str, local_now: str) -> str:
+    """Require a current official snapshot using Shanghai-local timestamps."""
+    seconds = int(LIVE_ODDS_MAX_AGE.total_seconds())
+    return (
+        f"{quote}.snapshot_time BETWEEN {local_now} - interval '{seconds} seconds' AND {local_now}"
+    )
+
+
 def missing_cutoff_quote_sql(quote: str, local_now: str) -> str:
     """Check the fresh quote and matching pool when no cutoff was published."""
-    seconds = int(LIVE_ODDS_MAX_AGE.total_seconds())
     return f"""
-        {quote}.snapshot_time BETWEEN {local_now} - interval '{seconds} seconds' AND {local_now}
+        {fresh_official_quote_sql(quote, local_now)}
         AND ({fixture_quote_identity_sql(quote)})
         AND EXISTS (
             SELECT 1 FROM jsonb_array_elements(

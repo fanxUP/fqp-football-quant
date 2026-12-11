@@ -54,6 +54,36 @@ def get_sporttery_collection_issues(
             ),
         )
         rows = cur.fetchall()
+        cur.execute(
+            """WITH attempts AS (
+                   SELECT m.id AS match_id, m.official_match_code, batch.attempted_at,
+                          count(*) FILTER (WHERE batch.status IN ('complete', 'not_offered'))
+                              OVER (PARTITION BY m.id ORDER BY batch.attempted_at DESC, batch.id DESC)
+                              AS subsequent_recoveries
+                   FROM official_matches m
+                   JOIN official_odds_capture_batches batch ON batch.match_id = m.id
+                   WHERE m.sale_status = 'selling'
+                     AND lower(m.match_status) IN ('scheduled', 'selling', 'not_started')
+                     AND m.kickoff_time > %(local_now)s
+                     AND (m.sale_stop_time IS NULL OR m.sale_stop_time > %(local_now)s)
+                     AND batch.capture_kind <> 'final'
+                     AND batch.attempted_at >= %(opened)s AND batch.completed_at <= %(now)s
+                     AND batch.status IN ('partial', 'failed', 'complete', 'not_offered')
+               )
+               SELECT match_id, official_match_code
+               FROM attempts
+               WHERE subsequent_recoveries = 0
+               GROUP BY match_id, official_match_code
+               HAVING count(*) >= 2 AND min(attempted_at) <= %(sustained_since)s
+               ORDER BY match_id""",
+            {
+                "local_now": sales_window.current_time.replace(tzinfo=None),
+                "opened": sales_window.opens_at,
+                "now": sales_window.current_time,
+                "sustained_since": sales_window.current_time - LIVE_STATUS_MAX_AGE,
+            },
+        )
+        affected_matches = cur.fetchall()
 
     issues: list[CollectionIssue] = []
     last_schedule_success: datetime | None = None
@@ -106,6 +136,14 @@ def get_sporttery_collection_issues(
                     else "体彩赔率采集近期有失败或不完整的场次"
                 ),
                 "alert": sustained,
+            }
+        )
+    for match_id, match_code in affected_matches:
+        issues.append(
+            {
+                "code": f"odds_match_{match_id}",
+                "message": f"体彩赔率采集持续异常：{match_code} 至少 20 分钟内多次失败或不完整",
+                "alert": True,
             }
         )
     return issues

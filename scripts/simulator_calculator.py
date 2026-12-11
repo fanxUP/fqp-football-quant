@@ -8,8 +8,11 @@ Covers:
 
 from __future__ import annotations
 
+from collections import defaultdict
 from itertools import combinations, product
-from math import comb
+from math import comb, floor, isfinite, prod
+
+from scripts.result_codes import normalize_result, official_result_option
 
 UNIT_STAKE = 2.0
 MAX_MULTIPLE = 50
@@ -165,21 +168,7 @@ def calculate_multi_all(items: list[dict], pass_types: str | list[str], multiple
     Example: 3 matches + ``single,2x1`` => 3 + C(3,2) = 6 bets.
     """
     types = parse_pass_types(pass_types)
-    results = [calculate_all(items, value, multiple) for value in types]
-    result = {
-        **results[0],
-        "pass_type": ",".join(result["pass_type"] for result in results),
-        "pass_types": types,
-        "bet_count": sum(result["bet_count"] for result in results),
-        "total_cost": round(sum(result["total_cost"] for result in results), 2),
-        "max_prize": round(sum(result["max_prize"] for result in results), 2),
-        "combinations": [combo for result in results for combo in result["combinations"]],
-    }
-    if result["total_cost"] > MAX_TICKET_COST:
-        raise ValueError(
-            f"单票金额不得超过{MAX_TICKET_COST:g}元，当前为{result['total_cost']:.2f}元"
-        )
-    return result
+    return {**_calculate_passes(items, types, multiple), "pass_types": types}
 
 
 def _group_items_by_match(items: list[dict]) -> list[list[dict]]:
@@ -309,21 +298,135 @@ def calculate_bet_combinations(matches: list[dict], pass_type: str) -> list[list
     return bet_combos
 
 
+def _result_code(margin: float) -> str:
+    return "3" if margin > 0 else "0" if margin < 0 else "1"
+
+
+def _winning_selection_sets(group: list[dict]) -> set[frozenset[int]]:
+    """Enumerate which selections can win together for one official match result."""
+    markets: dict[tuple[str, float | None], dict[str | None, set[int]]] = defaultdict(
+        lambda: defaultdict(set)
+    )
+    for item in group:
+        play = item.get("play_type", "spf")
+        line = None
+        if play == "rqspf" and item.get("handicap") is not None:
+            handicap = float(item["handicap"])
+            if isfinite(handicap):
+                line = handicap
+        markets[(play, line)][normalize_result(play, item.get("option_code"))].add(id(item))
+
+    if len(markets) == 1:
+        return {frozenset(ids) for ids in next(iter(markets.values())).values()}
+
+    margins = set(range(-7, 8))
+    independent = []
+    for (play, line), options in markets.items():
+        if line is not None:
+            boundary = floor(-line)
+            margins.update((boundary - 1, boundary, boundary + 1))
+        elif play not in {"spf", "bf", "zjq", "bqc"}:
+            # A legacy selection without a recorded handicap cannot constrain the score.
+            independent.append(options.values())
+    extra_sets = [frozenset().union(*choices) for choices in product(*independent)]
+
+    outcomes: set[frozenset[int]] = set()
+    for margin in margins:
+        full_result = _result_code(margin)
+        adjusted: dict[tuple[str, float | None], str] = {
+            (play, line): _result_code(margin + line) for play, line in markets if line is not None
+        }
+        # Seven shared goals cover every exact score and total-goals bucket.
+        # Larger scores give the same options unless they cross a handicap boundary.
+        for shared_goals in range(8):
+            home = max(margin, 0) + shared_goals
+            away = max(-margin, 0) + shared_goals
+            score_options: dict[tuple[str, float | None], str | None] = {
+                ("spf", None): full_result,
+                ("zjq", None): str(min(home + away, 7)),
+                ("bf", None): official_result_option("bf", f"{home}:{away}"),
+            }
+            score_options.update(adjusted)
+            # A halftime lead requires at least one corresponding full-time goal.
+            half_results = ["1"] + [code for code, goals in (("3", home), ("0", away)) if goals]
+            for half_result in half_results:
+                score_options[("bqc", None)] = half_result + full_result
+                winners = frozenset().union(
+                    *(
+                        markets[key].get(code, ())
+                        for key, code in score_options.items()
+                        if key in markets
+                    )
+                )
+                outcomes.update(winners | extra for extra in extra_sets)
+    return outcomes
+
+
+def _prize_options(
+    group: list[dict], singles: set[int], parlays_capped: bool, has_parlays: bool
+) -> list[frozenset[int]]:
+    """Keep score scenarios whose payouts can beat every alternative on some ticket."""
+    if len(group) == 1:
+        return [frozenset({id(group[0])})]
+    sp = {id(item): float(item["sp_value"]) for item in group}
+
+    def strength(winners: frozenset[int]) -> tuple[float, tuple[float, ...]]:
+        single_prize = sum(min(sp[item] * UNIT_STAKE, payout_cap(1)) for item in winners & singles)
+        if not has_parlays:
+            return single_prize, ()
+        values = sorted((sp[item] for item in winners), reverse=True)
+        return single_prize, tuple(values) if parlays_capped else (sum(values),)
+
+    powers = {strength(winners): winners for winners in _winning_selection_sets(group)}
+    options: list[tuple[float, tuple[float, ...]]] = []
+    for single_prize, factors in sorted(powers, reverse=True):
+        # Larger SPs at each position dominate even with a cap on each bet.
+        if any(
+            len(better) >= len(factors)
+            and all(left >= right for left, right in zip(better, factors, strict=False))
+            for _, better in options
+        ):
+            continue
+        options.append((single_prize, factors))
+    return [powers[option] for option in options]
+
+
 def calculate_max_prize(combinations_result: list[list[dict]], multiple: int = 1) -> float:
-    """Calculate max potential prize across all combinations.
-
-    For each combination: product of all SP values × 2 yuan base.
-    Sum all combos' max prizes, then multiply by the ticket multiple.
-
-    Uses banker's rounding (四舍六入五成双) to 2 decimal places.
-    """
-    total = 0.0
+    """Maximize total payout over one consistent outcome per match and across all passes."""
+    selections = {id(item): item for combo in combinations_result for item in combo}
+    singles = {id(combo[0]) for combo in combinations_result if len(combo) == 1}
+    parlay_items = set()
+    parlays_capped = False
+    bets = []
     for combo in combinations_result:
-        combo_sp = 1.0
-        for item in combo:
-            combo_sp *= float(item["sp_value"])
-        total += min(combo_sp * UNIT_STAKE, payout_cap(len(combo)))
-    return round(total * multiple, 2)
+        stake_prize = prod(float(item["sp_value"]) for item in combo) * UNIT_STAKE
+        cap = payout_cap(len(combo))
+        keys = {id(item) for item in combo}
+        bets.append((keys, min(stake_prize, cap)))
+        if len(combo) > 1:
+            parlay_items.update(keys)
+            parlays_capped |= stake_prize > cap
+
+    variable_outcomes = []
+    for group in _group_items_by_match(list(selections.values())):
+        keys = {id(item) for item in group}
+        options = _prize_options(group, singles, parlays_capped, bool(keys & parlay_items))
+        opposing_options = [keys - winners for winners in options]
+        if len(opposing_options) == 1:
+            bets = [bet for bet in bets if bet[0].isdisjoint(opposing_options[0])]
+        else:
+            variable_outcomes.append(opposing_options)
+
+    def best_payout(index: int, possible: list[tuple[set[int], float]], best: float) -> float:
+        bound = sum(prize for _, prize in possible)
+        if bound <= best or index == len(variable_outcomes):
+            return max(best, bound)
+        for eliminated in variable_outcomes[index]:
+            remaining = [bet for bet in possible if bet[0].isdisjoint(eliminated)]
+            best = best_payout(index + 1, remaining, best)
+        return best
+
+    return round(best_payout(0, bets, 0.0) * multiple, 2)
 
 
 def calculate_winning_prize(
@@ -372,13 +475,19 @@ def calculate_all(
         {pass_type, multiple, bet_count, total_cost, max_prize, match_count,
          combinations: [{items, combo_sp, max_prize}]}
     """
+    return _calculate_passes(items, [pass_type], multiple)
+
+
+def _calculate_passes(items: list[dict], pass_types: list[str], multiple: int) -> dict:
     if not 1 <= multiple <= MAX_MULTIPLE:
         raise ValueError("倍数必须在1到50之间")
 
     match_count = len(_group_items_by_match(items))
 
     # Generate combinations
-    combos = calculate_bet_combinations(items, pass_type)
+    combos = [
+        combo for pass_type in pass_types for combo in calculate_bet_combinations(items, pass_type)
+    ]
 
     # Cost
     bet_count = len(combos)
@@ -410,7 +519,7 @@ def calculate_all(
         )
 
     return {
-        "pass_type": pass_type,
+        "pass_type": ",".join(pass_types),
         "multiple": multiple,
         "bet_count": bet_count,
         "total_cost": total_cost,

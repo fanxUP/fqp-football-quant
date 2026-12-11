@@ -86,9 +86,11 @@ async function coldComplete(payload) {
   try {
     const finished = new Promise((resolve, reject) => {
       child.once('error', reject);
-      child.once('close', (code) => code === 0 ? resolve() : reject(new Error(`Bridge exited ${code}`)));
+      child.once('close', (code, signal) => code === 0 ? resolve() : reject(new Error(`Bridge exited ${code ?? signal}`)));
     });
-    const timer = setTimeout(() => child.kill('SIGKILL'), 15000);
+    // The request keeps its own deadline. This watchdog also covers Node startup
+    // and module loading on shared CI runners before the request starts.
+    const timer = setTimeout(() => child.kill('SIGKILL'), 45000);
     try {
       child.stdin.end(`${JSON.stringify({ ...payload, operation: 'complete' })}\n`);
       await finished;
