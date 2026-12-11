@@ -98,19 +98,8 @@ def test_self_tracked_job_is_not_wrapped_again():
 @pytest.mark.parametrize(
     "code",
     [
-        "train_xgboost_shadow",
         "train_feature_explanation",
-        "train_logistic_shadow",
-        "train_random_forest_shadow",
-        "train_naive_bayes_shadow",
-        "train_svm_shadow",
         "train_negative_binomial_shadow",
-        "train_extra_trees_shadow",
-        "train_hist_gradient_boosting_shadow",
-        "train_adaboost_shadow",
-        "train_lda_shadow",
-        "train_knn_shadow",
-        "train_mlp_shadow",
     ],
 )
 def test_training_owner_is_not_double_recorded(code):
@@ -428,59 +417,6 @@ def test_scheduler_updates_glicko2_after_elo_ratings():
     assert JOB_DEFINITIONS["update_glicko2_ratings"].schedule == "每日 01:10"
 
 
-def test_scheduler_registers_extra_trees_after_existing_shadow_training() -> None:
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-
-    assert 'id="train_extra_trees_shadow"' in source
-    assert source.index('id="train_negative_binomial_shadow"') < source.index(
-        'id="train_extra_trees_shadow"'
-    )
-    assert JOB_DEFINITIONS["train_extra_trees_shadow"].schedule == "每日 00:05"
-
-
-def test_scheduler_registers_hist_gradient_boosting_after_extra_trees() -> None:
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-
-    assert 'id="train_hist_gradient_boosting_shadow"' in source
-    assert source.index('id="train_extra_trees_shadow"') < source.index(
-        'id="train_hist_gradient_boosting_shadow"'
-    )
-    assert JOB_DEFINITIONS["train_hist_gradient_boosting_shadow"].schedule == "每日 00:08"
-
-
-def test_scheduler_registers_adaboost_after_hist_gradient_boosting() -> None:
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-
-    assert 'id="train_adaboost_shadow"' in source
-    assert source.index('id="train_hist_gradient_boosting_shadow"') < source.index(
-        'id="train_adaboost_shadow"'
-    )
-    assert JOB_DEFINITIONS["train_adaboost_shadow"].schedule == "每日 00:11"
-
-
-def test_scheduler_registers_lda_after_adaboost() -> None:
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-
-    assert 'id="train_lda_shadow"' in source
-    assert source.index('id="train_adaboost_shadow"') < source.index('id="train_lda_shadow"')
-    assert JOB_DEFINITIONS["train_lda_shadow"].schedule == "每日 00:14"
-
-
-def test_scheduler_registers_knn_after_lda() -> None:
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-
-    assert 'id="train_knn_shadow"' in source
-    assert source.index('id="train_lda_shadow"') < source.index('id="train_knn_shadow"')
-    assert JOB_DEFINITIONS["train_knn_shadow"].schedule == "每日 00:17"
-
-
-def test_scheduler_registers_mlp_after_knn() -> None:
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-    assert 'id="train_mlp_shadow"' in source
-    assert source.index('id="train_knn_shadow"') < source.index('id="train_mlp_shadow"')
-    assert JOB_DEFINITIONS["train_mlp_shadow"].schedule == "每日 00:20"
-
-
 def test_probability_calibration_is_scheduled_after_metrics_as_shadow_only():
     source = Path("scripts/jobs/run_scheduler.py").read_text()
 
@@ -492,52 +428,25 @@ def test_probability_calibration_is_scheduled_after_metrics_as_shadow_only():
     assert JOB_DEFINITIONS["train_probability_calibration"].schedule == "每日 23:42"
 
 
-def test_xgboost_shadow_training_runs_after_calibration_without_decision_promotion():
+def test_scheduler_omits_retired_classifiers_and_keeps_negative_binomial() -> None:
     source = Path("scripts/jobs/run_scheduler.py").read_text()
+    retired_jobs = {
+        "train_adaboost_shadow",
+        "train_extra_trees_shadow",
+        "train_hist_gradient_boosting_shadow",
+        "train_knn_shadow",
+        "train_lda_shadow",
+        "train_logistic_shadow",
+        "train_mlp_shadow",
+        "train_naive_bayes_shadow",
+        "train_random_forest_shadow",
+        "train_svm_shadow",
+        "train_xgboost_shadow",
+    }
 
-    assert 'id="train_xgboost_shadow"' in source
-    assert source.index('id="train_probability_calibration"') < source.index(
-        'id="train_xgboost_shadow"'
-    )
-
-
-def test_logistic_shadow_training_runs_after_xgboost_without_decision_promotion():
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-
-    assert 'id="train_logistic_shadow"' in source
-    assert source.index('id="train_xgboost_shadow"') < source.index('id="train_logistic_shadow"')
-
-
-def test_random_forest_shadow_training_runs_after_logistic_without_decision_promotion():
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-
-    assert 'id="train_random_forest_shadow"' in source
-    assert source.index('id="train_logistic_shadow"') < source.index(
-        'id="train_random_forest_shadow"'
-    )
-
-
-def test_naive_bayes_shadow_training_runs_after_random_forest_without_promotion():
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-
-    assert 'id="train_naive_bayes_shadow"' in source
-    assert source.index('id="train_random_forest_shadow"') < source.index(
-        'id="train_naive_bayes_shadow"'
-    )
-
-
-def test_svm_shadow_training_runs_after_naive_bayes_without_promotion():
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-    assert source.index('id="train_naive_bayes_shadow"') < source.index('id="train_svm_shadow"')
-
-
-def test_negative_binomial_shadow_training_runs_after_svm_without_promotion():
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-
+    assert retired_jobs.isdisjoint(JOB_DEFINITIONS)
+    assert all(f'id="{job}"' not in source for job in retired_jobs)
     assert 'id="train_negative_binomial_shadow"' in source
-    assert source.index('id="train_svm_shadow"') < source.index(
-        'id="train_negative_binomial_shadow"'
-    )
     assert JOB_DEFINITIONS["train_negative_binomial_shadow"].schedule == "每日 00:02"
 
 

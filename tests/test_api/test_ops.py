@@ -497,10 +497,10 @@ class TestOpsPipeline:
         monthly = next(job for job in data["jobs"] if job["code"] == "generate_monthly_review")
         assert monthly["status"] == "pending"
         assert monthly["finished_at"] is None
-        xgboost = next(job for job in data["jobs"] if job["code"] == "train_xgboost_shadow")
-        assert xgboost["schedule"] == "每日 23:47"
-        logistic = next(job for job in data["jobs"] if job["code"] == "train_logistic_shadow")
-        assert logistic["schedule"] == "每日 23:50"
+        model_jobs = {job["code"] for job in data["jobs"] if job["category"] == "model"}
+        assert "train_xgboost_shadow" not in model_jobs
+        assert "train_logistic_shadow" not in model_jobs
+        assert "train_negative_binomial_shadow" in model_jobs
         assert len(data["jobs"]) == len(active_job_definitions())
 
     def test_pipeline_surfaces_feature_quality_degradation_from_job_output(self, client):

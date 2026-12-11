@@ -12,6 +12,8 @@ from scripts.model_prediction_run_identity import (
     verify_prediction_run_output_manifest,
 )
 
+# The audit stores only ordering keys and digests for retired groups. Merge
+# them with the surviving hashes to verify the original run manifest.
 GROUP_COLUMNS = """g.id, g.run_id, g.match_id, g.model_version_id, g.play_type,
                       g.market_variant, g.predict_time, g.expected_options,
                       g.probability_vector, g.output_sha256, g.provenance_status,
@@ -23,11 +25,25 @@ GROUP_COLUMNS = """g.id, g.run_id, g.match_id, g.model_version_id, g.play_type,
                       r.output_summary, r.output_manifest,
                       r.output_manifest_sha256, r.output_manifest_canonical,
                       (SELECT COALESCE(
-                           jsonb_agg(g2.output_sha256 ORDER BY g2.match_id,
-                                     g2.model_version_id, g2.play_type,
-                                     g2.market_variant, g2.id), '[]'::jsonb)
-                       FROM model_prediction_groups g2
-                       WHERE g2.run_id=r.id AND g2.group_status='complete')
+                           jsonb_agg(binding.output_sha256 ORDER BY binding.match_id,
+                                     binding.model_version_id, binding.play_type,
+                                     binding.market_variant, binding.id), '[]'::jsonb)
+                       FROM (
+                           SELECT g2.id, g2.match_id, g2.model_version_id, g2.play_type,
+                                  g2.market_variant, g2.output_sha256::text
+                           FROM model_prediction_groups g2
+                           WHERE g2.run_id=r.id AND g2.group_status='complete'
+                           UNION ALL
+                           SELECT removed.id, removed.match_id, removed.model_version_id,
+                                  removed.play_type, removed.market_variant, removed.output_sha256
+                           FROM audit_logs log
+                           CROSS JOIN LATERAL jsonb_to_recordset(log.after_json->'group_hashes')
+                               AS removed(id uuid, match_id bigint, model_version_id bigint,
+                                          play_type text, market_variant text, output_sha256 text)
+                           WHERE log.action_type='retire_prediction_groups'
+                             AND log.target_table='model_prediction_runs'
+                             AND log.after_json->>'run_id'=r.id::text
+                       ) binding)
         """
 
 

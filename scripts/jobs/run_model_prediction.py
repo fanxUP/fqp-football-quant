@@ -24,6 +24,7 @@ from psycopg2.errors import LockNotAvailable
 
 from apps.backend.src.db import get_db
 from apps.backend.src.deployment_version import RELEASE_ID
+from apps.backend.src.model_catalog import MODEL_CODES
 from scripts.adaboost_shadow_model import load_probabilities as load_adaboost_shadow_probabilities
 from scripts.agents.task_queue import finish_tracked_job, start_tracked_job
 from scripts.bayesian_form_model import probabilities_from_team_outcomes
@@ -121,6 +122,7 @@ _PREDICTION_SOURCE_PATHS = (
     "scripts/jobs/run_model_prediction.py",
     "apps/backend/src/db.py",
     "apps/backend/src/deployment_version.py",
+    "apps/backend/src/model_catalog.py",
     "scripts/agents/task_queue.py",
     "scripts/prediction_job_execution.py",
     "scripts/prematch_schedule.py",
@@ -584,7 +586,7 @@ def _run_impl(
             cur.execute(
                 "SELECT id, model_name, parameters_json FROM model_versions WHERE is_active = true"
             )
-            model_rows = cur.fetchall()
+            model_rows = [row for row in cur.fetchall() if row[1] in MODEL_CODES]
             active_models = {row[1]: row[0] for row in model_rows}
             model_parameters = {
                 row[1]: row[2] for row in model_rows if len(row) > 2 and isinstance(row[2], dict)

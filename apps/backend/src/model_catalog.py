@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TypedDict
 
-CATALOG_VERSION = "2026-08-12"
+CATALOG_VERSION = "2026-12-11"
 
 
 class LocalizedText(TypedDict):
@@ -51,13 +51,6 @@ SHADOW_ROLE = (
     "影子验证，不参与推荐、投注或风控。",
     "Shadow evaluation only; excluded from recommendations, betting and risk control.",
 )
-FEATURE_CADENCE = ("每日在官方结算后重新训练。", "Retrained daily after official settlement.")
-FEATURE_CONDITION = (
-    "至少 100 场训练样本和 25 场后续留出验证样本。",
-    "Requires at least 100 training matches and 25 later holdout matches.",
-)
-
-
 MODEL_CATALOG: dict[str, ModelMetadata] = {
     "market_baseline": _model(
         ("市场赔率基准", "Market odds baseline"),
@@ -137,30 +130,6 @@ MODEL_CATALOG: dict[str, ModelMetadata] = {
         SHADOW_ROLE,
         "shadow",
     ),
-    "xgboost_shadow": _model(
-        ("XGBoost 赛前特征模型", "XGBoost pre-match model"),
-        (
-            "学习赛前结构化特征的非线性关系。",
-            "Learns nonlinear relations among structured pre-match features.",
-        ),
-        BASE_OUTPUT,
-        FEATURE_CADENCE,
-        FEATURE_CONDITION,
-        SHADOW_ROLE,
-        "shadow",
-    ),
-    "logistic_shadow": _model(
-        ("Logistic Regression 赛前模型", "Logistic Regression pre-match model"),
-        (
-            "用正则化线性组合提供可解释概率基准。",
-            "Provides an interpretable regularized linear probability baseline.",
-        ),
-        BASE_OUTPUT,
-        FEATURE_CADENCE,
-        FEATURE_CONDITION,
-        SHADOW_ROLE,
-        "shadow",
-    ),
     "bayesian_form": _model(
         ("Bayesian 近期状态模型", "Bayesian recent-form model"),
         (
@@ -170,111 +139,6 @@ MODEL_CATALOG: dict[str, ModelMetadata] = {
         BASE_OUTPUT,
         ("每次赛前读取最新已结算赛果。", "Reads the latest settled results before each match."),
         ("双方各至少 6 场历史。", "Requires at least six matches per team."),
-        SHADOW_ROLE,
-        "shadow",
-    ),
-    "random_forest_shadow": _model(
-        ("Random Forest 赛前模型", "Random Forest pre-match model"),
-        (
-            "用多棵决策树学习赛前特征交互。",
-            "Learns pre-match feature interactions with an ensemble of trees.",
-        ),
-        BASE_OUTPUT,
-        FEATURE_CADENCE,
-        FEATURE_CONDITION,
-        SHADOW_ROLE,
-        "shadow",
-    ),
-    "extra_trees_shadow": _model(
-        ("Extra Trees 赛前模型", "Extra Trees pre-match model"),
-        (
-            "用随机分裂检验树模型信号的稳健性。",
-            "Uses randomized splits to test tree-signal robustness.",
-        ),
-        BASE_OUTPUT,
-        FEATURE_CADENCE,
-        FEATURE_CONDITION,
-        SHADOW_ROLE,
-        "shadow",
-    ),
-    "hist_gradient_boosting_shadow": _model(
-        ("Histogram Gradient Boosting 赛前模型", "Histogram Gradient Boosting pre-match model"),
-        (
-            "用直方图近似学习非线性赛前信号。",
-            "Uses histogram approximation for nonlinear pre-match signals.",
-        ),
-        BASE_OUTPUT,
-        FEATURE_CADENCE,
-        FEATURE_CONDITION,
-        SHADOW_ROLE,
-        "shadow",
-    ),
-    "adaboost_shadow": _model(
-        ("AdaBoost 赛前模型", "AdaBoost pre-match model"),
-        (
-            "逐轮关注难分类样本，组合弱学习器。",
-            "Combines weak learners while focusing on difficult samples.",
-        ),
-        BASE_OUTPUT,
-        FEATURE_CADENCE,
-        FEATURE_CONDITION,
-        SHADOW_ROLE,
-        "shadow",
-    ),
-    "lda_shadow": _model(
-        ("LDA 赛前模型", "LDA pre-match model"),
-        (
-            "以正则化类别分布提供线性判别基准。",
-            "Provides a linear discriminant baseline from regularized class distributions.",
-        ),
-        BASE_OUTPUT,
-        FEATURE_CADENCE,
-        FEATURE_CONDITION,
-        SHADOW_ROLE,
-        "shadow",
-    ),
-    "knn_shadow": _model(
-        ("KNN 近邻赛前模型", "KNN pre-match model"),
-        ("按特征距离寻找历史相似比赛。", "Finds historically similar matches by feature distance."),
-        BASE_OUTPUT,
-        FEATURE_CADENCE,
-        FEATURE_CONDITION,
-        SHADOW_ROLE,
-        "shadow",
-    ),
-    "mlp_shadow": _model(
-        ("MLP 赛前模型", "MLP pre-match model"),
-        (
-            "用轻量多层感知机学习非线性特征交互。",
-            "Uses a lightweight multilayer perceptron for nonlinear interactions.",
-        ),
-        BASE_OUTPUT,
-        FEATURE_CADENCE,
-        FEATURE_CONDITION,
-        SHADOW_ROLE,
-        "shadow",
-    ),
-    "naive_bayes_shadow": _model(
-        ("Naive Bayes 赛前模型", "Naive Bayes pre-match model"),
-        (
-            "用条件分布形成轻量概率基准。",
-            "Forms a lightweight probability baseline from conditional distributions.",
-        ),
-        BASE_OUTPUT,
-        FEATURE_CADENCE,
-        FEATURE_CONDITION,
-        SHADOW_ROLE,
-        "shadow",
-    ),
-    "svm_shadow": _model(
-        ("SVM 赛前模型", "SVM pre-match model"),
-        (
-            "用 RBF 边界识别局部非线性模式并校准概率。",
-            "Uses an RBF boundary for local nonlinear patterns with calibrated probabilities.",
-        ),
-        BASE_OUTPUT,
-        FEATURE_CADENCE,
-        FEATURE_CONDITION,
         SHADOW_ROLE,
         "shadow",
     ),

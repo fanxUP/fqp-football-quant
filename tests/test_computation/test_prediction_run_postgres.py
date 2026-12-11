@@ -3831,6 +3831,9 @@ def isolated_database(request):
         cursor.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema_name)))
         cursor.execute("CREATE TABLE ai_job_runs (id BIGSERIAL PRIMARY KEY)")
         cursor.execute(
+            "CREATE TABLE audit_logs (action_type TEXT, target_table TEXT, after_json JSONB)"
+        )
+        cursor.execute(
             "CREATE TABLE model_versions (id BIGSERIAL PRIMARY KEY, model_name VARCHAR(128) NOT NULL)"
         )
         cursor.execute(
@@ -4385,6 +4388,126 @@ def test_maher_training_query_excludes_ambiguous_team_names_with_candidate_audit
             "match_not_settled;team_identity_ambiguous:home=[1,2]",
         ),
     ]
+
+
+def test_retired_group_hashes_preserve_verification_of_other_groups(isolated_database):
+    from psycopg2.extras import Json
+
+    from scripts.model_prediction_run_identity import content_sha256
+    from scripts.model_prediction_run_loader import load_prediction_group_by_id
+    from scripts.model_prediction_run_storage import (
+        create_prediction_run,
+        finalize_prediction_run,
+        store_prediction_group,
+    )
+
+    conn, _schema = isolated_database
+    with conn.cursor() as cursor:
+        cursor.execute("INSERT INTO ai_job_runs DEFAULT VALUES RETURNING id")
+        job_id = cursor.fetchone()[0]
+        cursor.execute("INSERT INTO official_matches DEFAULT VALUES RETURNING id")
+        match_id = cursor.fetchone()[0]
+        cursor.execute(
+            """INSERT INTO model_versions (model_name) VALUES ('lda_shadow'), ('market_baseline')
+               RETURNING id"""
+        )
+        retired_model, retained_model = [row[0] for row in cursor.fetchall()]
+
+    run_id = uuid.uuid4()
+    create_prediction_run(
+        conn,
+        run_id=run_id,
+        ai_job_run_id=job_id,
+        release_id="retirement-test",
+        code_fingerprint={"files": {}, "sha256": content_sha256({})},
+        model_manifest=[{"model_version_id": value} for value in (retired_model, retained_model)],
+        input_manifest={"match_id": match_id},
+        provenance_status="incomplete",
+    )
+    groups = []
+    for version_id in (retired_model, retained_model):
+        metadata = {
+            "match_id": match_id,
+            "model_version_id": version_id,
+            "play_type": "spf",
+            "market_variant": "",
+            "predict_time": "2026-12-11T10:00:00",
+            "expected_options": ["3", "1", "0"],
+        }
+        rows = [
+            {
+                key: value
+                for key, value in metadata.items()
+                if key not in {"expected_options", "market_variant"}
+            }
+            | {"option_code": option, "model_probability": probability}
+            for option, probability in (("3", 0.5), ("1", 0.25), ("0", 0.25))
+        ]
+        groups.append(
+            store_prediction_group(conn, run_id=run_id, metadata=metadata, predictions=rows)
+        )
+    retired_group, retained_group = groups
+    finalize_prediction_run(
+        conn,
+        run_id=run_id,
+        run_status="completed",
+        output_summary={
+            "expected_groups": 2,
+            "completed_groups": 2,
+            "skipped_groups": 0,
+            "missing_groups": [],
+            "input_updates_skipped": 0,
+            "completion_reason": "predictions_completed",
+        },
+    )
+    assert load_prediction_group_by_id(conn, group_id=retained_group)["status"] == "complete"
+
+    with conn.cursor() as cursor:
+        cursor.execute("""ALTER TABLE model_prediction_group_options
+            DISABLE TRIGGER trg_immutable_completed_prediction_group_option""")
+        cursor.execute("""ALTER TABLE model_prediction_groups
+            DISABLE TRIGGER trg_immutable_completed_prediction_group""")
+        cursor.execute(
+            "DELETE FROM model_prediction_group_options WHERE group_id=%s", (str(retired_group),)
+        )
+        cursor.execute(
+            """DELETE FROM model_prediction_groups WHERE id=%s
+               RETURNING output_sha256""",
+            (str(retired_group),),
+        )
+        removed_hash = cursor.fetchone()[0]
+        cursor.execute("""ALTER TABLE model_prediction_groups
+            ENABLE TRIGGER trg_immutable_completed_prediction_group""")
+        cursor.execute("""ALTER TABLE model_prediction_group_options
+            ENABLE TRIGGER trg_immutable_completed_prediction_group_option""")
+
+    assert load_prediction_group_by_id(conn, group_id=retained_group)["status"] == "invalid_integrity"
+    with conn.cursor() as cursor:
+        cursor.execute(
+            """INSERT INTO audit_logs (action_type, target_table, after_json)
+               VALUES ('retire_prediction_groups', 'model_prediction_runs', %s)""",
+            (
+                Json(
+                    {
+                        "run_id": str(run_id),
+                        "group_hashes": [
+                            {
+                                "id": str(retired_group),
+                                "match_id": match_id,
+                                "model_version_id": retired_model,
+                                "play_type": "spf",
+                                "market_variant": "",
+                                "output_sha256": removed_hash,
+                            }
+                        ],
+                    }
+                ),
+            ),
+        )
+    assert load_prediction_group_by_id(conn, group_id=retired_group) is None
+    retained = load_prediction_group_by_id(conn, group_id=retained_group)
+    assert retained["status"] == "complete", retained.get("integrity_error")
+    assert retained["probability_vector"] == {"3": 0.5, "1": 0.25, "0": 0.25}
 
 
 def test_prediction_groups_publish_atomically_and_are_read_group_first(

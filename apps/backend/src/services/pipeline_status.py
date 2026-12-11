@@ -165,44 +165,11 @@ JOB_DEFINITIONS: dict[str, JobDefinition] = {
     "train_probability_calibration": JobDefinition(
         "概率校准影子评估", "每日 23:42", "model", max_age=timedelta(hours=30)
     ),
-    "train_xgboost_shadow": JobDefinition(
-        "XGBoost 特征模型影子训练", "每日 23:47", "model", max_age=timedelta(hours=30)
-    ),
     "train_feature_explanation": JobDefinition(
         "特征解释模型训练", "每日 23:44（启动后3分钟首跑）", "model", max_age=timedelta(hours=30)
     ),
-    "train_logistic_shadow": JobDefinition(
-        "逻辑回归特征模型影子训练", "每日 23:50", "model", max_age=timedelta(hours=30)
-    ),
-    "train_random_forest_shadow": JobDefinition(
-        "随机森林特征模型影子训练", "每日 23:53", "model", max_age=timedelta(hours=30)
-    ),
-    "train_naive_bayes_shadow": JobDefinition(
-        "朴素贝叶斯特征模型影子训练", "每日 23:56", "model", max_age=timedelta(hours=30)
-    ),
-    "train_svm_shadow": JobDefinition(
-        "支持向量机特征模型影子训练", "每日 23:59", "model", max_age=timedelta(hours=30)
-    ),
     "train_negative_binomial_shadow": JobDefinition(
         "负二项进球模型影子训练", "每日 00:02", "model", max_age=timedelta(hours=30)
-    ),
-    "train_extra_trees_shadow": JobDefinition(
-        "极端随机树特征模型影子训练", "每日 00:05", "model", max_age=timedelta(hours=30)
-    ),
-    "train_hist_gradient_boosting_shadow": JobDefinition(
-        "直方图梯度提升特征模型影子训练", "每日 00:08", "model", max_age=timedelta(hours=30)
-    ),
-    "train_adaboost_shadow": JobDefinition(
-        "AdaBoost 特征模型影子训练", "每日 00:11", "model", max_age=timedelta(hours=30)
-    ),
-    "train_lda_shadow": JobDefinition(
-        "LDA 特征模型影子训练", "每日 00:14", "model", max_age=timedelta(hours=30)
-    ),
-    "train_knn_shadow": JobDefinition(
-        "KNN 特征模型影子训练", "每日 00:17", "model", max_age=timedelta(hours=30)
-    ),
-    "train_mlp_shadow": JobDefinition(
-        "MLP 特征模型影子训练", "每日 00:20", "model", max_age=timedelta(hours=30)
     ),
     "collect_news_intelligence": JobDefinition(
         "新闻情报采集",

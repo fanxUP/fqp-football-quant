@@ -275,18 +275,7 @@ def _audited_job(
         "validate_evidence_chain",
         "audit_data_contamination",
         "run_backtest",
-        "train_xgboost_shadow",
-        "train_logistic_shadow",
-        "train_random_forest_shadow",
-        "train_naive_bayes_shadow",
-        "train_svm_shadow",
         "train_negative_binomial_shadow",
-        "train_extra_trees_shadow",
-        "train_hist_gradient_boosting_shadow",
-        "train_adaboost_shadow",
-        "train_lda_shadow",
-        "train_knn_shadow",
-        "train_mlp_shadow",
     }
     if job_code in self_tracked:
         return fn
@@ -1009,81 +998,6 @@ def main() -> None:
                 id="train_probability_calibration",
             )
 
-            # Train the pre-match feature classifier after daily settlement.
-            # It stores a shadow profile only and cannot promote itself.
-            scheduler.add_job(
-                _audited_job(
-                    "train_xgboost_shadow",
-                    "XGBoost 特征模型影子训练",
-                    "model_agent",
-                    lambda: __import__("scripts.jobs.train_xgboost_shadow", fromlist=["run"]).run(),
-                ),
-                "cron",
-                hour=23,
-                minute=47,
-                id="train_xgboost_shadow",
-            )
-
-            # Train the interpretable feature baseline after XGBoost. Like the
-            # nonlinear model, this remains an evaluation-only shadow signal.
-            scheduler.add_job(
-                _audited_job(
-                    "train_logistic_shadow",
-                    "逻辑回归特征模型影子训练",
-                    "model_agent",
-                    lambda: __import__(
-                        "scripts.jobs.train_logistic_shadow", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour=23,
-                minute=50,
-                id="train_logistic_shadow",
-            )
-
-            scheduler.add_job(
-                _audited_job(
-                    "train_random_forest_shadow",
-                    "随机森林特征模型影子训练",
-                    "model_agent",
-                    lambda: __import__(
-                        "scripts.jobs.train_random_forest_shadow", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour=23,
-                minute=53,
-                id="train_random_forest_shadow",
-            )
-
-            scheduler.add_job(
-                _audited_job(
-                    "train_naive_bayes_shadow",
-                    "朴素贝叶斯特征模型影子训练",
-                    "model_agent",
-                    lambda: __import__(
-                        "scripts.jobs.train_naive_bayes_shadow", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour=23,
-                minute=56,
-                id="train_naive_bayes_shadow",
-            )
-
-            scheduler.add_job(
-                _audited_job(
-                    "train_svm_shadow",
-                    "支持向量机特征模型影子训练",
-                    "model_agent",
-                    lambda: __import__("scripts.jobs.train_svm_shadow", fromlist=["run"]).run(),
-                ),
-                "cron",
-                hour=23,
-                minute=59,
-                id="train_svm_shadow",
-            )
-
             scheduler.add_job(
                 _audited_job(
                     "train_negative_binomial_shadow",
@@ -1097,89 +1011,6 @@ def main() -> None:
                 hour=0,
                 minute=2,
                 id="train_negative_binomial_shadow",
-            )
-
-            scheduler.add_job(
-                _audited_job(
-                    "train_extra_trees_shadow",
-                    "极端随机树特征模型影子训练",
-                    "model_agent",
-                    lambda: __import__(
-                        "scripts.jobs.train_extra_trees_shadow", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour=0,
-                minute=5,
-                id="train_extra_trees_shadow",
-            )
-
-            scheduler.add_job(
-                _audited_job(
-                    "train_hist_gradient_boosting_shadow",
-                    "直方图梯度提升特征模型影子训练",
-                    "model_agent",
-                    lambda: __import__(
-                        "scripts.jobs.train_hist_gradient_boosting_shadow", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour=0,
-                minute=8,
-                id="train_hist_gradient_boosting_shadow",
-            )
-
-            scheduler.add_job(
-                _audited_job(
-                    "train_adaboost_shadow",
-                    "AdaBoost 特征模型影子训练",
-                    "model_agent",
-                    lambda: __import__(
-                        "scripts.jobs.train_adaboost_shadow", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour=0,
-                minute=11,
-                id="train_adaboost_shadow",
-            )
-
-            scheduler.add_job(
-                _audited_job(
-                    "train_lda_shadow",
-                    "LDA 特征模型影子训练",
-                    "model_agent",
-                    lambda: __import__("scripts.jobs.train_lda_shadow", fromlist=["run"]).run(),
-                ),
-                "cron",
-                hour=0,
-                minute=14,
-                id="train_lda_shadow",
-            )
-
-            scheduler.add_job(
-                _audited_job(
-                    "train_knn_shadow",
-                    "KNN 特征模型影子训练",
-                    "model_agent",
-                    lambda: __import__("scripts.jobs.train_knn_shadow", fromlist=["run"]).run(),
-                ),
-                "cron",
-                hour=0,
-                minute=17,
-                id="train_knn_shadow",
-            )
-            scheduler.add_job(
-                _audited_job(
-                    "train_mlp_shadow",
-                    "MLP 特征模型影子训练",
-                    "model_agent",
-                    lambda: __import__("scripts.jobs.train_mlp_shadow", fromlist=["run"]).run(),
-                ),
-                "cron",
-                hour=0,
-                minute=20,
-                id="train_mlp_shadow",
             )
 
             # News Intelligence is isolated from prediction and betting. External

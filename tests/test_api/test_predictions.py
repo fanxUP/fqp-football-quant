@@ -631,8 +631,8 @@ class TestPredictionModelOverviewEndpoint:
 
         assert response.status_code == 200
         data = response.json()
-        assert data["catalogVersion"] == "2026-08-12"
-        assert data["total"] == 19
+        assert data["catalogVersion"] == "2026-12-11"
+        assert data["total"] == 8
         assert [item["code"] for item in data["models"]] == [
             "market_baseline",
             "elo_rating",
@@ -640,18 +640,7 @@ class TestPredictionModelOverviewEndpoint:
             "dixon_coles",
             "glicko2_rating",
             "bivariate_poisson",
-            "xgboost_shadow",
-            "logistic_shadow",
             "bayesian_form",
-            "random_forest_shadow",
-            "extra_trees_shadow",
-            "hist_gradient_boosting_shadow",
-            "adaboost_shadow",
-            "lda_shadow",
-            "knn_shadow",
-            "mlp_shadow",
-            "naive_bayes_shadow",
-            "svm_shadow",
             "negative_binomial_shadow",
         ]
         assert data["models"][0] == {
