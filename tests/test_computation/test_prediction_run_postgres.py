@@ -4481,7 +4481,9 @@ def test_retired_group_hashes_preserve_verification_of_other_groups(isolated_dat
         cursor.execute("""ALTER TABLE model_prediction_group_options
             ENABLE TRIGGER trg_immutable_completed_prediction_group_option""")
 
-    assert load_prediction_group_by_id(conn, group_id=retained_group)["status"] == "invalid_integrity"
+    assert (
+        load_prediction_group_by_id(conn, group_id=retained_group)["status"] == "invalid_integrity"
+    )
     with conn.cursor() as cursor:
         cursor.execute(
             """INSERT INTO audit_logs (action_type, target_table, after_json)
