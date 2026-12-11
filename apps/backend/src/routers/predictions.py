@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -26,6 +26,7 @@ from scripts.daily_decision_storage import (
 from scripts.model_prediction_run_loader import load_prediction_group_by_id
 from scripts.odds_capture_policy import EXPECTED_OPTION_COUNTS
 from scripts.prediction_statistics import (
+    canonical_prediction_rows_ctes,
     get_prediction_summary_snapshot,
     latest_prediction_ctes,
     recent_prediction_rows_ctes,
@@ -375,6 +376,155 @@ def _read_prediction_summary(
     }
 
 
+def _read_prediction_rows(
+    cur: Any, recent_ctes: str, params: dict[str, Any], *, research_details: bool = False
+) -> list[dict[str, Any]]:
+    research_columns = (
+        """,
+        CASE WHEN mp.uncertainty_reason->>'signal_kind' IN (
+            'market_baseline', 'market_fallback', 'non_independent_score_projection', 'independent_signal'
+        ) THEN mp.uncertainty_reason->>'signal_kind' END,
+        prediction_group.market_variant,
+        CASE WHEN prediction_group.group_status = 'complete'
+             THEN jsonb_array_length(prediction_group.expected_options) END,
+        COALESCE(mp.validation_status = 'valid' AND mp.predict_time < m.kickoff_time, false)
+        """
+        if research_details
+        else ""
+    )
+    cur.execute(
+        f"""
+        {recent_ctes}
+        SELECT mp.id, mp.match_id, mp.predict_time,
+           mv.model_name, mp.play_type, mp.option_code,
+           COALESCE(mp.raw_model_probability, mp.model_probability),
+           mp.model_probability, mp.market_probability,
+           mp.fair_odds, mp.ev, mp.confidence_score,
+           m.home_team_name, m.away_team_name,
+           mv.id, mv.version, mv.model_type, mv.feature_set_version,
+           fs.id, fs.snapshot_time, fs.feature_version,
+           jsonb_build_object(
+               'strength', (fs.home_team_market_value IS NOT NULL
+                       OR fs.away_team_market_value IS NOT NULL
+                       OR fs.team_market_value_diff IS NOT NULL
+                       OR fs.team_market_value_ratio IS NOT NULL
+                       OR fs.home_attack_strength_score IS NOT NULL
+                       OR fs.away_attack_strength_score IS NOT NULL
+                       OR fs.home_defense_strength_score IS NOT NULL
+                       OR fs.away_defense_strength_score IS NOT NULL),
+               'lineup', (fs.home_lineup_confirmed IS NOT NULL
+                       OR fs.away_lineup_confirmed IS NOT NULL
+                       OR fs.home_starting_11_value IS NOT NULL
+                       OR fs.away_starting_11_value IS NOT NULL
+                       OR fs.starting_11_value_diff IS NOT NULL
+                       OR fs.home_lineup_strength_score IS NOT NULL
+                       OR fs.away_lineup_strength_score IS NOT NULL
+                       OR fs.lineup_strength_diff IS NOT NULL),
+               'absence', (fs.home_absence_impact_score IS NOT NULL
+                       OR fs.away_absence_impact_score IS NOT NULL
+                       OR fs.absence_impact_diff IS NOT NULL
+                       OR fs.home_key_absence_count IS NOT NULL
+                       OR fs.away_key_absence_count IS NOT NULL),
+               'rest', (fs.home_rotation_risk_score IS NOT NULL
+                       OR fs.away_rotation_risk_score IS NOT NULL
+                       OR fs.rotation_risk_diff IS NOT NULL
+                       OR fs.home_rest_days IS NOT NULL
+                       OR fs.away_rest_days IS NOT NULL
+                       OR fs.rest_days_diff IS NOT NULL),
+               'travel', (fs.stadium_id IS NOT NULL
+                       OR fs.away_travel_distance_km IS NOT NULL
+                       OR fs.timezone_diff IS NOT NULL
+                       OR fs.altitude_m IS NOT NULL
+                       OR fs.away_travel_fatigue_score IS NOT NULL),
+               'weather', (fs.temperature_2m IS NOT NULL
+                       OR fs.precipitation IS NOT NULL
+                       OR fs.wind_speed_10m IS NOT NULL
+                       OR fs.weather_impact_score IS NOT NULL
+                       OR fs.goal_expectation_weather_adjustment IS NOT NULL),
+               'motivation', (fs.home_motivation_score IS NOT NULL
+                       OR fs.away_motivation_score IS NOT NULL
+                       OR fs.motivation_diff IS NOT NULL
+                       OR fs.home_must_win IS NOT NULL
+                       OR fs.away_must_win IS NOT NULL
+                       OR fs.home_draw_enough IS NOT NULL
+                       OR fs.away_draw_enough IS NOT NULL),
+               'tournament', (fs.home_avoid_strong_opponent_score IS NOT NULL
+                       OR fs.away_avoid_strong_opponent_score IS NOT NULL
+                       OR fs.home_tanking_risk_score IS NOT NULL
+                       OR fs.away_tanking_risk_score IS NOT NULL
+                       OR fs.tournament_incentive_risk_score IS NOT NULL)
+           ), od.id, od.snapshot_time, prediction_group.id{research_columns}
+        FROM recent mp
+        JOIN model_versions mv ON mv.id = mp.model_version_id
+        JOIN official_matches m ON m.id = mp.match_id
+        LEFT JOIN match_feature_snapshots fs
+          ON fs.id = mp.feature_snapshot_id AND fs.match_id = mp.match_id
+         AND fs.snapshot_time <= mp.predict_time
+        LEFT JOIN official_odds_snapshots od
+          ON od.id = mp.odds_snapshot_id AND od.match_id = mp.match_id
+         AND od.play_type = mp.play_type
+         AND od.option_code = CASE WHEN mp.play_type IN ('spf', 'rqspf') THEN CASE mp.option_code
+             WHEN '3' THEN 'h' WHEN '1' THEN 'd' WHEN '0' THEN 'a'
+             ELSE mp.option_code END ELSE mp.option_code END
+         AND od.snapshot_time <= mp.predict_time
+        LEFT JOIN model_prediction_group_options prediction_group_option
+          ON prediction_group_option.prediction_id = mp.id
+        LEFT JOIN model_prediction_groups prediction_group
+          ON prediction_group.id = prediction_group_option.group_id
+        ORDER BY mp.predict_time DESC, mp.ev DESC, mp.id DESC
+        """,
+        params,
+    )
+    rows = cur.fetchall()
+    return [
+        {
+            "id": r[0],
+            "match_id": r[1],
+            "predict_time": r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2]),
+            "model_name": r[3],
+            "play_type": r[4],
+            "option_code": r[5],
+            "raw_model_probability": float(r[6]) if r[6] is not None else None,
+            "model_probability": float(r[7]) if r[7] is not None else None,
+            "feature_adjusted": (
+                r[6] is not None and r[7] is not None and abs(float(r[7]) - float(r[6])) > 1e-9
+            ),
+            "market_probability": float(r[8]) if r[8] is not None else None,
+            "fair_odds": float(r[9]) if r[9] is not None else None,
+            "ev": float(r[10]) if r[10] is not None else None,
+            "confidence": float(r[11]) if r[11] is not None else None,
+            "home_team": r[12],
+            "away_team": r[13],
+            "research_evidence": {
+                "model_version_id": r[14],
+                "model_version": r[15],
+                "model_type": r[16],
+                "feature_set_version": r[17],
+                "feature_snapshot_id": r[18],
+                "feature_snapshot_time": r[19].isoformat() if r[19] else None,
+                "feature_version": r[20],
+                "feature_categories": [
+                    key for key, present in (r[21] or {}).items() if present is True
+                ],
+                "odds_snapshot_id": r[22],
+                "odds_snapshot_time": r[23].isoformat() if r[23] else None,
+                "prediction_group_id": str(r[24]) if len(r) > 24 and r[24] else None,
+                **(
+                    {
+                        "signal_kind": r[25],
+                        "market_variant": r[26],
+                        "group_option_count": r[27],
+                        "valid_prematch": r[28],
+                    }
+                    if research_details
+                    else {}
+                ),
+            },
+        }
+        for r in rows
+    ]
+
+
 @router.get("/api/models/predictions")
 @router.get("/api/predictions")
 def list_predictions(
@@ -441,90 +591,11 @@ def list_predictions(
                 if match_id is not None
                 else recent_prediction_rows_ctes()
             )
-            cur.execute(
-                f"""
-                {recent_ctes}
-                SELECT mp.id, mp.match_id, mp.predict_time,
-                   mv.model_name, mp.play_type, mp.option_code,
-                   COALESCE(mp.raw_model_probability, mp.model_probability),
-                   mp.model_probability, mp.market_probability,
-                   mp.fair_odds, mp.ev, mp.confidence_score,
-                   m.home_team_name, m.away_team_name,
-                   mv.id, mv.version, mv.model_type, mv.feature_set_version,
-                   fs.id, fs.snapshot_time, fs.feature_version,
-                   jsonb_build_object(
-                       'strength', (fs.home_team_market_value IS NOT NULL
-                               OR fs.away_team_market_value IS NOT NULL
-                               OR fs.team_market_value_diff IS NOT NULL
-                               OR fs.team_market_value_ratio IS NOT NULL
-                               OR fs.home_attack_strength_score IS NOT NULL
-                               OR fs.away_attack_strength_score IS NOT NULL
-                               OR fs.home_defense_strength_score IS NOT NULL
-                               OR fs.away_defense_strength_score IS NOT NULL),
-                       'lineup', (fs.home_lineup_confirmed IS NOT NULL
-                               OR fs.away_lineup_confirmed IS NOT NULL
-                               OR fs.home_starting_11_value IS NOT NULL
-                               OR fs.away_starting_11_value IS NOT NULL
-                               OR fs.starting_11_value_diff IS NOT NULL
-                               OR fs.home_lineup_strength_score IS NOT NULL
-                               OR fs.away_lineup_strength_score IS NOT NULL
-                               OR fs.lineup_strength_diff IS NOT NULL),
-                       'absence', (fs.home_absence_impact_score IS NOT NULL
-                               OR fs.away_absence_impact_score IS NOT NULL
-                               OR fs.absence_impact_diff IS NOT NULL
-                               OR fs.home_key_absence_count IS NOT NULL
-                               OR fs.away_key_absence_count IS NOT NULL),
-                       'rest', (fs.home_rotation_risk_score IS NOT NULL
-                               OR fs.away_rotation_risk_score IS NOT NULL
-                               OR fs.rotation_risk_diff IS NOT NULL
-                               OR fs.home_rest_days IS NOT NULL
-                               OR fs.away_rest_days IS NOT NULL
-                               OR fs.rest_days_diff IS NOT NULL),
-                       'travel', (fs.stadium_id IS NOT NULL
-                               OR fs.away_travel_distance_km IS NOT NULL
-                               OR fs.timezone_diff IS NOT NULL
-                               OR fs.altitude_m IS NOT NULL
-                               OR fs.away_travel_fatigue_score IS NOT NULL),
-                       'weather', (fs.temperature_2m IS NOT NULL
-                               OR fs.precipitation IS NOT NULL
-                               OR fs.wind_speed_10m IS NOT NULL
-                               OR fs.weather_impact_score IS NOT NULL
-                               OR fs.goal_expectation_weather_adjustment IS NOT NULL),
-                       'motivation', (fs.home_motivation_score IS NOT NULL
-                               OR fs.away_motivation_score IS NOT NULL
-                               OR fs.motivation_diff IS NOT NULL
-                               OR fs.home_must_win IS NOT NULL
-                               OR fs.away_must_win IS NOT NULL
-                               OR fs.home_draw_enough IS NOT NULL
-                               OR fs.away_draw_enough IS NOT NULL),
-                       'tournament', (fs.home_avoid_strong_opponent_score IS NOT NULL
-                               OR fs.away_avoid_strong_opponent_score IS NOT NULL
-                               OR fs.home_tanking_risk_score IS NOT NULL
-                               OR fs.away_tanking_risk_score IS NOT NULL
-                               OR fs.tournament_incentive_risk_score IS NOT NULL)
-                   ), od.id, od.snapshot_time, prediction_group.id
-                FROM recent mp
-                JOIN model_versions mv ON mv.id = mp.model_version_id
-                JOIN official_matches m ON m.id = mp.match_id
-                LEFT JOIN match_feature_snapshots fs
-                  ON fs.id = mp.feature_snapshot_id AND fs.match_id = mp.match_id
-                 AND fs.snapshot_time <= mp.predict_time
-                LEFT JOIN official_odds_snapshots od
-                  ON od.id = mp.odds_snapshot_id AND od.match_id = mp.match_id
-                 AND od.play_type = mp.play_type
-                 AND od.option_code = CASE WHEN mp.play_type IN ('spf', 'rqspf') THEN CASE mp.option_code
-                     WHEN '3' THEN 'h' WHEN '1' THEN 'd' WHEN '0' THEN 'a'
-                     ELSE mp.option_code END ELSE mp.option_code END
-                 AND od.snapshot_time <= mp.predict_time
-                LEFT JOIN model_prediction_group_options prediction_group_option
-                  ON prediction_group_option.prediction_id = mp.id
-                LEFT JOIN model_prediction_groups prediction_group
-                  ON prediction_group.id = prediction_group_option.group_id
-                ORDER BY mp.predict_time DESC, mp.ev DESC, mp.id DESC
-                """,
+            predictions = _read_prediction_rows(
+                cur,
+                recent_ctes,
                 {**params, "seed_limit": max(1000, limit * 4)} if match_id is None else params,
             )
-            rows = cur.fetchall()
             if include_summary:
                 if match_id is None:
                     snapshot = get_prediction_summary_snapshot(conn)
@@ -542,47 +613,95 @@ def list_predictions(
                         "is_stale": False,
                     }
     return {
-        "predictions": [
-            {
-                "id": r[0],
-                "match_id": r[1],
-                "predict_time": r[2].isoformat() if hasattr(r[2], "isoformat") else str(r[2]),
-                "model_name": r[3],
-                "play_type": r[4],
-                "option_code": r[5],
-                "raw_model_probability": float(r[6]) if r[6] is not None else None,
-                "model_probability": float(r[7]) if r[7] is not None else None,
-                "feature_adjusted": (
-                    r[6] is not None and r[7] is not None and abs(float(r[7]) - float(r[6])) > 1e-9
-                ),
-                "market_probability": float(r[8]) if r[8] is not None else None,
-                "fair_odds": float(r[9]) if r[9] is not None else None,
-                "ev": float(r[10]) if r[10] is not None else None,
-                "confidence": float(r[11]) if r[11] is not None else None,
-                "home_team": r[12],
-                "away_team": r[13],
-                "research_evidence": {
-                    "model_version_id": r[14],
-                    "model_version": r[15],
-                    "model_type": r[16],
-                    "feature_set_version": r[17],
-                    "feature_snapshot_id": r[18],
-                    "feature_snapshot_time": r[19].isoformat() if r[19] else None,
-                    "feature_version": r[20],
-                    "feature_categories": [
-                        key for key, present in (r[21] or {}).items() if present is True
-                    ],
-                    "odds_snapshot_id": r[22],
-                    "odds_snapshot_time": r[23].isoformat() if r[23] else None,
-                    "prediction_group_id": str(r[24]) if len(r) > 24 and r[24] else None,
-                },
-            }
-            for r in rows
-        ],
+        "predictions": predictions,
         "total": summary["total"] if summary is not None else None,
         "summary": summary,
         "summary_meta": summary_meta,
     }
+
+
+@router.get("/api/models/research-predictions")
+def list_research_predictions(
+    prediction_id: Annotated[int | None, Query(ge=1)] = None,
+    model_version_id: Annotated[int | None, Query(ge=1)] = None,
+    predict_time: datetime | None = None,
+):
+    """Read a few entire recent matches, or the original history for a narrow lookup."""
+    filters = []
+    if prediction_id is not None:
+        filters.append("p.id = %(prediction_id)s")
+    if model_version_id is not None:
+        filters.append("p.model_version_id = %(model_version_id)s")
+    if predict_time is not None:
+        if predict_time.tzinfo is not None:
+            predict_time = predict_time.astimezone(business_timezone()).replace(tzinfo=None)
+        filters.append("""
+            p.predict_time >= date_trunc('minute', %(predict_time)s::timestamp)
+            AND p.predict_time < date_trunc('minute', %(predict_time)s::timestamp) + interval '1 minute'
+        """)
+
+    if filters:
+        if prediction_id is None:
+            # Time/variant searches use the existing valid-history index. An
+            # exact ID still opens invalid or post-kickoff rows for audit.
+            filters.append("p.validation_status = 'valid'")
+        # Match stored identities first, then load every option of any matched group.
+        # A raw lookup by ID also reaches superseded and invalidated evidence.
+        recent_ctes = f"""
+            WITH history_seeds AS MATERIALIZED (
+                SELECT p.id
+                FROM model_predictions p
+                WHERE {" AND ".join(filters)}
+                ORDER BY p.predict_time DESC, p.ev DESC, p.id DESC LIMIT 50
+            ), history_ids AS (
+                SELECT siblings.prediction_id AS id
+                FROM history_seeds seed
+                JOIN model_prediction_group_options original ON original.prediction_id = seed.id
+                JOIN model_prediction_group_options siblings ON siblings.group_id = original.group_id
+                UNION
+                SELECT id FROM history_seeds
+            ), recent AS (
+                SELECT p.* FROM history_ids ids
+                JOIN model_predictions p ON p.id = ids.id
+            )
+        """
+    else:
+        canonical = canonical_prediction_rows_ctes(
+            match_scope="research_match_scope", active_versions_only=True
+        )
+        recent_ctes = f"""
+            WITH RECURSIVE research_match_scope AS MATERIALIZED (
+                SELECT m.id AS match_id
+                FROM official_matches m
+                WHERE EXISTS (
+                    SELECT 1 FROM model_predictions p
+                    JOIN model_versions mv ON mv.id = p.model_version_id
+                    WHERE p.match_id = m.id AND mv.is_active
+                      AND p.validation_status = 'valid' AND p.predict_time < m.kickoff_time
+                )
+                ORDER BY m.kickoff_time DESC, m.id DESC LIMIT 6
+            ), {canonical}, recent AS (
+                SELECT p.* FROM canonical_prediction_rows p
+                JOIN official_matches m ON m.id = p.match_id
+                WHERE p.validation_status = 'valid' AND p.predict_time < m.kickoff_time
+            )
+        """
+
+    with get_db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SET LOCAL jit = off")
+            return {
+                "predictions": _read_prediction_rows(
+                    cur,
+                    recent_ctes,
+                    {
+                        "prediction_id": prediction_id,
+                        "model_version_id": model_version_id,
+                        "predict_time": predict_time,
+                    },
+                    research_details=True,
+                )
+            }
 
 
 @router.get("/api/models/prediction-groups/{group_id}/feature-context")

@@ -740,6 +740,9 @@ export const api = {
       `/api/models/prediction-groups/${encodeURIComponent(groupId)}/feature-context`,
     ),
 
+  researchPredictions: (filters?: { prediction_id?: number; model_version_id?: number; predict_time?: string }) =>
+    request<{ predictions: Prediction[] }>(`/api/models/research-predictions${qs(filters ?? {})}`),
+
   modelOverview: () =>
     request<import('./types').PredictionModelOverview>('/api/models/overview'),
 

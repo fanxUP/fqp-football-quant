@@ -136,14 +136,15 @@ def test_research_read_parameters_are_bounded(client, query):
     get_db.assert_not_called()
 
 
-def test_research_route_stays_protected(monkeypatch):
+@pytest.mark.parametrize("path", ["/api/predictions?limit=200", "/api/models/research-predictions"])
+def test_research_route_stays_protected(monkeypatch, path):
     from fastapi.testclient import TestClient
 
     from apps.backend.src.app import create_app
 
     monkeypatch.setenv("FQP_AUTH_MODE", "session")
     with patch("apps.backend.src.routers.predictions.get_db") as get_db:
-        response = TestClient(create_app()).get("/api/predictions?limit=200")
+        response = TestClient(create_app()).get(path)
     assert response.status_code == 401
     get_db.assert_not_called()
 

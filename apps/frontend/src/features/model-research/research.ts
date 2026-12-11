@@ -2,6 +2,16 @@ import type { AgentModelBinding } from '../../core/apiClient';
 import type { Prediction, PredictionModelRuntimeState } from '../../core/types';
 import { modelNameLabel, optionLabel, playTypeLabel } from '../../shared/constants';
 
+export function checkedResearchPredictions(value: { predictions: Prediction[] }) {
+  const rows = value?.predictions;
+  if (!Array.isArray(rows) || rows.some(row => !row || !positive(row.id) || !positive(row.match_id)
+    || [row.model_name, row.play_type, row.option_code, row.predict_time, row.home_team, row.away_team].some(item => typeof item !== 'string')
+    || [row.raw_model_probability, row.model_probability, row.market_probability, row.fair_odds, row.ev, row.confidence]
+      .some(item => item !== null && (typeof item !== 'number' || !Number.isFinite(item))))
+    || new Set(rows.map(row => row.id)).size !== rows.length) throw new Error('预测记录身份或指标格式不正确');
+  return rows;
+}
+
 export const CATEGORY_LABELS: Record<string, string> = {strength:'球队实力',lineup:'阵容',absence:'伤停',rest:'赛程与休息',travel:'旅行与地理',weather:'天气',motivation:'战意',tournament:'赛制'};
 const positive = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value)>0;
 const text = (value: unknown): value is string => typeof value==='string' && !!value.trim();
@@ -30,16 +40,111 @@ export function comparisonReason(left: Prediction, right: Prediction): string | 
   if (left.option_code!==right.option_code) return '原始选项不同';
   if (left.predict_time!==right.predict_time) return '预测时刻不同';
   const a=left.research_evidence!,b=right.research_evidence!;
+  if (a.valid_prematch === false || b.valid_prematch === false) return '未通过赛前校验';
+  if (a.market_variant != null && b.market_variant != null && a.market_variant !== b.market_variant) return '盘口不同';
   if (a.feature_snapshot_id!==b.feature_snapshot_id || a.feature_version!==b.feature_version || a.feature_snapshot_time!==b.feature_snapshot_time) return '特征快照不同';
   if (a.odds_snapshot_id!==b.odds_snapshot_id || a.odds_snapshot_time!==b.odds_snapshot_time) return '赔率快照不同';
   if ([left.model_probability,right.model_probability].some(p=>typeof p!=='number'||!Number.isFinite(p)||p<0||p>1)) return '概率缺失或非法';
   return null;
 }
-export function comparableRows(selected: Prediction, rows: Prediction[]): Prediction[] {
+export function compareOutputs(selected: Prediction, rows: Prediction[]) {
   const matches=rows.filter(row=>!comparisonReason(selected,row));
-  const models=new Set(matches.map(row=>row.model_name));
-  if (models.size<2 || models.size!==matches.length) return [];
-  return matches;
+  const seen = new Set<string>();
+  const conflicts = new Set<string>();
+  for (const row of matches) {
+    if (seen.has(row.model_name)) conflicts.add(row.model_name);
+    seen.add(row.model_name);
+  }
+  const unique = matches.filter(row => !conflicts.has(row.model_name));
+  return { rows: unique.length >= 2 ? unique : [], conflicts: [...conflicts] };
+}
+
+export type PredictionGroup = { key: string; rows: Prediction[]; fallbacks: PredictionGroup[] };
+
+function predictionGroupKey(row: Prediction) {
+  const evidence = row.research_evidence;
+  if (text(evidence?.prediction_group_id)) {
+    return JSON.stringify([
+      'group', evidence.prediction_group_id, row.model_name, evidence.model_version_id,
+      row.match_id, row.play_type, row.predict_time, evidence.market_variant,
+    ]);
+  }
+  if (row.play_type !== 'rqspf' && positive(evidence?.model_version_id) && clock(row.predict_time)) {
+    return JSON.stringify([
+      'legacy', row.model_name, evidence!.model_version_id, row.match_id, row.play_type,
+      row.predict_time, evidence!.feature_snapshot_id,
+    ]);
+  }
+  return `prediction:${row.id}`;
+}
+
+function marketIdentity(group: PredictionGroup, signal: 'market_baseline' | 'market_fallback') {
+  const first = group.rows[0];
+  const evidence = first.research_evidence;
+  if (!evidence?.prediction_group_id || evidence.group_option_count !== group.rows.length
+    || typeof evidence.market_variant !== 'string' || !clock(first.predict_time)) return null;
+
+  const options = new Map<string, readonly [string, number, string, number]>();
+  for (const row of group.rows) {
+    const item = row.research_evidence;
+    const probability = row.model_probability;
+    if (!item || item.signal_kind !== signal || item.valid_prematch !== true
+      || item.market_variant !== evidence.market_variant || item.model_version_id !== evidence.model_version_id
+      || row.model_name !== first.model_name || row.match_id !== first.match_id
+      || row.play_type !== first.play_type || row.predict_time !== first.predict_time
+      || options.has(row.option_code) || !positive(item.odds_snapshot_id) || !item.odds_snapshot_time
+      || !before(item.odds_snapshot_time, row.predict_time)
+      || typeof probability !== 'number' || !Number.isFinite(probability) || probability < 0 || probability > 1) return null;
+    options.set(row.option_code, [row.option_code, item.odds_snapshot_id!, item.odds_snapshot_time, probability]);
+  }
+  return JSON.stringify([first.match_id, first.play_type, first.predict_time, evidence.market_variant, [...options.keys()].sort().map(option => options.get(option))]);
+}
+
+export function groupPredictions(rows: Prediction[], foldMarket = true): PredictionGroup[] {
+  const groups = new Map<string, PredictionGroup>();
+  for (const row of rows) {
+    const key = predictionGroupKey(row);
+    const existing = groups.get(key);
+    if (existing) existing.rows.push(row);
+    else groups.set(key, { key, rows: [row], fallbacks: [] });
+  }
+  const all = [...groups.values()];
+  if (!foldMarket) return all;
+
+  const marketGroups = new Map<string, PredictionGroup | null>();
+  for (const group of all) {
+    if (group.rows[0].model_name !== 'market_baseline') continue;
+    const identity = marketIdentity(group, 'market_baseline');
+    if (identity) marketGroups.set(identity, marketGroups.has(identity) ? null : group);
+  }
+  return all.filter(group => {
+    if (group.rows[0].model_name === 'market_baseline') return true;
+    const identity = marketIdentity(group, 'market_fallback');
+    const baseline = identity && marketGroups.get(identity);
+    if (!baseline) return true;
+    baseline.fallbacks.push(group);
+    return false;
+  });
+}
+
+export function activeBinding(binding: AgentModelBinding) {
+  return binding.enabled && binding.providerEnabled;
+}
+
+export function groupBindings(bindings: AgentModelBinding[]) {
+  const models = new Map<string, AgentModelBinding[]>();
+  const unconfigured: AgentModelBinding[] = [];
+  for (const binding of bindings) {
+    if (!text(binding.providerCode) || !text(binding.model)) {
+      unconfigured.push(binding);
+      continue;
+    }
+    const key = JSON.stringify([binding.providerCode, binding.model]);
+    const agents = models.get(key);
+    if (agents) agents.push(binding);
+    else models.set(key, [binding]);
+  }
+  return { models, unconfigured };
 }
 export type ResearchNode = {key:string;kind:'prediction'|'version'|'feature'|'category'|'output'|'odds'|'policy'|'llm'|'agent';label:string;detail:string;position:[number,number,number]};
 export type ResearchGraph = {nodes:ResearchNode[];edges:{source:string;target:string;configured?:boolean}[]};
@@ -63,12 +168,23 @@ export function predictionGraph(row: Prediction, state?: PredictionModelRuntimeS
   }
   return {nodes,edges};
 }
-export function bindingGraph(binding: AgentModelBinding): ResearchGraph {
-  if (!text(binding.agentCode)||!text(binding.providerCode)||!text(binding.model)) return {nodes:[],edges:[]};
-  const nodes:ResearchNode[]=[
-    {key:`agent:${binding.agentCode}`,kind:'agent',label:binding.agentName || binding.agentCode,detail:`当前Agent绑定配置；${binding.enabled?'绑定启用':'绑定停用'}；不代表实际调用或执行成功`,position:[-18,0,0]},
-    {key:`llm:${binding.providerCode}:${binding.model}`,kind:'llm',label:`${binding.providerName||binding.providerCode} · ${binding.model}`,detail:`语言模型配置；${binding.providerEnabled?'供应商启用':'供应商停用'}；测试状态 ${binding.providerTestStatus||'未知'}；不参与统计预测排名`,position:[18,0,0]},
-  ];
-  return {nodes,edges:[{source:nodes[0].key,target:nodes[1].key,configured:true}]};
+export function bindingGraph(bindings: AgentModelBinding[]): ResearchGraph {
+  const binding = bindings[0];
+  if (!binding || !text(binding.providerCode) || !text(binding.model)) return { nodes: [], edges: [] };
+  const model: ResearchNode = {
+    key: `llm:${binding.providerCode}:${binding.model}`,
+    kind: 'llm',
+    label: `${binding.providerName || binding.providerCode} · ${binding.model}`,
+    detail: `语言模型配置 · ${binding.providerEnabled ? '供应商启用' : '供应商停用'} · 测试状态 ${binding.providerTestStatus || '未知'} · 不参与统计预测排名`,
+    position: [18, 0, 0],
+  };
+  const agents = bindings.map<ResearchNode>((row, index) => ({
+    key: `agent:${row.agentCode}`,
+    kind: 'agent',
+    label: row.agentName || row.agentCode,
+    detail: `当前 Agent 配置 · ${row.enabled ? '绑定启用' : '绑定停用'} · 实际调用情况见调用审计`,
+    position: [-18, 0, (index / Math.max(1, bindings.length - 1) - 0.5) * (bindings.length === 1 ? 0 : 48)],
+  }));
+  return { nodes: [...agents, model], edges: agents.map(agent => ({ source: agent.key, target: model.key, configured: true })) };
 }
 export function metric(value: unknown, percent=false) { return typeof value==='number'&&Number.isFinite(value) && (!percent || (value>=0&&value<=1)) ? percent ? `${(value*100).toFixed(1)}%` : value.toFixed(4) : '—'; }

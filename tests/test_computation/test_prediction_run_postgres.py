@@ -4263,6 +4263,146 @@ def test_evaluation_scope_seeks_only_settled_match_histories(isolated_database):
     assert examined < 500, "unsettled matches must not enter canonical prediction enumeration"
 
 
+def test_research_reads_whole_current_matches_and_opens_superseded_groups(
+    isolated_database, monkeypatch
+):
+    from psycopg2 import sql
+
+    from apps.backend.src.routers import predictions as router
+    from scripts.model_prediction_run_identity import content_sha256
+    from scripts.model_prediction_run_storage import (
+        create_prediction_run,
+        finalize_prediction_run,
+        store_prediction_group,
+    )
+
+    conn, _ = isolated_database
+    capture = MagicMock()
+    captured_cursor = capture.cursor.return_value.__enter__.return_value
+    captured_cursor.fetchall.return_value = []
+    monkeypatch.setattr(router, "get_db", lambda: nullcontext(capture))
+    router.list_research_predictions()
+    query, _ = captured_cursor.execute.call_args.args
+    feature_columns = set(re.findall(r"fs\.(\w+)", query)) - {"match_id"}
+    column_types = {"id": "BIGINT", "snapshot_time": "TIMESTAMP", "feature_version": "TEXT"}
+    with conn.cursor() as cursor:
+        cursor.execute("""ALTER TABLE model_versions ADD COLUMN is_active BOOLEAN,
+            ADD COLUMN version TEXT, ADD COLUMN model_type TEXT, ADD COLUMN feature_set_version TEXT""")
+        cursor.execute(
+            sql.SQL("CREATE TABLE match_feature_snapshots (match_id BIGINT, {})").format(
+                sql.SQL(", ").join(
+                    sql.SQL("{} {}").format(
+                        sql.Identifier(name), sql.SQL(column_types.get(name, "NUMERIC"))
+                    )
+                    for name in sorted(feature_columns)
+                )
+            )
+        )
+        cursor.execute("""INSERT INTO model_versions (model_name, is_active, version)
+            VALUES ('market_baseline',true,'1'), ('lda_shadow',true,'2'), ('lda_shadow',false,'old')""")
+        cursor.execute("""INSERT INTO official_matches(kickoff_time,home_team_name,away_team_name)
+            VALUES ('2026-10-29 21:00','Home','Away')""")
+        cursor.execute("""INSERT INTO match_feature_snapshots (id,match_id,snapshot_time,feature_version)
+            VALUES (77,1,'2026-10-29 16:00','evidence-v1')""")
+        cursor.execute("""INSERT INTO official_odds_snapshots
+            (id,match_id,play_type,option_code,sp_value,snapshot_time)
+            VALUES (31,1,'spf','h',2,'2026-10-29 16:00'),
+                   (32,1,'spf','d',4,'2026-10-29 16:00'),
+                   (33,1,'spf','a',4,'2026-10-29 16:00')""")
+        cursor.execute("""INSERT INTO model_predictions (
+            match_id,model_version_id,play_type,option_code,predict_time,model_probability,validation_status
+            )
+            SELECT 1,1,'bf','option-'||n,'2026-10-29 19:59',0.003,'valid'
+            FROM generate_series(1,210) n""")
+
+    def publish(version_id, predict_time, signal_kind):
+        run_id = uuid.uuid4()
+        create_prediction_run(
+            conn,
+            run_id=run_id,
+            ai_job_run_id=None,
+            release_id="model-research-test",
+            code_fingerprint={"files": {}, "sha256": content_sha256({})},
+            model_manifest=[{"model_version_id": version_id}],
+            input_manifest={"match_ids": [1]},
+            provenance_status="incomplete",
+        )
+        identity = {
+            "match_id": 1,
+            "model_version_id": version_id,
+            "play_type": "spf",
+            "predict_time": predict_time,
+        }
+        store_prediction_group(
+            conn,
+            run_id=run_id,
+            metadata={**identity, "expected_options": ["3", "1", "0"], "feature_snapshot_id": 77},
+            predictions=[
+                {
+                    **identity,
+                    "option_code": option,
+                    "model_probability": probability,
+                    "market_probability": probability,
+                    "break_even_probability": probability,
+                    "market_edge": 0,
+                    "breakeven_edge": 0,
+                    "ev": 0,
+                    "odds_snapshot_id": odds_id,
+                    "feature_snapshot_id": 77,
+                    "validation_status": "valid",
+                    "uncertainty_reason": {"signal_kind": signal_kind},
+                }
+                for option, probability, odds_id in (
+                    ("3", 0.5, 31),
+                    ("1", 0.25, 32),
+                    ("0", 0.25, 33),
+                )
+            ],
+        )
+        finalize_prediction_run(
+            conn,
+            run_id=run_id,
+            run_status="completed",
+            output_summary={
+                "expected_groups": 1,
+                "completed_groups": 1,
+                "skipped_groups": 0,
+                "missing_groups": [],
+                "input_updates_skipped": 0,
+                "completion_reason": "predictions_completed",
+            },
+        )
+
+    publish(2, "2026-10-29T18:00:00", "market_fallback")
+    publish(3, "2026-10-29T18:30:02", "independent_signal")
+    monkeypatch.setattr(router, "get_db", lambda: nullcontext(conn))
+
+    current = router.list_research_predictions()["predictions"]
+    assert len(current) == 213
+    latest = [row for row in current if row["model_name"] == "lda_shadow"]
+    assert {row["option_code"] for row in latest} == {"3", "1", "0"}
+    assert {row["research_evidence"]["signal_kind"] for row in latest} == {"market_fallback"}
+    assert {row["research_evidence"]["group_option_count"] for row in latest} == {3}
+
+    old = router.list_research_predictions(
+        model_version_id=3, predict_time=datetime.fromisoformat("2026-10-29T10:30:00+00:00")
+    )["predictions"]
+    assert {row["option_code"] for row in old} == {"3", "1", "0"}
+    assert {row["research_evidence"]["model_version_id"] for row in old} == {3}
+    assert {row["research_evidence"]["signal_kind"] for row in old} == {"independent_signal"}
+    assert {row["research_evidence"]["odds_snapshot_id"] for row in old} == {31, 32, 33}
+    assert {row["research_evidence"]["feature_snapshot_id"] for row in old} == {77}
+    assert router.list_research_predictions(prediction_id=old[0]["id"])["predictions"] == old
+    with conn.cursor() as cursor:
+        cursor.execute("""INSERT INTO model_predictions (
+            match_id,model_version_id,predict_time,play_type,option_code,validation_status
+            ) VALUES (1,3,'2026-10-29 20:00','spf','3','invalid') RETURNING id""")
+        archived_id = cursor.fetchone()[0]
+    archive = router.list_research_predictions(prediction_id=archived_id)["predictions"]
+    assert archive[0]["id"] == archived_id
+    assert archive[0]["research_evidence"]["valid_prematch"] is False
+
+
 def test_recent_candidate_boundary_falls_back_instead_of_losing_older_eligible_rows(
     isolated_database,
 ):

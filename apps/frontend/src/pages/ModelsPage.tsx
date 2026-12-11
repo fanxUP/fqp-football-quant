@@ -18,12 +18,15 @@ import ModelPerformanceToolbar from './models/ModelPerformanceToolbar';
 import ModelStats from './models/ModelStats';
 import type { PerformancePlayType } from './models/modelPerformanceViews';
 import ModelResearchPanel from '../features/model-research/ModelResearchPanel';
+import { checkedResearchPredictions } from '../features/model-research/research';
+import useManualEvidence from './useManualEvidence';
 import './ModelsPage.css';
 
 const EMPTY_HISTORY: ModelPerformanceHistory = { status: 'ok', metric: 'rolling_hit_rate', window: 20, days: 365, points: [], samples: [] };
+const EMPTY_RESEARCH: Prediction[] = [];
 
 function summaryStatusText(meta: PredictionSummaryMeta | null, summary: PredictionSummary | null): string {
-  if (meta === null) return '全量统计尚未读取；独立于最近 200 条研究记录。';
+  if (meta === null) return '全量统计尚未读取。';
   if (meta.status === 'pending') return '全量统计尚未生成；暂不显示估算值。';
   if (meta.status === 'refreshing') return '全量统计正在分批刷新；当前完整摘要尚不可用，暂不显示部分数据。';
   if (meta.status === 'unavailable' || summary === null) return '暂无可用的全量预测统计快照；暂不显示估算值。';
@@ -59,7 +62,7 @@ export default function ModelsPage() {
   const [evalLoading, setEvalLoading] = useState(true);
   const [historyLoading, setHistoryLoading] = useState(true);
   const predictionPending = useRef(false);
-  const [predictionReceivedAt, setPredictionReceivedAt] = useState<number | null>(null);
+  const research = useManualEvidence(async () => checkedResearchPredictions(await api.researchPredictions()));
   const [error, setError] = useState<string | null>(null);
   const [evalError, setEvalError] = useState<string | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -69,7 +72,7 @@ export default function ModelsPage() {
     predictionPending.current = true;
     setLoading(true); setError(null);
     api.predictions({ limit: 200, include_summary: false }).then((response) => { if (!Array.isArray(response.predictions) || response.predictions.length > 200 || new Set(response.predictions.map(row => row?.id)).size !== response.predictions.length || response.predictions.some(row => !row || !Number.isSafeInteger(row.id) || row.id <= 0 || !Number.isSafeInteger(row.match_id) || row.match_id <= 0 || [row.model_name, row.play_type, row.option_code, row.predict_time, row.home_team, row.away_team].some(value => typeof value !== 'string') || [row.raw_model_probability, row.model_probability, row.market_probability, row.fair_odds, row.ev, row.confidence].some(value => value !== null && (typeof value !== 'number' || !Number.isFinite(value))))) throw new ApiError(502, '预测记录身份、范围或指标格式不正确');
-      setPredictions(response.predictions); setPredictionReceivedAt(Date.now()); }).catch((reason) => setError(reason instanceof ApiError ? reason.message : '预测数据加载失败')).finally(() => { predictionPending.current = false; setLoading(false); });
+      setPredictions(response.predictions); }).catch((reason) => setError(reason instanceof ApiError ? reason.message : '预测数据加载失败')).finally(() => { predictionPending.current = false; setLoading(false); });
   }, []);
   const loadSummary = useCallback(() => {
     if (summaryPending.current) return;
@@ -147,7 +150,7 @@ export default function ModelsPage() {
   return (
     <div className="models-page">
       <PageHeader title="模型表现" subtitle="按独立比赛评估模型，正式结论与小样本观察严格分区" />
-      <ModelResearchPanel predictions={predictions} loading={loading} error={error} receivedAt={predictionReceivedAt} total={summary?.total ?? null} onRefresh={loadPredictions} />
+      <ModelResearchPanel predictions={research.data ?? EMPTY_RESEARCH} loading={research.loading} error={research.error} receivedAt={research.receivedAt} onRefresh={research.refresh} />
       <section aria-label="全量预测统计">
         <button type="button" className="fqp-btn fqp-btn-secondary" onClick={loadSummary} disabled={summaryLoading}>加载全量预测统计</button>
         <p role="status" aria-atomic="true">{summaryStatusText(summaryMeta, summary)} 刷新最近研究记录不会更新此统计。</p>

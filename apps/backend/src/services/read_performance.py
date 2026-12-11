@@ -30,6 +30,7 @@ READ_BUDGET_SECONDS = 8.0
 _BOUNDED_PATHS = {
     "/api/predictions",
     "/api/models/predictions",
+    "/api/models/research-predictions",
     "/api/models/overview",
     "/api/teams",
     "/api/features/snapshots",

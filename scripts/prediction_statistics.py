@@ -39,6 +39,7 @@ def latest_prediction_ctes(
     spf_only: bool = False,
     spf_home_only: bool = False,
     legacy_strategy: str = "recursive",
+    active_versions_only: bool = False,
 ) -> str:
     """Select canonical prediction rows with a bounded legacy access strategy."""
     if spf_home_only and not spf_only:
@@ -51,6 +52,7 @@ def latest_prediction_ctes(
     next_match = "AND p.match_id = %(match_id)s" if filter_match else ""
     play_filter = "AND p.play_type = 'spf'" if spf_only else ""
     option_filter = "AND p.option_code = '3'" if spf_home_only else ""
+    active_filter = "AND mv.is_active IS TRUE" if active_versions_only else ""
     option_keys_cte = (
         "option_keys AS (SELECT '3'::text AS option_code)"
         if spf_home_only
@@ -114,6 +116,7 @@ def latest_prediction_ctes(
                 JOIN model_versions mv ON mv.id = g.model_version_id
                 WHERE g.group_status = 'complete'
                   AND r.run_status IN ('completed', 'partial')
+                  {active_filter}
                   {group_match}
                   {"AND g.play_type = 'spf'" if spf_only else ""}
                 ORDER BY g.match_id, mv.model_name, g.play_type,
@@ -138,6 +141,7 @@ def latest_prediction_ctes(
                       SELECT 1 FROM model_prediction_group_options mapped
                       WHERE mapped.prediction_id = p.id
                   )
+                  {active_filter}
             ), legacy_latest AS (
                 SELECT DISTINCT ON (match_id, model_name, play_type, option_code) *
                 FROM legacy_candidates
@@ -219,6 +223,7 @@ def latest_prediction_ctes(
             JOIN model_versions mv ON mv.id = g.model_version_id
             WHERE g.group_status = 'complete'
               AND r.run_status IN ('completed', 'partial')
+              {active_filter}
               {group_match}
               {"AND g.play_type = 'spf'" if spf_only else ""}
             ORDER BY g.match_id, mv.model_name, g.play_type,
@@ -232,6 +237,7 @@ def latest_prediction_ctes(
                 WHERE g.match_id = keys.match_id AND g.model_name = mv.model_name
                   AND g.play_type = keys.play_type
             )
+            {active_filter}
         ), legacy_by_version AS (
             SELECT p.*, keys.model_name FROM eligible_legacy_keys keys
             CROSS JOIN LATERAL (
@@ -265,10 +271,11 @@ def canonical_prediction_rows_ctes(
     spf_home_only: bool = False,
     prefix: str = "",
     legacy_strategy: str = "recursive",
+    active_versions_only: bool = False,
 ) -> str:
     """Canonical IDs before validity/time filters; preserve complete-group shielding."""
     result = f"""
-        {latest_prediction_ctes(filter_match=False, match_scope=match_scope, spf_only=spf_only, spf_home_only=spf_home_only, legacy_strategy=legacy_strategy)},
+        {latest_prediction_ctes(filter_match=False, match_scope=match_scope, spf_only=spf_only, spf_home_only=spf_home_only, legacy_strategy=legacy_strategy, active_versions_only=active_versions_only)},
         canonical_prediction_ids AS (
             SELECT mapped.prediction_id AS id FROM latest_groups groups
             JOIN model_prediction_group_options mapped ON mapped.group_id = groups.group_id

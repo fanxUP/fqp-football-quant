@@ -525,6 +525,10 @@ export interface PredictionResearchEvidence {
   odds_snapshot_id: number | null;
   odds_snapshot_time: string | null;
   prediction_group_id?: string | null;
+  signal_kind?: 'market_baseline' | 'market_fallback' | 'non_independent_score_projection' | 'independent_signal' | null;
+  market_variant?: string | null;
+  group_option_count?: number | null;
+  valid_prematch?: boolean;
 }
 
 export interface PredictionFeatureContextBatch {
