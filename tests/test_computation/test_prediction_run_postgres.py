@@ -18,6 +18,22 @@ import pytest
 from psycopg2.errors import LockNotAvailable, RaiseException, StringDataRightTruncation
 
 
+def analyze_fixture_schema(cursor) -> None:
+    """Collect planner statistics only for this test's isolated schema."""
+    from psycopg2 import sql
+
+    cursor.execute(
+        """SELECT n.nspname, c.relname
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p', 'm')
+           ORDER BY c.oid"""
+    )
+    for schema, table in cursor.fetchall():
+        cursor.execute(
+            sql.SQL("ANALYZE {}.{}").format(sql.Identifier(schema), sql.Identifier(table))
+        )
+
+
 def test_prediction_group_feature_context_is_hashed_and_bound_to_its_cutoff():
     from scripts.model_prediction_run_storage import build_prediction_group_payload
 
@@ -499,7 +515,7 @@ def test_scoped_jobs_do_not_rank_unrelated_prediction_history(
         },
     )
     with conn.cursor() as cursor:
-        cursor.execute("ANALYZE")
+        analyze_fixture_schema(cursor)
     conn.commit()
 
     capture = MagicMock()
@@ -800,7 +816,7 @@ def test_recent_predictions_preserve_latest_semantics_without_ranking_archive(
         cursor.execute(
             sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO fqp").format(sql.Identifier(schema))
         )
-        cursor.execute("ANALYZE")
+        analyze_fixture_schema(cursor)
     conn.commit()
     with conn.cursor() as cursor:
         cursor.execute(*read_setting)
@@ -1111,7 +1127,7 @@ def test_performance_refresh_scopes_latest_rows_before_ranking_archive(
             (match_id,business_date,model_name,play_type,is_correct)
             VALUES (5,CURRENT_DATE-1500,'untouched','spf',1),
                    (103,CURRENT_DATE-1,'obsolete','spf',1)""")
-        cursor.execute("ANALYZE")
+        analyze_fixture_schema(cursor)
     conn.commit()
 
     expected = [
@@ -1235,7 +1251,7 @@ def test_market_baseline_only_reads_matches_in_the_evaluation_scope(
                 (103,1,TIME '10:00','1',0.25,'valid'),
                 (103,1,TIME '10:00','0',0.25,'valid')
             ) p(match_id,version_id,prediction_time,option_code,probability,status)""")
-        cursor.execute("ANALYZE")
+        analyze_fixture_schema(cursor)
         cursor.execute(query)
         actual = cursor.fetchall()
         # Missing/invalid latest baseline outcomes cannot become a zero score.
@@ -1459,7 +1475,7 @@ def test_condition_statistics_only_rank_predictions_for_evaluated_matches(
                     },
                 )
     with conn.cursor() as cursor:
-        cursor.execute("ANALYZE")
+        analyze_fixture_schema(cursor)
         cursor.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO fqp").format(sql.Identifier(schema)))
         cursor.execute(
             sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO fqp").format(sql.Identifier(schema))
@@ -1698,7 +1714,7 @@ def test_calibration_reads_seek_latest_before_applying_eligibility(
                 },
             )
     with conn.cursor() as cursor:
-        cursor.execute("ANALYZE")
+        analyze_fixture_schema(cursor)
         cursor.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO fqp").format(sql.Identifier(schema)))
         cursor.execute(
             sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO fqp").format(sql.Identifier(schema))
@@ -1959,7 +1975,7 @@ def test_calibration_training_and_display_exclude_unusable_results_without_block
                 },
             )
     with conn.cursor() as cursor:
-        cursor.execute("ANALYZE")
+        analyze_fixture_schema(cursor)
         cursor.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO fqp").format(sql.Identifier(schema)))
         cursor.execute(
             sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO fqp").format(sql.Identifier(schema))
@@ -2256,7 +2272,7 @@ def test_evaluation_job_stores_only_consistent_complete_results_and_retries_with
                 },
             )
     with conn.cursor() as cursor:
-        cursor.execute("ANALYZE")
+        analyze_fixture_schema(cursor)
         cursor.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO fqp").format(sql.Identifier(schema)))
         cursor.execute(
             sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO fqp").format(sql.Identifier(schema))
@@ -2578,7 +2594,7 @@ def test_backtest_uses_consistent_spf_truth_without_changing_other_play_results(
                 },
             )
     with conn.cursor() as cursor:
-        cursor.execute("ANALYZE")
+        analyze_fixture_schema(cursor)
         cursor.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO fqp").format(sql.Identifier(schema)))
         cursor.execute(
             sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO fqp").format(sql.Identifier(schema))
@@ -3353,7 +3369,7 @@ def test_latest_evaluation_metrics_seek_versions_before_merging_model_names(
             FROM pg_index WHERE indexrelid='idx_mem_identity_latest_scored_spf'::regclass""")
         valid, ready, index_bytes = cursor.fetchone()
         assert valid and ready
-        cursor.execute("ANALYZE")
+        analyze_fixture_schema(cursor)
         cursor.execute(reference_cte + suffix)
         expected = cursor.fetchall()
         cursor.execute(LATEST_METRICS_CTE + suffix)
