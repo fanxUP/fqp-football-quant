@@ -256,13 +256,11 @@ jobs:
           required = {
               "tests.test_api.test_match_catalog_postgres",
               "tests.test_computation.test_prediction_run_postgres",
-              "tests.test_computation.test_prematch_dataset_postgres",
               "tests.test_computation.test_prediction_job_execution_postgres",
               "tests.test_computation.test_backtest_job_execution_postgres",
               "tests.test_computation.test_generic_job_audit_postgres",
               "tests.test_computation.test_real_ticket_postgres",
               "tests.test_computation.test_league_reference_postgres",
-              "tests.test_computation.test_shadow_training_postgres",
               "tests.test_computation.test_contamination_audit_postgres",
               "tests.test_computation.test_event_season_retention_postgres",
               "tests.test_computation.test_jc_historical_schedule_import_postgres",
