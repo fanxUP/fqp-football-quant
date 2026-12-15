@@ -1,5 +1,5 @@
 /** Bounded, query-isolated official odds evidence. */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../core/apiClient';
 import type { OddsMovementsResponse } from '../core/types';
 import Card from '../shared/components/Card';
@@ -9,6 +9,7 @@ import PageHeader from '../shared/components/PageHeader';
 import useReadOnlyResource from '../features/command-center/useReadOnlyResource';
 import { formatTimestamp } from '../shared/utils';
 import OddsDateIndex from './odds/OddsDateIndex';
+import { summarizeOdds } from './odds/oddsMovement';
 import OddsMatchCard from './odds/OddsMatchCard';
 import { OddsHeatmapLegend } from './odds/OddsSnapshotHeatmap';
 import './BusinessEvidence.css';
@@ -32,7 +33,7 @@ export default function OddsMovementPage() {
   const index = useReadOnlyResource(fetchIndex);
   return (
     <div className="be-page">
-      <PageHeader title="赔率走势" subtitle="中国体彩与第三方赔率对照 · 当前数据每 30 秒检查" />
+      <PageHeader title="赔率走势" subtitle={scope === 'current' ? '中国体彩 · 页面打开且可见时，每 30 秒检查一次' : '中国体彩 · 历史记录按小时采样，可手动刷新'} />
       <Card style={{ marginBottom: 20 }}>
         {index.loading && <p>加载赔率日期索引...</p>}
         {index.error && <p className="be-error" role="status">日期索引：{index.error}{index.data ? '，保留上次索引' : ''}</p>}
@@ -77,9 +78,14 @@ function OddsQuery({ scope, businessDate, play }: { scope: Scope; businessDate?:
   const [league, setLeague] = useState('');
   const [capture, setCapture] = useState('');
   const [page, setPage] = useState(1);
-  const matches = resource.data?.matches ?? [];
+  const [movement, setMovement] = useState('');
+  const matches = useMemo(() => (resource.data?.matches ?? []).map(match => ({
+    ...match, summary: summarizeOdds(match.series, play),
+  })), [resource.data, play]);
   const search = query.trim().toLocaleLowerCase();
   const filtered = matches.filter(match => (!league || match.league_name === league)
+    && (!movement || (movement === 'unknown' ? !match.summary.largest
+      : (match.summary.largest?.movement.strength ?? 0) >= Number(movement)))
     && (!capture || (match.capture_status?.status ?? 'pending') === capture)
     && (!search || [match.id, match.official_match_code, match.home_team_name, match.away_team_name, match.league_name].join(' ').toLocaleLowerCase().includes(search)));
   const pages = Math.max(1, Math.ceil(filtered.length / 10));
@@ -88,7 +94,7 @@ function OddsQuery({ scope, businessDate, play }: { scope: Scope; businessDate?:
   useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
   const leagues = [...new Set([...matches.map(match => match.league_name), ...(league ? [league] : [])])].sort();
   const captureOptions = [...new Set([...Object.keys(CAPTURE_LABELS), ...(capture ? [capture] : []), ...matches.map(match => match.capture_status?.status ?? 'pending')])];
-  const reset = () => { setQuery(''); setLeague(''); setCapture(''); setPage(1); };
+  const reset = () => { setQuery(''); setMovement(''); setLeague(''); setCapture(''); setPage(1); };
   const salesWindow = resource.data?.sales_window;
   const resting = scope === 'current' && salesWindow?.is_open === false;
   return (
@@ -97,17 +103,20 @@ function OddsQuery({ scope, businessDate, play }: { scope: Scope; businessDate?:
         <div className="be-toolbar">
           <label>搜索赛事<input type="search" aria-label="搜索赔率赛事" value={query} onChange={event => { setQuery(event.target.value); setPage(1); }} placeholder="球队、编号、联赛" /></label>
           <label>联赛<select aria-label="赔率联赛" value={league} onChange={event => { setLeague(event.target.value); setPage(1); }}><option value="">全部联赛</option>{leagues.map(item => <option key={item} value={item}>{item}</option>)}</select></label>
+          <label>体彩首末变化<select value={movement} onChange={event => { setMovement(event.target.value); setPage(1); }}>
+            <option value="">全部幅度</option><option value="1">有变化</option>
+            <option value="2">至少 5%</option><option value="3">至少 15%</option><option value="unknown">无法比较</option>
+          </select></label>
           <label>采集状态<select aria-label="采集状态" value={capture} onChange={event => { setCapture(event.target.value); setPage(1); }}><option value="">全部状态</option>{captureOptions.map(item => <option key={item} value={item}>{CAPTURE_LABELS[item] ?? item}</option>)}</select></label>
-          <button type="button" onClick={reset} disabled={!query && !league && !capture}>清空赔率筛选</button>
+          <button type="button" onClick={reset} disabled={!query && !league && !capture && !movement}>清空赔率筛选</button>
         </div>
         <div className="be-status" role="status">
-          <span className={resource.error ? 'be-error' : ''}>{resource.error ? `${resource.error}${resource.data ? '，保留上次成功赔率' : ''}` : resource.receivedAt ? `响应获取：${formatTimestamp(new Date(resource.receivedAt).toISOString())}` : '尚未获取赔率响应'}</span>
+          <span className={resource.error ? 'be-error' : ''}>{resource.error ? `${resource.error}${resource.data ? '，保留上次成功赔率' : ''}` : resource.receivedAt ? `上次检查：${formatTimestamp(new Date(resource.receivedAt).toISOString())}` : '尚未获取赔率'}</span>
           <button type="button" onClick={() => void resource.refresh()}>刷新赔率</button>
         </div>
         {resting && matches.length > 0 && <p className="be-note" role="status">{salesWindow.message}。以下为已保存的赔率快照，采集时间见各场比赛。</p>}
-        {matches.length > 0 && play === 'spf' && <p className="be-note">第三方参考来自球探存档，仅对照全场胜平负。各公司展示来源记录的初始和末次赔率。</p>}
         {resource.data?.reference_unavailable && <p className="be-note" role="status">第三方赔率暂不可用，可刷新重试。</p>}
-        <p className="be-note">已获取 {matches.length} 场 · 筛选 {filtered.length} 场 · 最多获取 200 场，每页 10 场。接口总数仅为本次返回数量；获取时间不代表源快照时间。{scope === 'history' ? '历史按小时采样，仅手动刷新。' : '当前查询在页面可见时自动检查。'}</p>
+        <p className="be-note">共加载 {matches.length} 场 · 符合条件 {filtered.length} 场 · 每页 10 场{matches.length === 200 && ' · 仅显示前 200 场'}</p>
       </Card>
       {resource.loading ? <LoadingSpinner text="加载赔率走势..." /> : resource.data && matches.length === 0 ? (
         <EmptyState title={scope === 'history' ? '该日期暂无赔率记录' : resting ? '休市期间暂无可显示的赔率快照' : '当前没有开盘比赛'} description={scope === 'history' ? '请选择其他历史日期' : resting ? salesWindow.message : '赛程开盘后会自动出现在这里'} />
@@ -115,7 +124,7 @@ function OddsQuery({ scope, businessDate, play }: { scope: Scope; businessDate?:
         <>
           {visibleMatches.some(match => match.series.length > 0 || match.reference_1x2) && <OddsHeatmapLegend historical={scope === 'history'} />}
           <div className="be-odds-list">{visibleMatches.map(match => (
-            <OddsMatchCard key={match.id} match={match} playType={play} playLabel={PLAY_LABELS[play]} historical={scope === 'history'} />
+            <OddsMatchCard key={match.id} match={match} summary={match.summary} playType={play} playLabel={PLAY_LABELS[play]} historical={scope === 'history'} />
           ))}</div>
         </>
       )}

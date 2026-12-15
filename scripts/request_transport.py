@@ -1,4 +1,4 @@
-"""Shared quota-governed JSON requests for existing football/news adapters."""
+"""Shared quota-governed JSON requests for existing football adapters."""
 
 from __future__ import annotations
 
@@ -26,9 +26,6 @@ from scripts.request_reuse import RedisRequestReuse, ReusePolicy, ReuseUnavailab
 
 _ENDPOINTS = {
     "api_football": "https://v3.football.api-sports.io/",
-    "newsapi": "https://newsapi.org/v2/everything",
-    "gnews": "https://gnews.io/api/v4/search",
-    "guardian": "https://content.guardianapis.com/search",
 }
 _TRANSIENT_HTTP = {408, 499, 500, 502, 503, 504}
 
@@ -149,33 +146,6 @@ def _body_reason(provider: str, payload: dict[str, Any], *, utc_reset: bool) -> 
                 return "daily_exhausted"
             if "ratelimit" in keys:
                 return "rate_limited"
-            return "provider_rejected"
-    elif provider == "newsapi" and payload.get("status") == "error":
-        code = payload.get("code")
-        if code in ("apiKeyDisabled", "apiKeyInvalid", "apiKeyMissing"):
-            return "authentication_denied"
-        if code == "apiKeyExhausted":
-            return "daily_exhausted"
-        if code == "rateLimited":
-            return "rate_limited"
-        return "provider_rejected"
-    elif provider == "gnews" and payload.get("errors"):
-        errors = payload["errors"]
-        if (
-            utc_reset
-            and isinstance(errors, list)
-            and any(
-                isinstance(error, str)
-                and "request limit for today" in error.lower()
-                and "midnight utc" in error.lower()
-                for error in errors
-            )
-        ):
-            return "daily_exhausted"
-        return "provider_rejected"
-    elif provider == "guardian":
-        body = payload.get("response")
-        if isinstance(body, dict) and body.get("status") == "error":
             return "provider_rejected"
     return None
 

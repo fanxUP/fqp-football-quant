@@ -117,9 +117,16 @@
 .sporttery-summary-copy strong { color: var(--st-ink); font-weight: 500; }
 .sporttery-summary-copy small { display: block; margin-top: 2px; color: var(--st-muted); }
 .sporttery-detail-button { border: 0; background: transparent; color: var(--st-muted); font-size: 15px; }
-.sporttery-slip-details { max-height: 42dvh; overflow-y: auto; border-top: 1px solid var(--fqp-border); }
-.sporttery-selected-details { display: flex; gap: 6px; overflow-x: auto; padding: 9px 12px 0; scrollbar-width: none; }
-.sporttery-selected-details span { flex: 0 0 auto; max-width: 180px; overflow: hidden; border-radius: 5px; padding: 5px 8px; background: var(--fqp-panel-2); color: var(--st-ink); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.sporttery-slip-details { border-top: 1px solid var(--fqp-border); }
+.sporttery-selected-details { display: grid; gap: 6px; padding: 10px 12px; max-height: 22dvh; overflow-y: auto; }
+.slip-choice { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.slip-choice button { flex-shrink: 0; min-height: 40px; }
+.slip-pass-title { padding-inline: 12px; font-size: 14px; }
+.ticket-breakdown, .slip-prize { font-size: 13px; line-height: 1.6; padding: 6px 12px; }
+.ticket-breakdown strong { display: block; font-size: 14px; }
+.sporttery-summary-copy { overflow-wrap: anywhere; }
+.sporttery-detail-button { flex-shrink: 0; }
+.sporttery-pass-grid:empty { display: none; }
 .sporttery-pass-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 12px; }
 .sporttery-pass-grid button { min-height: 43px; border: 1px solid var(--fqp-control-border); border-radius: 7px; background: transparent; color: var(--st-ink); font-size: 17px; }
 .sporttery-pass-grid button.is-selected { border-color: var(--st-red); background: var(--st-red); color: var(--fqp-on-action); }
@@ -380,14 +387,19 @@
   .betting-desktop-workbench .betting-workbench { display: grid; gap: 16px; }
   .betting-desktop-workbench .sporttery-widget-column { border: 1px solid var(--fqp-border); border-radius: var(--fqp-radius-card); }
   .betting-desktop-workbench .sporttery-widget-column .sporttery-terminal { min-height: 0; }
-  .betting-desktop-workbench .betting-slip { display: none; }
+  .betting-desktop-workbench .betting-slip.is-empty { display: none; }
+  .betting-desktop-workbench .betting-slip.has-selections { display: flex; flex-direction: column; margin-bottom: 112px; }
+  .betting-desktop-workbench .betting-recommendations[data-requested="true"] { order: -1; }
+  .betting-desktop-workbench .betting-recommendations[data-requested="true"] .betting-recommendation-list { max-height: 320px; }
+  .sporttery-bet-slip:has(.sporttery-detail-button[aria-expanded="false"]) > :not(.sporttery-slip-summary) { display: none; }
+  .sporttery-bet-slip .sporttery-slip-summary { position: sticky; top: 0; background: var(--fqp-panel); z-index: 1; }
   .betting-desktop-workbench .betting-recommendations { max-height: none; }
   .betting-desktop-workbench .betting-recommendation-list { grid-template-columns: minmax(0, 1fr); }
   .betting-desktop-workbench .sporttery-toolbar { flex-wrap: wrap; gap: 8px; padding: 12px; }
   .sporttery-toolbar-actions { flex-wrap: wrap; }
   .sporttery-toolbar > div button { padding: 8px; font-size: 13px; }
   .betting-desktop-workbench .sporttery-main { padding-bottom: 12px; }
-  .betting-desktop-workbench .sporttery-main:has(.sporttery-bet-slip) { padding-bottom: 220px; }
+
   .betting-desktop-workbench .sporttery-bet-slip { position: fixed; z-index: 40; right: 10px; left: 10px; bottom: max(10px, env(safe-area-inset-bottom)); margin: 0; max-height: 65dvh; overflow-y: auto; box-shadow: var(--fqp-shadow-red); }
   .sporttery-slip-footer { flex-wrap: wrap; }
   .sporttery-slip-footer > button:not(.sporttery-confirm-button) { min-width: 40px; min-height: 44px; }
@@ -422,3 +434,28 @@
   .sporttery-toolbar-actions .sporttery-toolbar-action:active { transform: none; }
   .sporttery-toolbar-actions .sporttery-toolbar-action .is-spinning { animation: none; }
 }
+
+.betting-terminal .slip-note {
+  margin: 0;
+  padding: 10px 14px;
+  background: var(--fqp-panel-2);
+  color: var(--fqp-text);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.betting-terminal .sporttery-slip-footer { flex-wrap: wrap; }
+.betting-terminal .sporttery-confirm-button { font-size: 15px; min-height: 44px; }
+.betting-terminal .sporttery-dialog { overflow-y: auto; }
+
+.betting-terminal .ticket-risk {
+  padding: 10px 14px;
+  border-block: 1px solid var(--fqp-border);
+  color: var(--fqp-text);
+  background: var(--fqp-panel);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.ticket-risk p { margin: 3px 0; }
+.ticket-risk small { color: var(--fqp-text-muted); font-size: 12px; }
+.ticket-risk summary { cursor: pointer; font-weight: 600; padding-block: 6px; }

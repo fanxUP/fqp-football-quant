@@ -472,3 +472,33 @@ def test_scheduled_storage_failure_reports_original_reason(database, monkeypatch
         result["status"] == "store_failed" and "injected storage failure" in result["store_error"]
     )
     assert "injected storage failure" in states(conn)[0][0][2]
+
+
+def test_market_comparison_roundtrip_before_and_after_migration(database, monkeypatch):
+    from apps.backend.src.routers import backtests
+
+    conn, connect, _, _ = database
+    monkeypatch.setattr(backtests, "get_db", lambda: closing(connect()))
+    comparison = {"count": 1, "matches": 1, "model_brier": 0.04, "market_brier": 0.16}
+    comparison["segments"] = {
+        "league": [
+            {"key": "英超", "n_matches": 1, "n_bets": 1, "n_hits": 1, "roi": 1.0, **comparison}
+        ]
+    }
+    result = {"aggregate": {"fixed": {"n_bets": 1, "market_comparison": comparison}}}
+    with closing(connect()) as client:
+        engine = BacktestEngine(client, BacktestConfig())
+        engine.store_results(1, result)
+        assert backtests.get_backtest_detail(1)["results"][0]["market_comparison"] is None
+        migration = Path(__file__).resolve().parents[2] / "sql/143_backtest_market_comparison.sql"
+        with conn.cursor() as cur:
+            cur.execute(migration.read_text())
+            cur.execute(migration.read_text())
+            cur.execute(
+                "INSERT INTO backtest_runs(name,status) VALUES ('new','running') RETURNING id"
+            )
+            run_id = cur.fetchone()[0]
+        conn.commit()
+        engine.store_results(run_id, result)
+    assert backtests.get_backtest_detail(1)["results"][0]["market_comparison"] is None
+    assert backtests.get_backtest_detail(run_id)["results"][0]["market_comparison"] == comparison

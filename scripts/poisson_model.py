@@ -11,26 +11,15 @@ def poisson_pmf(k: int, lam: float) -> float:
 
 
 def score_matrix(lambda_home: float, lambda_away: float, max_goals: int = 7) -> dict[str, float]:
-    matrix = {}
-    for h in range(max_goals + 1):
-        for a in range(max_goals + 1):
-            matrix[f"{h}:{a}"] = poisson_pmf(h, lambda_home) * poisson_pmf(a, lambda_away)
-    # 将大于max_goals的尾部概率留给后续"其它"选项处理；这里先归一化便于玩法推导。
+    home = [poisson_pmf(i, lambda_home) for i in range(max_goals + 1)]
+    away = [poisson_pmf(i, lambda_away) for i in range(max_goals + 1)]
+    matrix = {f"{h}:{a}": x * y for h, x in enumerate(home) for a, y in enumerate(away)}
     s = sum(matrix.values())
     return {k: v / s for k, v in matrix.items()}
 
 
 def derive_1x2(matrix: dict[str, float]) -> dict[str, float]:
-    home = draw = away = 0.0
-    for score, p in matrix.items():
-        h, a = map(int, score.split(":"))
-        if h > a:
-            home += p
-        elif h == a:
-            draw += p
-        else:
-            away += p
-    return {"3": home, "1": draw, "0": away}
+    return derive_handicap(matrix, 0)
 
 
 def derive_handicap(matrix: dict[str, float], handicap: float) -> dict[str, float]:
@@ -146,14 +135,3 @@ def estimate_lambdas_from_odds(
                 best_loss = loss_val
                 best_lam = (lh, la)
     return best_lam
-
-
-if __name__ == "__main__":
-    m = score_matrix(1.45, 1.10)
-    print(derive_1x2(m))
-    print(derive_total_goals(m))
-    # Test lambda estimation
-    lam_h, lam_a = estimate_lambdas_from_odds(0.476, 0.283, 0.241)
-    print(f"Estimated lambdas: home={lam_h:.3f}, away={lam_a:.3f}")
-    test_m = score_matrix(lam_h, lam_a)
-    print(f"Recovered 1x2: {derive_1x2(test_m)}")

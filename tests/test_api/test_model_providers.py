@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-from apps.backend.src.routers import model_providers
+from apps.backend.src.routers import agent_workspace, model_providers
 from apps.backend.src.services.model_gateway import ModelGatewayError
 
 
@@ -11,9 +11,9 @@ def test_failed_manual_call_keeps_provider_model_and_specific_error_code(
 ) -> None:
     connection = MagicMock()
     connection.__enter__.return_value = connection
-    monkeypatch.setattr(model_providers, "get_db", lambda: connection)
+    monkeypatch.setattr(agent_workspace, "get_db", lambda: connection)
     monkeypatch.setattr(
-        model_providers,
+        agent_workspace,
         "invoke_agent_model",
         lambda *_args: (_ for _ in ()).throw(
             ModelGatewayError(
@@ -25,11 +25,11 @@ def test_failed_manual_call_keeps_provider_model_and_specific_error_code(
         ),
     )
     audit = MagicMock()
-    monkeypatch.setattr(model_providers, "record_model_invocation", audit)
+    monkeypatch.setattr(agent_workspace, "record_model_invocation", audit)
 
     response = client.post(
-        "/api/model-providers/agent-bindings/review_agent/invoke",
-        json={"prompt": "检查链路"},
+        "/api/agent-workspace/tasks",
+        json={"agentCode": "review_agent", "title": "检查", "prompt": "检查链路"},
     )
 
     assert response.status_code == 422

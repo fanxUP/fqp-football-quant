@@ -35,7 +35,7 @@ git cat-file -e "$RELEASE_SHA^{commit}"
 [[ "$RELEASE_SHA" == "$(git rev-parse origin/main)" ]] || { echo 'Target must equal current origin/main' >&2; exit 1; }
 ROLLBACK_SHA="$(git rev-parse HEAD)"
 MIGRATION_APPLY_ATTEMPTED=false
-FRONTEND_DEV_DEPENDENCIES_CHANGED=false
+FRONTEND_DEPENDENCIES_CHANGED=false
 FRONTEND_PUBLISH_ATTEMPTED=false
 WEB_ROOT=/var/www/fqp
 SERVICES=(fqp-backend fqp-scheduler fqp-worker)
@@ -52,23 +52,23 @@ has_symlink_component() {
 }
 printf 'Current: %s\nTarget: %s\n' "$ROLLBACK_SHA" "$RELEASE_SHA"
 # Runtime dependency changes still require a separately prepared release. Only
-# verified Vite/Vitest dev-only updates have a matching rollback path here.
+# supported frontend changes have a matching lockfile rollback path here.
 if ! git diff --quiet "$ROLLBACK_SHA" "$RELEASE_SHA" -- requirements.txt requirements-dev.txt pyproject.toml .python-version .node-version apps/model-bridge/package.json apps/model-bridge/package-lock.json; then
     echo 'Dependency/runtime changes require a separately prepared release' >&2
     exit 1
 fi
 if ! git diff --quiet "$ROLLBACK_SHA" "$RELEASE_SHA" -- apps/frontend/package.json apps/frontend/package-lock.json; then
     if ! .venv/bin/python "$SCRIPT_DIR/release_dependencies.py" "$ROLLBACK_SHA" "$RELEASE_SHA"; then
-        echo 'Frontend dependency changes are outside the safe dev-only release policy' >&2
+        echo 'Frontend dependency changes are outside the supported release policies' >&2
         exit 1
     fi
-    FRONTEND_DEV_DEPENDENCIES_CHANGED=true
+    FRONTEND_DEPENDENCIES_CHANGED=true
 fi
 if [[ "$RELEASE_MODE" == '--plan' ]]; then
     git diff --stat "$ROLLBACK_SHA" "$RELEASE_SHA"
     .venv/bin/python "$SCRIPT_DIR/configure_nginx.py" --plan
-    if [[ "$FRONTEND_DEV_DEPENDENCIES_CHANGED" == true ]]; then
-        echo 'Verified frontend Vite/Vitest devDependency update; rollback will reinstall the prior lockfile.'
+    if [[ "$FRONTEND_DEPENDENCIES_CHANGED" == true ]]; then
+        echo 'Verified frontend dependency change; rollback will reinstall the prior lockfile.'
     fi
     echo 'Plan only. Record quality/rollback/HTTP evidence and a migration rehearsal before apply. Ordinary pending migrations require a recent verified backup; --apply-no-backup accepts only reviewed pinned migration sets 123, 124+125, 126, 127, 128, 129, 130, 131, the exact 132+133 prematch scheduling pair, or migration 139 alone after isolated PostgreSQL rehearsals. Migrations 124+125, 126, 127, 128, 129, 130, and 132+133 require isolated PostgreSQL rollback/runtime-role evidence; 131 additionally requires production source-table, queue-seed, trigger, refresh, permission and down-migration evidence plus a report signed with the production host Ed25519 key. The 132+133 rehearsal must prove schedule/odds consumers, published-reference immutability, rollback data preservation, and matching up/down SQL checksums. Migration 139 requires exact up/down SQL checksums, unchanged business rows, a valid/ready recovery index, raw EXPLAIN JSON tied to the reviewed query SHA and showing the restricted fqp role scanning ai_job_runs with the execution-protocol index condition, a report signed by the production host Ed25519 key in namespace fqp-p105-migration-139, rollback removal and valid reapplication; the concurrent-index rehearsal uses 5-second lock and 900-second statement timeouts configured in the migration runner.'
     exit 0
@@ -175,7 +175,7 @@ rollback() {
         || [[ "$(git rev-parse HEAD 2>/dev/null)" != "$ROLLBACK_SHA" ]]; then
         rollback_required 'unable to restore the exact prior checkout'
     fi
-    if [[ "$FRONTEND_DEV_DEPENDENCIES_CHANGED" == true ]] && ! npm --prefix apps/frontend ci --ignore-scripts; then
+    if [[ "$FRONTEND_DEPENDENCIES_CHANGED" == true ]] && ! npm --prefix apps/frontend ci --ignore-scripts; then
         rollback_required 'unable to restore frontend dependencies from the prior lockfile'
     fi
     if ! npm --prefix apps/frontend run build; then

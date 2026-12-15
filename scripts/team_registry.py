@@ -47,48 +47,20 @@ def official_team_code(team_name: str) -> str:
     return f"sporttery-team:{digest}"
 
 
-def ensure_official_match_teams(conn: Any) -> int:
-    """Create missing canonical teams referenced by official match history."""
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT DISTINCT team_name
-            FROM (
-                SELECT NULLIF(BTRIM(home_team_name), '') AS team_name
-                FROM official_matches
-                UNION
-                SELECT NULLIF(BTRIM(away_team_name), '') AS team_name
-                FROM official_matches
-            ) official_names
-            WHERE team_name IS NOT NULL
-            ORDER BY team_name
-            """
-        )
-        names = [row[0] for row in cur.fetchall()]
-
-        cur.execute("SELECT DISTINCT BTRIM(team_name_cn) FROM teams WHERE team_name_cn IS NOT NULL")
-        existing_names = {row[0] for row in cur.fetchall() if row[0]}
-
-        created = 0
-        for team_name in names:
-            if team_name in existing_names:
-                continue
-
-            cur.execute(
-                """
-                INSERT INTO teams (team_code, team_name_cn, short_name)
-                VALUES (%s, %s, %s)
-                ON CONFLICT (team_code) DO UPDATE SET
-                    team_name_cn = EXCLUDED.team_name_cn,
-                    short_name = EXCLUDED.short_name,
-                    updated_at = now()
-                RETURNING id
-                """,
-                (official_team_code(team_name), team_name, team_name[:64]),
-            )
-            if cur.fetchone():
-                created += 1
-                existing_names.add(team_name)
-
-    conn.commit()
-    return created
+def store_verified_alias(cur: Any, team_id: int, source: str, name: str) -> tuple[int, int]:
+    """Keep a prior identity binding. Repeat imports need no write."""
+    cur.execute(
+        """
+        INSERT INTO team_aliases (team_id, source_name, alias_name, language, confidence, is_verified)
+        VALUES (%s, %s, %s, %s, 1.0, true)
+        ON CONFLICT (source_name, alias_name) DO UPDATE SET
+            confidence = 1.0, is_verified = true, language = EXCLUDED.language
+        WHERE team_aliases.team_id = EXCLUDED.team_id
+          AND (team_aliases.is_verified IS NOT TRUE OR team_aliases.confidence IS DISTINCT FROM 1.0
+               OR team_aliases.language IS DISTINCT FROM EXCLUDED.language)
+        RETURNING id, (xmax = 0)
+    """,
+        (team_id, source, name, "zh" if source == "sporttery" else "en"),
+    )
+    row = cur.fetchone()
+    return (1, 0) if row and row[1] else (0, int(bool(row)))

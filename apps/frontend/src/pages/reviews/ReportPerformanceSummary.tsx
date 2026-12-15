@@ -63,8 +63,6 @@ export default function ReportPerformanceSummary({ report }: { report: ReportRes
     ['最大连续失误', `${count(metrics.maxLosingStreak)} 次`],
   ] as const;
   const evidence = report.evidenceSummary;
-  const errors = report.errorAnalysis;
-  const strategy = report.strategySummary;
 
   return <section className="automatic-report-performance" aria-label="真实赛果评价">
     <div className="automatic-report-subheading">
@@ -85,19 +83,5 @@ export default function ReportPerformanceSummary({ report }: { report: ReportRes
       <span>可靠新闻证据：{evidence.newsEvidenceCount} 条</span>
       <span>缺少外部资料：{evidence.missingMatchCount} 场</span>
     </div>}
-    {errors && errors.byType.length > 0 && <section className="automatic-report-review-list" aria-label="主要错因">
-      <h4>主要错因</h4>
-      <ul>{errors.byType.slice(0, 5).map((item) => <li key={item.code}>
-        <strong>{item.label} · {item.count} 次</strong><span>{item.suggestedAction}</span>
-      </li>)}</ul>
-    </section>}
-    {strategy && <section className="automatic-report-review-list" aria-label="复盘结论与后续动作">
-      <h4>复盘结论与后续动作</h4>
-      <ul>
-        {strategy.findings.map((item) => <li key={`finding-${item}`}>{item}</li>)}
-        {strategy.actions.map((item) => <li key={`action-${item}`}>{item}</li>)}
-      </ul>
-      <p className="automatic-report-safety-notice">{strategy.safetyNotice}</p>
-    </section>}
   </section>;
 }

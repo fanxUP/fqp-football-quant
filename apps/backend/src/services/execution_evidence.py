@@ -8,8 +8,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 from apps.backend.src.services.pipeline_status import utc_iso
-from scripts.agent_storage import list_agent_tasks, list_agents, list_job_runs
-from scripts.local.scheduler_heartbeat import get_scheduler_status
 
 _CODE = re.compile(r"[A-Za-z0-9_.-]{1,80}\Z")
 _ID_KEYS = {
@@ -129,45 +127,6 @@ def _job_metadata(row: dict[str, Any]) -> dict[str, Any]:
         "finished_at": utc_iso(row.get("finished_at")),
         "duration_ms": row.get("duration_ms") if _number(row.get("duration_ms")) else None,
         "retry_count": row.get("retry_count") if _number(row.get("retry_count")) else 0,
-    }
-
-
-def get_execution_overview(conn: Any, limit: int = 100) -> dict[str, Any]:
-    """Latest bounded records, not exhaustive current execution/heartbeat truth."""
-    agents = [
-        {
-            "id": row["id"],
-            "agent_name": _code(row.get("agent_name")),
-            "agent_type": _code(row.get("agent_type")),
-            "is_active": bool(row.get("is_active")),
-        }
-        for row in list_agents(conn)
-    ]
-    jobs = [_job_metadata(row) for row in list_job_runs(conn, limit=limit)]
-    tasks = [
-        {
-            "id": row["id"],
-            "task_code": _code(row.get("task_code")),
-            "task_title": str(row.get("task_title") or "未命名")[:100],
-            "owner_agent": _code(row.get("owner_agent")),
-            "status": _status(row.get("status")),
-            "started_at": utc_iso(row.get("started_at")),
-            "finished_at": utc_iso(row.get("finished_at")),
-            "updated_at": utc_iso(row.get("updated_at")),
-            "human_review_required": bool(row.get("human_review_required")),
-        }
-        for row in list_agent_tasks(conn, limit=50)
-    ]
-    scheduler = get_scheduler_status()
-    return {
-        "agents": agents,
-        "jobs": jobs,
-        "tasks": tasks,
-        "scheduler": {
-            "running": scheduler.get("running") is True,
-            "heartbeat_at": utc_iso(scheduler.get("heartbeat_at")),
-        },
-        "observed_at": utc_iso(datetime.now(UTC)),
     }
 
 

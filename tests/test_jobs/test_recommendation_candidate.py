@@ -7,7 +7,6 @@ from scripts.jobs.run_recommendation_candidate import (
     _build_virtual_recommendation_tickets,
     _load_prediction_feature_quality,
     _load_reusable_ticket_summary,
-    _market_allows_pass,
     _market_sp_quality,
     _option_label,
     _prediction_sp_value,
@@ -159,11 +158,7 @@ def test_daily_pool_preserves_a_playable_single_when_highest_ev_is_pass_only(
 
     pool = recommendation.load_recommendation_candidates(conn)
     assert [item["play_type"] for item in pool.candidates] == ["spf"]
-    tickets = _build_virtual_recommendation_tickets(
-        pool.candidates,
-        single_allowed=pool.single_allowed,
-        pass_allowed=pool.pass_allowed,
-    )
+    tickets = _build_virtual_recommendation_tickets(pool)
     assert tickets and all(ticket["ticket"]["pass_type"] == "single" for ticket in tickets)
 
 
@@ -198,7 +193,7 @@ def test_sp_quality_isolated_by_match_and_play_type():
         row[16] = sp_value
         return tuple(row)
 
-    quality, valid_match_count = _market_sp_quality(
+    quality = _market_sp_quality(
         [
             prediction("spf", "3", 2.10),
             prediction("spf", "1", 3.20),
@@ -210,7 +205,6 @@ def test_sp_quality_isolated_by_match_and_play_type():
 
     assert quality[(7, "spf")] is True
     assert quality[(7, "zjq")] is False
-    assert valid_match_count == 1
 
 
 def test_only_current_independent_model_tickets_are_reusable(mock_conn):
@@ -235,102 +229,93 @@ def test_only_current_independent_model_tickets_are_reusable(mock_conn):
     ) in query
 
 
-def test_virtual_recommendations_spend_the_full_daily_budget_on_sellable_singles():
-    candidates = [
-        {
-            "match_id": 7,
-            "play_type": "spf",
-            "sp_value": 2.40,
-            "ev": 0.20,
-            "risk_score": 0.62,
-        },
-        {
-            "match_id": 8,
-            "play_type": "rqspf",
-            "sp_value": 3.10,
-            "ev": 0.18,
-            "risk_score": 0.58,
-        },
+def test_single_unit_stake_does_not_depend_on_pool_size():
+    picks = [{"match_id": n, "sp_value": 2.4, "ev": 0.2} for n in range(6)]
+    for count in (1, 3, 6):
+        tickets = _build_virtual_recommendation_tickets(
+            recommendation.CandidatePool("ready", "", picks[:count])
+        )
+        assert len(tickets) == min(count, 5)
+        for n, entry in enumerate(tickets):
+            assert entry["items"] == [picks[n]]
+            ticket = entry["ticket"]
+            assert ticket["strategy_pool"] == "agent_virtual_recommendation"
+            assert ticket["ticket_type"] == "virtual_recommendation"
+            assert ticket["pass_type"] == "single"
+            assert ticket["multiple"] == ticket["bet_count"] == 1
+            assert ticket["suggested_stake"] == 2
+            assert ticket["estimated_return"] == ticket["max_return"] == 4.8
+
+
+def test_non_positive_favorite_does_not_promote_long_shot():
+    for ev in (-0.1, 0, float("nan"), float("inf")):
+        favorite = dict(match_id=1, play_type="spf", model_probability=0.6, ev=ev)
+        other = dict(favorite, model_probability=0.2, ev=0.5)
+        assert _select_daily_candidates([favorite, other]) == []
+
+
+def test_bad_odds_or_nonpositive_ev_cannot_be_issued():
+    for sp, ev in [(0, 0.2), (2, 0), (2, -0.1)]:
+        pool = recommendation.CandidatePool("ready", "", [{"sp_value": sp, "ev": ev}])
+        assert not _build_virtual_recommendation_tickets(pool)
+
+
+def test_match_check_explains_ranking_and_permissions_without_changing_pool(mock_conn, monkeypatch):
+    conn, cur = mock_conn
+    rows = [
+        (
+            i,
+            i,
+            1,
+            "spf",
+            "3",
+            0.6,
+            0.5,
+            1 - i / 10,
+            None,
+            None,
+            1,
+            i,
+            "home",
+            "away",
+            "league",
+            None,
+            2 if i != 9 else 0,
+            "model",
+        )
+        for i in range(1, 10)
     ]
-
-    tickets = _build_virtual_recommendation_tickets(
-        candidates,
-        single_allowed={(7, "spf")},
-        pass_allowed=set(),
+    monkeypatch.setattr(recommendation, "load_actionable_predictions", lambda *_: rows)
+    monkeypatch.setattr(
+        recommendation,
+        "_load_prediction_feature_quality",
+        lambda *_: {i: 29 if i == 8 else 30 for i in range(1, 10)},
     )
-
-    assert sum(entry["ticket"]["suggested_stake"] for entry in tickets) == 500.0
-    assert all(
-        entry["ticket"]["strategy_pool"] == "agent_virtual_recommendation" for entry in tickets
-    )
-    assert all(entry["ticket"]["ticket_type"] == "virtual_recommendation" for entry in tickets)
-    assert [entry["ticket"]["multiple"] for entry in tickets] == [50, 50, 50, 50, 50]
-    assert [entry["ticket"]["suggested_stake"] for entry in tickets] == [100.0] * 5
-    assert all(entry["items"] == [candidates[0]] for entry in tickets)
-
-
-def test_virtual_recommendations_split_99x_into_two_physical_tickets():
-    assert recommendation._stake_chunks(198.0) == [100.0, 98.0]
-
-
-def test_virtual_recommendations_use_two_match_pass_when_single_is_unavailable():
-    candidates = [
-        {
-            "match_id": 7,
-            "play_type": "spf",
-            "sp_value": 2.40,
-            "ev": 0.20,
-            "risk_score": 0.62,
-        },
-        {
-            "match_id": 8,
-            "play_type": "rqspf",
-            "sp_value": 3.10,
-            "ev": 0.18,
-            "risk_score": 0.58,
-        },
+    cur.fetchall.return_value = [
+        (i, "spf", i <= 6, {"_pool": {"allUp": i == 7}}) for i in range(1, 10)
     ]
-
-    tickets = _build_virtual_recommendation_tickets(
-        candidates,
-        single_allowed=set(),
-        pass_allowed={(7, "spf"), (8, "rqspf")},
-    )
-
-    assert sum(entry["ticket"]["suggested_stake"] for entry in tickets) == 500.0
-    assert all(entry["ticket"]["pass_type"] == "2x1" for entry in tickets)
-    assert all([item["match_id"] for item in entry["items"]] == [7, 8] for entry in tickets)
-
-
-def test_virtual_recommendations_stop_only_without_an_official_bet_route():
-    candidates = [
-        {"match_id": 7, "play_type": "spf", "sp_value": 2.40, "ev": 0.20},
-        {"match_id": 8, "play_type": "rqspf", "sp_value": 3.10, "ev": 0.18},
-    ]
-
-    tickets = _build_virtual_recommendation_tickets(
-        candidates,
-        single_allowed=set(),
-        pass_allowed={(7, "spf")},
-    )
-
-    assert tickets == []
-
-
-def test_virtual_recommendations_reject_zero_sp_candidate():
-    candidates = [
-        {"match_id": 7, "play_type": "zjq", "sp_value": 0, "ev": 0.20},
-    ]
-
-    tickets = _build_virtual_recommendation_tickets(
-        candidates,
-        single_allowed={(7, "zjq")},
-        pass_allowed={(7, "zjq")},
-    )
-
-    assert tickets == []
-
-
-def test_market_allows_pass_reads_current_sporttery_capability_fields():
-    assert _market_allows_pass({"_pool": {"cbtAllUp": 1, "intAllUp": 0}}) is True
-    assert _market_allows_pass({"_pool": {"cbtAllUp": 0, "intAllUp": 0}}) is False
+    load = recommendation.load_recommendation_candidates
+    original = load(conn)
+    for match_id, reason in [
+        (1, "会选中本场"),
+        (6, "排在名额之外"),
+        (7, "不支持单关"),
+        (8, "29 分"),
+        (9, "赔率缺失"),
+        (10, "无法确定"),
+    ]:
+        pool = load(conn, explain_match_id=match_id)
+        assert pool.candidates == original.candidates
+        assert reason in pool.match_check
+    cur.fetchall.return_value = [(7, "spf", False, {"_pool": {"allUp": True}})]
+    cur.fetchall.return_value = [(i, "spf", False, {"_pool": {"allUp": True}}) for i in range(1, 4)]
+    assert load(conn).status == "insufficient_conditions"
+    assert not load(conn).candidates
+    cur.fetchall.return_value = [(1, "spf", True)]
+    for ev in (0, -0.2):
+        rows[0] = (*rows[0][:7], ev, *rows[0][8:])
+        archive = {}
+        pool = load(conn, explain_match_id=1, archive=archive)
+        assert pool.status == "insufficient_conditions" and not pool.candidates
+        assert archive[1]["reasonCode"] == "ev"
+        assert archive[1]["reason"] == pool.match_check

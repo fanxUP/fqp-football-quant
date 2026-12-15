@@ -5,9 +5,7 @@ import {
   passTypeLabel,
   playTypeLabel,
   agentLabel,
-  agentTypeLabel,
   reviewStatusLabel,
-  permissionLevelLabel,
   riskLabel,
   statusLabel,
   strategyPoolLabel,
@@ -63,8 +61,6 @@ describe('智能代理内部标识中文标签', () => {
   it('将代理代码与审核状态显示为中文', () => {
     expect(agentLabel('recommendation_agent')).toBe('推荐代理');
     expect(agentLabel('review_agent')).toBe('复盘代理');
-    expect(agentTypeLabel('orchestrator')).toBe('任务编排');
-    expect(permissionLevelLabel('P3_controlled')).toBe('P3-受控执行');
     expect(reviewStatusLabel('approved')).toBe('已批准');
     expect(reviewStatusLabel('rejected')).toBe('已拒绝');
   });

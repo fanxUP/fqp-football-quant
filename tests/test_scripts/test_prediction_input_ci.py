@@ -8,11 +8,8 @@ import pytest
 from scripts.ci.verify_prediction_input_results import main, verify_report
 
 MODULES = (
-    "tests.test_storage.test_prediction_input_policy",
     "tests.test_computation.test_prediction_input_updates_postgres",
-    "tests.test_computation.test_prediction_input_revisions_postgres",
     "tests.test_computation.test_prediction_input_fence_postgres",
-    "tests.test_computation.test_prediction_input_runtime_postgres",
     "tests.test_local.test_native_database_runtime",
 )
 

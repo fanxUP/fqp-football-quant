@@ -15,10 +15,11 @@ from psycopg2.extras import Json
 from scripts.model_prediction_run_identity import (
     canonical_json_bytes,
     content_sha256,
+    prediction_time_json,
     verify_prediction_feature_context,
 )
 from scripts.model_storage import store_model_prediction
-from scripts.prediction_input_updates import InputUpdateSuperseded
+from scripts.prediction_input_fence import InputUpdateSuperseded
 
 
 def _uuid(value: uuid.UUID | str) -> uuid.UUID:
@@ -85,6 +86,7 @@ _PREDICTION_NUMERIC_SCALES = {
 
 def _stored_prediction_fields(prediction: Mapping[str, Any]) -> dict[str, Any]:
     fields = {name: prediction.get(name) for name in _PREDICTION_OUTPUT_FIELDS}
+    fields["predict_time"] = prediction_time_json(prediction["predict_time"])
     fields["raw_model_probability"] = prediction.get(
         "raw_model_probability", prediction.get("model_probability")
     )
@@ -226,7 +228,7 @@ def build_prediction_group_payload(
         "model_version_id": int(metadata["model_version_id"]),
         "play_type": str(metadata["play_type"]),
         "market_variant": market_variant,
-        "predict_time": str(predict_time),
+        "predict_time": prediction_time_json(predict_time),
         "expected_options": expected,
         "probability_vector": vector,
         "score_matrix": metadata.get("score_matrix"),

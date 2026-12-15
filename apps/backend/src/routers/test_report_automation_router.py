@@ -46,8 +46,7 @@ def test_snapshot_api_exposes_safe_performance_summary_without_raw_match_series(
     assert report["performanceMetrics"]["sampleCount"] == 9
     assert report["performanceBreakdowns"]["models"][0]["key"] == "Elo"
     assert report["evidenceSummary"]["newsEvidenceCount"] == 0
-    assert report["errorAnalysis"] == {"errorCount": 4, "byType": []}
-    assert report["strategySummary"]["status"] == "review_required"
+    assert "errorAnalysis" not in report and "strategySummary" not in report
     assert report["upsetSummary"]["count"] == 1
     assert report["snapshotRevision"] == 2
     assert report["interpretationRequiresRefresh"] is True

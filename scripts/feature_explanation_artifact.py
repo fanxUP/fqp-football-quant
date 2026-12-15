@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from functools import lru_cache
+from numbers import Integral
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -131,12 +132,22 @@ def read_state() -> dict[str, Any]:
         return {"artifact": None, "error": "解释模型工件不可用，等待后台重新训练"}
 
 
+def artifact_matches_features(classifier: Any, feature_columns: tuple[str, ...]) -> bool:
+    """Check fitted width, and fitted ordered names when the artifact records them."""
+    try:
+        width = getattr(classifier, "n_features_in_", None)
+        if not isinstance(width, Integral) or width != len(feature_columns):
+            return False
+        names = getattr(classifier, "feature_names_in_", None)
+        return names is None or tuple(names) == feature_columns
+    except AttributeError, TypeError, ValueError:
+        return False
+
+
 @lru_cache(maxsize=1)
 def _load_classifier(content: str, features: tuple[str, ...]) -> Any:
     import numpy as np
     import xgboost as xgb
-
-    from scripts.shadow_model_helpers import artifact_matches_features
 
     model = xgb.XGBClassifier(n_jobs=1)
     model.load_model(bytearray(base64.b64decode(content, validate=True)))

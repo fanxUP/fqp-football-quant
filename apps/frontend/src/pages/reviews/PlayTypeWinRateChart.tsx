@@ -17,8 +17,8 @@ export default function PlayTypeWinRateChart({ data, loading = false }: PlayType
 
   return (
     <ChartFrame
-      title="各玩法胜率走势"
-      subtitle="按结算日期统计 · 纵轴单位 %"
+      title="各玩法选项命中率走势"
+      subtitle="按结算日统计 · 命中票项 / 有效票项"
       height={320}
       loading={loading}
       empty={!loading && series.length === 0}
@@ -26,7 +26,7 @@ export default function PlayTypeWinRateChart({ data, loading = false }: PlayType
     >
       <LightweightLineChart
         series={series}
-        ariaLabel="各玩法胜率对比"
+        ariaLabel="各玩法选项命中率对比"
         height={320}
         valuePrecision={1}
         valueSuffix="%"

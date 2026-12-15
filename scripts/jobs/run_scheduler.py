@@ -19,7 +19,6 @@ from zoneinfo import ZoneInfo
 
 from scripts.daily_decision_storage import RECOMMENDATION_START_HOUR
 from scripts.sporttery_sales import get_sporttery_sales_window
-from scripts.weather_schedule import weather_collection_cron
 
 # Sporttery may add matches or change sale/pool permissions after midnight.
 # Check for newly listed matches before and throughout the 20:30 window.
@@ -31,19 +30,6 @@ RECOMMENDATION_DECISION_CRON = {"hour": f"{RECOMMENDATION_START_HOUR}-23", "minu
 # Run the bounded statistics refresh after prediction windows and before the
 # cold-review jobs, avoiding a same-minute start with cold evidence collection.
 PREDICTION_STATISTICS_REFRESH_CRON = {"minute": "18,48"}
-# Search aggregators at most once every two hours. The job is registered only
-# when the explicit collection flag is enabled, so a newly deployed server
-# never starts external news traffic by accident.
-NEWS_COLLECTION_CRON = {"hour": "0-22/2", "minute": 20}
-# Convert already stored articles into local structured events after collection.
-# When the dedicated Agent is ready, at most ten model calls are allowed per run;
-# deterministic extraction remains the failure-isolated fallback.
-NEWS_EXTRACTION_CRON = {"minute": 25}
-# Capture feature states just after the nearest extraction window. The inserts
-# are immutable and idempotent, so missed schedules can be reconstructed later.
-NEWS_SNAPSHOT_CRON = {"minute": "12,27,42,57"}
-# Compare the latest frozen T-45 snapshot with the formal baseline once per hour.
-NEWS_SHADOW_CRON = {"minute": 32}
 # Daily reports are completion-driven.  The lightweight readiness check repeats
 # every 30 minutes during the review window and writes only after the official
 # result, the post-match evidence window, and related ticket settlement agree.
@@ -65,14 +51,6 @@ MONTHLY_REPORT_CHECK_CRON = {
 # run is interrupted by a transient upstream TLS/network failure, make only one
 # delayed retry rather than polling or repeatedly re-running the whole catalog.
 SEASON_RECONCILIATION_RETRY_TIME = clock_time(hour=1, minute=5)
-STARTUP_RECOVERY_JOB_CODES = (
-    "seed_agent_registry",
-    "seed_api_football_registry",
-    "seed_stadium_registry",
-    "settle_tickets",
-    "build_feature_snapshots",
-    "run_recommendation_candidate",
-)
 logger = logging.getLogger(__name__)
 
 
@@ -183,18 +161,31 @@ def _run_startup_health_snapshot() -> dict[str, Any]:
     return result
 
 
-def _run_durable_recovery_startup() -> dict[str, Any]:
-    """Plan every boot and execute only when the explicit mode is enabled."""
-    from scripts.jobs.startup_recovery_coordinator import run_startup_recovery_plan
+def _startup_handlers():
+    # A fresh health snapshot must not hide pending retries from this boot.
+    session_id = None
 
-    plan = run_startup_recovery_plan()
-    if plan.get("status") != "planned" or plan.get("mode") != "execute":
-        return plan
-    from scripts.jobs.startup_recovery_executor import execute_recovery_session
+    def recover():
+        nonlocal session_id
+        if session_id is None:
+            from scripts.jobs.startup_recovery_coordinator import run_startup_recovery_plan
 
-    result = execute_recovery_session(int(plan["session_id"]))
-    print(f"[scheduler] durable recovery execution: {result}")
-    return result
+            plan = run_startup_recovery_plan()
+            if plan.get("status") != "planned" or plan.get("mode") != "execute":
+                return plan
+            session_id = int(plan["session_id"])
+        from scripts.jobs.startup_recovery_executor import execute_recovery_session
+
+        return execute_recovery_session(session_id)
+
+    def refresh_features():
+        if session_id is not None:
+            return {"status": "skipped", "reason": "durable_recovery_owned"}
+        from scripts.jobs.run_feature_snapshot_build import run
+
+        return run()
+
+    return recover, refresh_features
 
 
 def _odds_dispatch_owner() -> str:
@@ -265,8 +256,6 @@ def _audited_job(
         "build_feature_snapshots",
         "collect_injury_data",
         "collect_lineup_data",
-        "collect_upset_provider_evidence",
-        "collect_weather",
         "run_model_prediction",
         "train_probability_calibration",
         "train_feature_explanation",
@@ -275,7 +264,6 @@ def _audited_job(
         "validate_evidence_chain",
         "audit_data_contamination",
         "run_backtest",
-        "train_negative_binomial_shadow",
     }
     if job_code in self_tracked:
         return fn
@@ -397,8 +385,9 @@ def main() -> None:
         # ----- Startup recovery: retry critical idempotent jobs until ready -----
         from scripts.jobs.startup_recovery import StartupRecovery
 
+        recover, refresh_features = _startup_handlers()
         startup_tasks: dict[str, Callable[[], Any]] = {
-            "durable_recovery_plan": _run_durable_recovery_startup,
+            "durable_recovery_plan": recover,
             "seed_agent_registry": lambda: __import__(
                 "scripts.jobs.seed_agent_registry", fromlist=["run"]
             ).run(),
@@ -411,15 +400,10 @@ def main() -> None:
                     "seed_api_football_registry": lambda: __import__(
                         "scripts.jobs.seed_api_football_registry", fromlist=["run"]
                     ).run(),
-                    "seed_stadium_registry": lambda: __import__(
-                        "scripts.jobs.seed_stadium_registry", fromlist=["run"]
-                    ).run(),
                     "settle_tickets": lambda: __import__(
                         "scripts.jobs.settle_tickets", fromlist=["run"]
                     ).run(),
-                    "build_feature_snapshots": lambda: __import__(
-                        "scripts.jobs.run_feature_snapshot_build", fromlist=["run"]
-                    ).run(),
+                    "build_feature_snapshots": refresh_features,
                     "run_recommendation_candidate": _run_recommendation_catchup,
                 }
             )
@@ -590,7 +574,7 @@ def main() -> None:
             )
 
             # ----- Stage 3: feature jobs -----
-            # Daily at 02:00: populate teams/leagues
+            # Populate official aliases before the daily Elo update
             scheduler.add_job(
                 _audited_job(
                     "populate_teams_leagues",
@@ -601,8 +585,8 @@ def main() -> None:
                     ).populate_all(),
                 ),
                 "cron",
-                hour=2,
-                minute=0,
+                hour=0,
+                minute=30,
                 id="populate_teams_leagues",
             )
 
@@ -621,37 +605,6 @@ def main() -> None:
                 hour=2,
                 minute=3,
                 id="seed_api_football_registry_daily",
-            )
-
-            # Daily after team population: map supported home teams to stadium coordinates.
-            scheduler.add_job(
-                _audited_job(
-                    "seed_stadium_registry",
-                    "球场基础数据校准",
-                    "feature_agent",
-                    lambda: __import__(
-                        "scripts.jobs.seed_stadium_registry", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour=2,
-                minute=5,
-                id="seed_stadium_registry_daily",
-            )
-
-            # Every 6 hours: build feature snapshots
-            scheduler.add_job(
-                _audited_job(
-                    "build_feature_snapshots",
-                    "特征快照构建",
-                    "feature_agent",
-                    lambda: __import__(
-                        "scripts.jobs.run_feature_snapshot_build", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour="*/6",
-                id="build_feature_snapshots",
             )
 
             # ----- Stage 3b: enrichment data collection jobs -----
@@ -710,20 +663,7 @@ def main() -> None:
                 ),
                 "cron",
                 minute="14,44",
-                id="refresh_pre_match_features",
-            )
-
-            # Refresh weather before its six-hour P104 freshness window expires.
-            scheduler.add_job(
-                _audited_job(
-                    "collect_weather",
-                    "天气数据采集",
-                    "crawler_agent",
-                    lambda: __import__("scripts.jobs.collect_weather", fromlist=["run"]).run(),
-                ),
-                "cron",
-                **weather_collection_cron(),
-                id="collect_weather",
+                id="build_feature_snapshots",
             )
 
             # ----- Stage 4: model & recommendation jobs -----
@@ -754,23 +694,6 @@ def main() -> None:
                 hour=1,
                 minute=0,
                 id="update_elo_ratings",
-            )
-
-            # Daily after Elo: update rating uncertainty without delaying the
-            # continuous pre-match prediction cadence.
-            scheduler.add_job(
-                _audited_job(
-                    "update_glicko2_ratings",
-                    "Glicko-2评分更新",
-                    "model_agent",
-                    lambda: __import__(
-                        "scripts.jobs.update_glicko2_ratings", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour=1,
-                minute=10,
-                id="update_glicko2_ratings",
             )
 
             # Check due fixtures only, including the 20:30 batch and late additions.
@@ -815,62 +738,6 @@ def main() -> None:
                 "cron",
                 minute=15,
                 id="settle_tickets",
-            )
-
-            # Twice hourly after official-result and ticket settlement windows:
-            # identify objective cold results from complete pre-match markets.
-            scheduler.add_job(
-                _audited_job(
-                    "detect_upsets",
-                    "冷门识别",
-                    "review_agent",
-                    lambda: __import__("scripts.jobs.detect_upsets", fromlist=["run"]).run(),
-                ),
-                "cron",
-                minute="20,50",
-                id="detect_upsets",
-            )
-
-            scheduler.add_job(
-                _audited_job(
-                    "collect_upset_provider_evidence",
-                    "冷门赛中事件与技术统计采集",
-                    "review_agent",
-                    lambda: __import__(
-                        "scripts.jobs.collect_upset_provider_evidence", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                minute="21,51",
-                id="collect_upset_provider_evidence",
-            )
-
-            scheduler.add_job(
-                _audited_job(
-                    "collect_upset_evidence",
-                    "冷门证据采集",
-                    "review_agent",
-                    lambda: __import__(
-                        "scripts.jobs.collect_upset_evidence", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                minute="22,52",
-                id="collect_upset_evidence",
-            )
-
-            scheduler.add_job(
-                _audited_job(
-                    "generate_upset_reviews",
-                    "冷门客观复盘",
-                    "review_agent",
-                    lambda: __import__(
-                        "scripts.jobs.generate_upset_reviews", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                minute="25,55",
-                id="generate_upset_reviews",
             )
 
             # Completion-driven daily review checks for the previous business day.
@@ -918,55 +785,6 @@ def main() -> None:
                 id="generate_monthly_review",
             )
 
-            # Daily after reports: refresh only time-bounded, source-linked knowledge.
-            scheduler.add_job(
-                _audited_job(
-                    "refresh_upset_knowledge",
-                    "冷门研究知识画像刷新",
-                    "research_agent",
-                    lambda: __import__(
-                        "scripts.jobs.refresh_upset_knowledge", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour=11,
-                minute=0,
-                id="refresh_upset_knowledge",
-            )
-
-            # Extract only explicitly structured, evidence-backed hypotheses.
-            # Validation and feature promotion remain separate audited actions.
-            scheduler.add_job(
-                _audited_job(
-                    "sync_upset_hypotheses",
-                    "冷门研究假设同步",
-                    "research_agent",
-                    lambda: __import__(
-                        "scripts.jobs.sync_upset_hypotheses", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour=11,
-                minute=5,
-                id="sync_upset_hypotheses",
-            )
-
-            # Daily at 23:45: analyze prediction errors
-            scheduler.add_job(
-                _audited_job(
-                    "analyze_prediction_errors",
-                    "错因分析",
-                    "review_agent",
-                    lambda: __import__(
-                        "scripts.jobs.analyze_prediction_errors", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour=23,
-                minute=45,
-                id="analyze_prediction_errors",
-            )
-
             # Daily at 23:40: compute model evaluation metrics (Brier/LogLoss/CLV)
             scheduler.add_job(
                 _audited_job(
@@ -996,76 +814,6 @@ def main() -> None:
                 hour=23,
                 minute=42,
                 id="train_probability_calibration",
-            )
-
-            scheduler.add_job(
-                _audited_job(
-                    "train_negative_binomial_shadow",
-                    "负二项进球模型影子训练",
-                    "model_agent",
-                    lambda: __import__(
-                        "scripts.jobs.train_negative_binomial_shadow", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour=0,
-                minute=2,
-                id="train_negative_binomial_shadow",
-            )
-
-            # News Intelligence is isolated from prediction and betting. External
-            # collection requires an explicit opt-in; deterministic extraction
-            # only processes append-only local evidence.
-            if os.getenv("FQP_NEWS_COLLECTION_ENABLED", "false").lower() == "true":
-                scheduler.add_job(
-                    _audited_job(
-                        "collect_news_intelligence",
-                        "新闻情报采集",
-                        "crawler_agent",
-                        lambda: __import__(
-                            "scripts.jobs.collect_news_intelligence", fromlist=["run"]
-                        ).run(),
-                    ),
-                    "cron",
-                    **NEWS_COLLECTION_CRON,
-                    id="collect_news_intelligence",
-                )
-            scheduler.add_job(
-                _audited_job(
-                    "extract_news_events",
-                    "新闻事件结构化",
-                    "review_agent",
-                    lambda: __import__("scripts.jobs.extract_news_events", fromlist=["run"]).run(),
-                ),
-                "cron",
-                **NEWS_EXTRACTION_CRON,
-                id="extract_news_events",
-            )
-            scheduler.add_job(
-                _audited_job(
-                    "build_news_feature_snapshots",
-                    "新闻特征时点快照",
-                    "model_agent",
-                    lambda: __import__(
-                        "scripts.jobs.build_news_feature_snapshots", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                **NEWS_SNAPSHOT_CRON,
-                id="build_news_feature_snapshots",
-            )
-            scheduler.add_job(
-                _audited_job(
-                    "run_news_shadow_model",
-                    "新闻影子模型评估",
-                    "model_agent",
-                    lambda: __import__(
-                        "scripts.jobs.run_news_shadow_model", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                **NEWS_SHADOW_CRON,
-                id="run_news_shadow_model",
             )
 
             # Weekly on Sunday at 04:00: run full backtest
@@ -1116,34 +864,6 @@ def main() -> None:
                 id="audit_data_contamination",
             )
 
-            # Daily at 23:48: tag simulation ticket errors (框架 §13)
-            scheduler.add_job(
-                _audited_job(
-                    "tag_errors",
-                    "错因标签",
-                    "review_agent",
-                    lambda: __import__("scripts.jobs.tag_errors", fromlist=["run"]).run(),
-                ),
-                "cron",
-                hour=23,
-                minute=48,
-                id="tag_errors",
-            )
-
-            # Daily at 23:50: snapshot competition data
-            scheduler.add_job(
-                _audited_job(
-                    "snapshot_competition",
-                    "竞赛快照",
-                    "review_agent",
-                    lambda: __import__("scripts.jobs.snapshot_competition", fromlist=["run"]).run(),
-                ),
-                "cron",
-                hour=23,
-                minute=50,
-                id="snapshot_competition",
-            )
-
             # Daily at 23:55: collect health metrics (runs last to aggregate all daily results)
             scheduler.add_job(
                 _audited_job(
@@ -1158,20 +878,6 @@ def main() -> None:
                 hour=23,
                 minute=55,
                 id="collect_health_metrics",
-            )
-
-            # Daily at 23:59: reset agent competition budget
-            scheduler.add_job(
-                _audited_job(
-                    "reset_agent_budget",
-                    "竞赛代理资金重置",
-                    "review_agent",
-                    lambda: __import__("scripts.jobs.reset_agent_budget", fromlist=["run"]).run(),
-                ),
-                "cron",
-                hour=23,
-                minute=59,
-                id="reset_agent_budget",
             )
 
             # Weekly on Sunday at 00:00: snapshot runtime environment

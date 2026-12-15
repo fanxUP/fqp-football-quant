@@ -1,12 +1,4 @@
-"""Feature snapshot build job — full 10-dimension pipeline.
-
-Orchestrates: team mapping → team profiles → all enrichment dimensions →
-full 49-column snapshot → storage.
-
-Stage 3a: odds, rest days, team form, basic completeness.
-Stage 3b (v2_enriched): lineup, injury, rotation, travel, weather,
-  motivation, tournament incentive, full completeness.
-"""
+"""Build snapshots from official prices, team history and player evidence."""
 
 from __future__ import annotations
 
@@ -29,25 +21,51 @@ from scripts.feature_quality import (
 from scripts.feature_schema import (
     CURRENT_SNAPSHOT_VERSION,
     FEATURE_SCHEMA_VERSION,
-    numeric_feature_value,
 )
 from scripts.feature_storage import (
-    get_weather_for_match,
+    get_injury_observation_for_match,
+    get_lineup_for_match,
     store_match_feature_snapshot,
     store_team_season_profile,
 )
 from scripts.features.build_basic_features import (
-    compute_odds_implied_probabilities,
     compute_rest_days,
     compute_team_form,
 )
-from scripts.features.build_upset_risk import load_pre_kickoff_upset_risk
-from scripts.prediction_input_runtime import drain_prediction_input_updates
+from scripts.prematch_schedule import current_official_quote
 from scripts.team_registry import resolve_team_alias
 
 
-def _now() -> str:
-    return _business_now_naive().isoformat(timespec="seconds")
+def _player_facts(
+    conn: Any, match_id: int, home_id: int | None, away_id: int | None
+) -> tuple[dict[str, Any], float, float]:
+    """Keep reported facts separate from inferred player quality."""
+    facts: dict[str, Any] = {}
+    lineups = reports = 0
+    for side, team_id in (("home", home_id), ("away", away_id)):
+        if team_id is None:
+            continue
+        try:
+            lineup = get_lineup_for_match(conn, match_id, team_id)
+            if lineup and lineup.get("lineup_type") in ("confirmed", "predicted"):
+                facts[f"{side}_lineup_confirmed"] = lineup["lineup_type"] == "confirmed"
+                lineups += 1
+        except Exception as exc:
+            conn.rollback()
+            print(f"[snapshot] lineup error match {match_id} team {team_id}: {exc}")
+        try:
+            report = get_injury_observation_for_match(conn, match_id, team_id)
+            if report is not None:
+                counts = [
+                    report.get(f"{kind}_players_count")
+                    for kind in ("injured", "suspended", "doubtful")
+                ]
+                if all(type(n) is int and n >= 0 for n in counts):
+                    reports += 1
+        except Exception as exc:
+            conn.rollback()
+            print(f"[snapshot] injury error match {match_id} team {team_id}: {exc}")
+    return facts, lineups / 2, reports / 2
 
 
 def _business_now_naive() -> datetime:
@@ -89,59 +107,9 @@ def _resolve_competition_season_id(
     return row[0] if row else None
 
 
-def _resolve_match_stadium_id(
-    conn: Any, raw_json: dict[str, Any] | None, home_team_name: str | None = None
-) -> int | None:
-    """Resolve through the shared official-venue/home-stadium policy."""
-    from scripts.features.stadium_resolver import resolve_match_stadium_location
-
-    location = resolve_match_stadium_location(conn, raw_json, home_team_name)
-    return location["stadium_id"] if location else None
-
-
-def _load_collected_weather(conn: Any, match_id: int) -> tuple[dict[str, Any], bool]:
-    """Load weather already collected by the dedicated weather job."""
-    snapshot = get_weather_for_match(conn, match_id)
-    if not snapshot:
-        return {}, False
-    weather = {
-        **snapshot,
-        "goal_expectation_weather_adjustment": snapshot.get("goal_expectation_adjustment"),
-    }
-    has_weather = (
-        snapshot.get("temperature_2m") is not None
-        and snapshot.get("weather_impact_score") is not None
-    )
-    return weather, has_weather
-
-
-def _load_latest_open_odds(conn: Any, match_id: int) -> list[dict[str, Any]]:
-    """Load one current open snapshot per official market option."""
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT DISTINCT ON (play_type, option_code)
-                   play_type, option_code, sp_value
-            FROM official_odds_snapshots
-            WHERE match_id = %s AND is_open = true
-            ORDER BY play_type, option_code, snapshot_time DESC
-            """,
-            (match_id,),
-        )
-        rows = cur.fetchall()
-    return [
-        {
-            "play_type": row[0],
-            "option_code": row[1],
-            "sp_value": float(row[2]),
-        }
-        for row in rows
-    ]
-
-
 def can_build_team_dependent_features(home_id: int | None, away_id: int | None) -> bool:
     """Return whether enrichment builders may safely use team foreign keys."""
-    return home_id is not None and away_id is not None
+    return home_id is not None and away_id is not None and home_id != away_id
 
 
 # ---------------------------------------------------------------------------
@@ -177,28 +145,24 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
         # ---------------------------------------------------------------
         # 1. Get matches to process
         # ---------------------------------------------------------------
-        if match_id:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT id FROM official_matches WHERE id = %s AND kickoff_time > %s",
-                    (match_id, business_now),
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, home_team_name, away_team_name, league_name, kickoff_time
+                FROM official_matches m
+                WHERE kickoff_time > %(now)s AND (
+                    m.id = %(match)s OR
+                    (%(match)s IS NULL AND sale_status = 'selling' AND EXISTS (
+                        SELECT 1 FROM official_odds_snapshots o WHERE o.match_id = m.id
+                    ))
                 )
-                match_ids = [row[0] for row in cur.fetchall()]
-        else:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT DISTINCT m.id, m.kickoff_time FROM official_matches m
-                    JOIN official_odds_snapshots os ON os.match_id = m.id
-                    WHERE m.sale_status = 'selling'
-                      AND m.kickoff_time > %s
-                    ORDER BY m.kickoff_time
-                    """,
-                    (business_now,),
-                )
-                match_ids = [row[0] for row in cur.fetchall()]
+                ORDER BY kickoff_time, id
+                """,
+                {"now": business_now, "match": match_id},
+            )
+            matches = cur.fetchall()
 
-        if not match_ids:
+        if not matches:
             return {"status": "ok", "snapshots_built": 0, "note": "no matches to process"}
 
         snapshots_built = 0
@@ -207,40 +171,19 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
         dim_stats = {d: 0.0 for d in _DIMENSIONS}
         failed_matches: list[dict[str, Any]] = []
 
-        for mid in match_ids:
+        for mid, home, away, league, kt in matches:
             try:
-                # ---------------------------------------------------
-                # 2. Load match data
-                # ---------------------------------------------------
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT id, home_team_name, away_team_name, league_name, kickoff_time, raw_json "
-                        "FROM official_matches WHERE id = %s",
-                        (mid,),
-                    )
-                    row = cur.fetchone()
-                if not row:
-                    continue
-                match_data = {
-                    "id": row[0],
-                    "home_team_name": row[1],
-                    "away_team_name": row[2],
-                    "league_name": row[3],
-                    "kickoff_time": row[4],
-                    "raw_json": row[5] or {},
-                }
-                kt = match_data["kickoff_time"]
                 kickoff_str = kt.isoformat() if isinstance(kt, datetime) else str(kt)
 
                 # ---------------------------------------------------
                 # 3. Resolve team IDs
                 # ---------------------------------------------------
-                home_id = _resolve_team_id(conn, match_data["home_team_name"])
-                away_id = _resolve_team_id(conn, match_data["away_team_name"])
+                home_id = _resolve_team_id(conn, home)
+                away_id = _resolve_team_id(conn, away)
+                if home_id == away_id:
+                    home_id = away_id = None
                 has_mapping = can_build_team_dependent_features(home_id, away_id)
-                competition_season_id = _resolve_competition_season_id(
-                    conn, match_data["league_name"], kt
-                )
+                competition_season_id = _resolve_competition_season_id(conn, league, kt)
 
                 # ---------------------------------------------------
                 # 4. Compute team profiles
@@ -250,8 +193,8 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
                 team_strength: dict[str, float] = {}
                 if has_mapping and competition_season_id and home_id and away_id:
                     for side, tname, tid in [
-                        ("home", match_data["home_team_name"], home_id),
-                        ("away", match_data["away_team_name"], away_id),
+                        ("home", home, home_id),
+                        ("away", away, away_id),
                     ]:
                         form = compute_team_form(
                             tname,
@@ -276,31 +219,26 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
                                 "data_confidence": min(1.0, form["matches_played"] / 10),
                                 "raw_json": form,
                             }
-                            store_team_season_profile(conn, profile)
+                            if store_team_season_profile(conn, profile):
+                                profiles_updated += 1
                             team_strength[f"{side}_attack_strength_score"] = profile[
                                 "attack_strength_score"
                             ]
                             team_strength[f"{side}_defense_strength_score"] = profile[
                                 "defense_strength_score"
                             ]
-                            profiles_updated += 1
                             profile_team_count += 1
-                has_profile = profile_team_count == 2
 
                 # ---------------------------------------------------
                 # 5. Load odds
                 # ---------------------------------------------------
-                odds_snaps = _load_latest_open_odds(conn, mid)
-                has_odds = len(odds_snaps) > 0
-                probs = compute_odds_implied_probabilities(odds_snaps) if has_odds else {}
+                has_odds = any(
+                    current_official_quote(conn, mid, play, snap_time) for play in ("spf", "rqspf")
+                )
 
                 # Basic features
-                home_rest = compute_rest_days(
-                    match_data["home_team_name"], kickoff_str, conn, team_id=home_id
-                )
-                away_rest = compute_rest_days(
-                    match_data["away_team_name"], kickoff_str, conn, team_id=away_id
-                )
+                home_rest = compute_rest_days(home, kickoff_str, conn, team_id=home_id)
+                away_rest = compute_rest_days(away, kickoff_str, conn, team_id=away_id)
                 rest_diff = (
                     (home_rest or 0) - (away_rest or 0)
                     if home_rest is not None and away_rest is not None
@@ -308,188 +246,23 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
                 )
 
                 # ---------------------------------------------------
-                # 6. [NEW] Lineup features
+                # Score available evidence
                 # ---------------------------------------------------
-                lineup = {}
-                has_lineup = False
-                lineup_coverage = 0.0
-                rotation_coverage = 0.0
-                try:
-                    from scripts.features.build_lineup_strength import build_lineup_features
-
-                    lineup = build_lineup_features(conn, mid, home_id, away_id)
-                    has_lineup = lineup.get("has_lineup_data", False)
-                    lineup_coverage = float(lineup.get("covered_team_count", 0)) / 2
-                    rotation_coverage = (
-                        sum(
-                            0
-                            <= numeric_feature_value(lineup.get(f"{side}_rotation_risk_score"))
-                            <= 100
-                            for side in ("home", "away")
-                        )
-                        / 2
-                    )
-                except Exception as e:
-                    conn.rollback()
-                    print(f"[snapshot] lineup error match {mid}: {e}")
-
-                # ---------------------------------------------------
-                # 7. [NEW] Injury features
-                # ---------------------------------------------------
-                injury = {}
-                has_injury = False
-                injury_coverage = 0.0
-                try:
-                    from scripts.features.build_injury_impact import build_injury_features
-
-                    injury = build_injury_features(conn, mid, home_id, away_id)
-                    has_injury = injury.get("has_injury_data", False)
-                    injury_coverage = float(injury.get("covered_team_count", 0)) / 2
-                except Exception as e:
-                    conn.rollback()
-                    print(f"[snapshot] injury error match {mid}: {e}")
-
-                # ---------------------------------------------------
-                # 8. [NEW] Travel features
-                # ---------------------------------------------------
-                travel = {}
-                has_travel = False
-                if has_mapping:
-                    try:
-                        from scripts.features.build_travel_features import build_travel_features
-
-                        stadium_id = _resolve_match_stadium_id(
-                            conn, match_data["raw_json"], match_data["home_team_name"]
-                        )
-                        travel = build_travel_features(
-                            conn,
-                            mid,
-                            home_id,
-                            away_id,
-                            match_stadium_id=stadium_id,
-                            kickoff_time=kt,
-                        )
-                        has_travel = travel.get("has_travel_data", False)
-                    except Exception as e:
-                        conn.rollback()
-                        print(f"[snapshot] travel error match {mid}: {e}")
-                else:
-                    print(
-                        f"[snapshot] skip team-dependent enrichment for match {mid}: team mapping incomplete"
-                    )
-
-                # ---------------------------------------------------
-                # 9. [NEW] Weather features
-                # ---------------------------------------------------
-                try:
-                    weather, has_weather = _load_collected_weather(conn, mid)
-                except Exception as e:
-                    conn.rollback()
-                    print(f"[snapshot] weather error match {mid}: {e}")
-                    weather, has_weather = {}, False
-
-                # ---------------------------------------------------
-                # 10. [NEW] Motivation features
-                # ---------------------------------------------------
-                motivation = {}
-                has_motivation = False
-                motivation_coverage = 0.0
-                try:
-                    from scripts.features.build_motivation_score import build_motivation_features
-
-                    motivation = build_motivation_features(
-                        conn,
-                        mid,
-                        home_id,
-                        away_id,
-                        competition_season_id=competition_season_id,
-                    )
-                    has_motivation = motivation.get("has_motivation_data", False)
-                    motivation_coverage = float(motivation.get("covered_team_count", 0)) / 2
-                except Exception as e:
-                    conn.rollback()
-                    print(f"[snapshot] motivation error match {mid}: {e}")
-
-                # ---------------------------------------------------
-                # 11. [NEW] Tournament incentive features
-                # ---------------------------------------------------
-                tournament = {}
-                has_tournament = False
-                try:
-                    from scripts.features.build_tournament_incentive import (
-                        build_tournament_incentive_features,
-                    )
-
-                    tournament = build_tournament_incentive_features(
-                        conn,
-                        mid,
-                        home_id,
-                        away_id,
-                        is_cup=False,
-                    )
-                    has_tournament = bool(
-                        tournament.get("has_tournament_incentive_data", False) and has_motivation
-                    )
-                except Exception as e:
-                    conn.rollback()
-                    print(f"[snapshot] tournament error match {mid}: {e}")
-
-                # ---------------------------------------------------
-                # 12. Cold-result research feature. It reads only settled
-                # history before this match's kickoff to prevent label leakage.
-                try:
-                    upset_risk = load_pre_kickoff_upset_risk(
-                        conn,
-                        league_name=match_data["league_name"],
-                        home_team_id=home_id,
-                        away_team_id=away_id,
-                        kickoff_time=kt,
-                    )
-                except Exception as e:
-                    conn.rollback()
-                    print(f"[snapshot] upset-risk error match {mid}: {e}")
-                    upset_risk = {
-                        "upset_risk_score": None,
-                        "league_upset_rate": None,
-                        "home_team_upset_rate": None,
-                        "away_team_upset_rate": None,
-                        "upset_risk_confidence": None,
-                        "upset_risk_sample_size": 0,
-                    }
-
-                # ---------------------------------------------------
-                # 13. Compute upgraded completeness
-                # ---------------------------------------------------
-                dims = {
-                    "odds": has_odds,
-                    "team_mapping": has_mapping,
-                    "team_profile": has_profile,
-                    "lineup": has_lineup,
-                    "injury": has_injury,
-                    "rotation": rotation_coverage == 1,
-                    "travel": has_travel,
-                    "weather": has_weather,
-                    "motivation": has_motivation,
-                    "tournament": has_tournament,
-                }
+                player_facts, lineup_coverage, injury_coverage = _player_facts(
+                    conn, mid, home_id, away_id
+                )
                 dimension_coverage = {
                     "odds": float(has_odds),
                     "team_mapping": float(has_mapping),
                     "team_profile": profile_team_count / 2,
                     "lineup": lineup_coverage,
                     "injury": injury_coverage,
-                    "rotation": rotation_coverage,
-                    "travel": float(has_travel),
-                    "weather": float(has_weather),
-                    "motivation": motivation_coverage,
-                    "tournament": float(has_tournament),
                 }
+                dims = {key: value == 1 for key, value in dimension_coverage.items()}
                 completeness = compute_full_completeness(dims)
-                for d in _DIMENSIONS:
-                    dim_stats[d] += dimension_coverage[d]
 
                 # ---------------------------------------------------
-                # 14. Assemble full feature snapshot
+                # Assemble snapshot, leaving retired columns NULL
                 # ---------------------------------------------------
                 snapshot = {
                     "match_id": mid,
@@ -507,68 +280,12 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
                     "away_attack_strength_score": team_strength.get("away_attack_strength_score"),
                     "home_defense_strength_score": team_strength.get("home_defense_strength_score"),
                     "away_defense_strength_score": team_strength.get("away_defense_strength_score"),
-                    # Lineup (NEW)
-                    "home_lineup_confirmed": lineup.get("home_lineup_confirmed"),
-                    "away_lineup_confirmed": lineup.get("away_lineup_confirmed"),
-                    "home_starting_11_value": lineup.get("home_starting_11_value"),
-                    "away_starting_11_value": lineup.get("away_starting_11_value"),
-                    "starting_11_value_diff": lineup.get("starting_11_value_diff"),
-                    "home_lineup_strength_score": lineup.get("home_lineup_strength_score"),
-                    "away_lineup_strength_score": lineup.get("away_lineup_strength_score"),
-                    "lineup_strength_diff": lineup.get("lineup_strength_diff"),
-                    # Injury (NEW)
-                    "home_absence_impact_score": injury.get("home_absence_impact_score"),
-                    "away_absence_impact_score": injury.get("away_absence_impact_score"),
-                    "absence_impact_diff": injury.get("absence_impact_diff"),
-                    "home_key_absence_count": injury.get("home_key_absence_count"),
-                    "away_key_absence_count": injury.get("away_key_absence_count"),
-                    # Rotation (NEW — from lineup)
-                    "home_rotation_risk_score": lineup.get("home_rotation_risk_score"),
-                    "away_rotation_risk_score": lineup.get("away_rotation_risk_score"),
-                    "rotation_risk_diff": lineup.get("rotation_risk_diff"),
-                    # Rest / schedule (existing)
+                    **player_facts,
                     "home_rest_days": home_rest,
                     "away_rest_days": away_rest,
                     "rest_days_diff": rest_diff,
-                    # Travel (NEW)
-                    "stadium_id": travel.get("stadium_id"),
-                    "away_travel_distance_km": travel.get("away_travel_distance_km"),
-                    "timezone_diff": travel.get("timezone_diff"),
-                    "altitude_m": travel.get("altitude_m"),
-                    "away_travel_fatigue_score": travel.get("away_travel_fatigue_score"),
-                    # Weather (NEW)
-                    "temperature_2m": weather.get("temperature_2m"),
-                    "precipitation": weather.get("precipitation"),
-                    "wind_speed_10m": weather.get("wind_speed_10m"),
-                    "weather_impact_score": weather.get("weather_impact_score"),
-                    "goal_expectation_weather_adjustment": weather.get(
-                        "goal_expectation_weather_adjustment"
-                    ),
-                    # Motivation (NEW)
-                    "home_motivation_score": motivation.get("home_motivation_score"),
-                    "away_motivation_score": motivation.get("away_motivation_score"),
-                    "motivation_diff": motivation.get("motivation_diff"),
-                    "home_must_win": motivation.get("home_must_win"),
-                    "away_must_win": motivation.get("away_must_win"),
-                    "home_draw_enough": motivation.get("home_draw_enough"),
-                    "away_draw_enough": motivation.get("away_draw_enough"),
-                    # Tournament incentive (NEW)
-                    "home_avoid_strong_opponent_score": tournament.get(
-                        "home_avoid_strong_opponent_score"
-                    ),
-                    "away_avoid_strong_opponent_score": tournament.get(
-                        "away_avoid_strong_opponent_score"
-                    ),
-                    "home_tanking_risk_score": tournament.get("home_tanking_risk_score"),
-                    "away_tanking_risk_score": tournament.get("away_tanking_risk_score"),
-                    "tournament_incentive_risk_score": tournament.get(
-                        "tournament_incentive_risk_score"
-                    ),
-                    # Cold-result research (history only; never current result)
-                    **upset_risk,
                     # Data quality
                     "data_completeness_score": completeness["data_completeness_score"],
-                    "source_confidence_score": completeness["source_confidence_score"],
                     "uncertainty_score": completeness["uncertainty_score"],
                     # Metadata
                     "raw_feature_refs": {
@@ -584,6 +301,7 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
                             "current_squad_adjusted": False,
                         },
                         "market_value_status": "unknown_no_valuation_source",
+                        "coverage_version": "official-player-v2",
                         "dimensions": dims,
                         "dimension_coverage": dimension_coverage,
                         "dimension_status": {
@@ -594,24 +312,24 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
                             else "missing"
                             for dimension, coverage in dimension_coverage.items()
                         },
-                        "odds_implied": probs,
-                        "upset_risk": upset_risk,
                         "source": "sporttery.cn",
                         "enrichment_sources": [
-                            "api-football" if (has_injury or has_lineup) else None,
-                            "open-meteo" if has_weather else None,
+                            "api-football" if (injury_coverage or lineup_coverage) else None,
                             "official_settled_history" if profile_team_count else None,
                         ],
                     },
                 }
 
                 # ---------------------------------------------------
-                # 14. Store
+                # 13. Store
                 # ---------------------------------------------------
                 snap_id = store_match_feature_snapshot(conn, snapshot)
-                if snap_id:
-                    snapshots_built += 1
-                    completeness_total += float(completeness["data_completeness_score"])
+                if not snap_id:
+                    raise RuntimeError("snapshot insert returned no id")
+                for key, value in dimension_coverage.items():
+                    dim_stats[key] += value
+                snapshots_built += 1
+                completeness_total += float(completeness["data_completeness_score"])
 
             except Exception as e:
                 conn.rollback()
@@ -621,7 +339,7 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
 
     return _snapshot_job_result(
         feature_version=feature_version,
-        matches_processed=len(match_ids),
+        matches_processed=len(matches),
         snapshots_built=snapshots_built,
         profiles_updated=profiles_updated,
         completeness_total=completeness_total,
@@ -639,18 +357,7 @@ def run(match_id: int | None = None, dry_run: bool = False) -> dict[str, Any]:
         dependencies=[] if dry_run else ["official_odds_snapshot"],
     )
     try:
-        inputs = None
-        if not dry_run:
-            with get_db() as conn:
-                # This task owns the borrowed connection. End any pooled read
-                # transaction before handing transaction ownership to consumer.
-                conn.rollback()
-                inputs = drain_prediction_input_updates(conn, match_id=match_id)
         result = _run_impl(match_id=match_id, dry_run=dry_run)
-        if inputs is not None:
-            result["input_updates"] = inputs
-            if inputs["status"] == "failed":
-                result["status"] = "failed"
         finish_tracked_job(run_id, result.get("status", "completed"), {"result": result})
         return result
     except Exception as exc:

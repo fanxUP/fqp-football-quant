@@ -15,7 +15,7 @@ def isolated_read_snapshots(monkeypatch):
     monkeypatch.setattr(dashboard, "_read_snapshots", ReadSnapshotCache())
 
 
-@pytest.mark.parametrize("path", ["today", "model-performance"])
+@pytest.mark.parametrize("path", ["today"])
 def test_dashboard_read_failures_are_not_successful_empty_charts(client, path):
     with patch.object(dashboard, "get_db", side_effect=RuntimeError("private database details")):
         response = client.get(f"/api/dashboard/{path}")
@@ -25,11 +25,27 @@ def test_dashboard_read_failures_are_not_successful_empty_charts(client, path):
 
 def test_today_snapshot_reuses_original_data_time_and_db_work(client, mock_conn):
     conn, cur = mock_conn
-    cur.fetchone.return_value = (12,)
-    cur.description = [("match_count",)]
+    cur.fetchone.return_value = (12, 8, 0, 3, "2026-12-16")
+    cur.description = [
+        (key,)
+        for key in (
+            "match_count",
+            "predicted_match_count",
+            "ai_stake_today",
+            "pending_settlement_count",
+            "business_date",
+        )
+    ]
     with patch.object(dashboard, "get_db", return_value=nullcontext(conn)) as get_db:
         first = client.get("/api/dashboard/today").json()["data"]
         hit = client.get("/api/dashboard/today").json()["data"]
+    assert {item["key"]: item["value"] for item in first["kpis"]} == {
+        "match_count": 12,
+        "predicted_match_count": 8,
+        "ai_stake_today": 0,
+        "pending_settlement_count": 3,
+    }
+    assert first["extras"]["business_date"] == "2026-12-16"
     assert first["meta"]["cache_status"] == "miss"
     assert hit["meta"]["cache_status"] == "hit"
     assert first["meta"]["data_as_of"] == hit["meta"]["data_as_of"]
@@ -48,38 +64,6 @@ def test_dashboard_metadata_uses_business_timezone(monkeypatch):
         "updated_at": "2026-07-18T13:30:00+08:00",
         "source": "view",
     }
-
-
-@pytest.mark.parametrize("total", [0, 12_556_119])
-def test_prediction_count_reads_the_exact_snapshot_without_scanning_history(
-    client, mock_conn, total
-):
-    conn, cur = mock_conn
-    now = datetime(2026, 10, 25, 8, tzinfo=UTC)
-    snapshot = {
-        "scope": prediction_statistics.COUNT_SCOPE,
-        "total": total,
-        "data_as_of": (now - timedelta(seconds=20)).isoformat(),
-        "computed_at": now.isoformat(),
-    }
-    cur.fetchone.return_value = ({"prediction_count": snapshot}, "completed", now)
-    with patch.object(dashboard, "get_db") as get_db:
-        get_db.return_value.__enter__.return_value = conn
-        response = client.get("/api/dashboard/prediction-count")
-    assert response.status_code == 200
-    assert response.json() == {
-        "total": total,
-        "status": "ok",
-        "data_as_of": snapshot["data_as_of"],
-        "last_success_at": now.isoformat(),
-    }
-    cur.execute.assert_called_once()
-    sql = " ".join(cur.execute.call_args.args[0].split())
-    assert "ai_job_runs" in sql
-    assert "model_predictions" not in sql
-    assert "COUNT(" not in sql
-    assert cur.execute.call_args.args[1] == {"job_code": prediction_statistics.JOB_CODE}
-    cur.fetchall.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -242,15 +226,17 @@ def test_count_lock_contention_does_not_recover_or_start_another_job(monkeypatch
 
 
 @pytest.mark.parametrize("prefix", ["/api", "/api/v1"])
-def test_prediction_count_requires_authentication(client, monkeypatch, prefix):
+def test_today_requires_authentication(client, monkeypatch, prefix):
     monkeypatch.setenv("FQP_AUTH_MODE", "session")
     with patch.object(dashboard, "get_db") as get_db:
-        response = client.get(f"{prefix}/dashboard/prediction-count")
+        response = client.get(f"{prefix}/dashboard/today")
     assert response.status_code == 401
     get_db.assert_not_called()
 
 
-def test_prediction_count_does_not_turn_database_failure_into_zero(client):
-    with patch.object(dashboard, "get_db", side_effect=RuntimeError("database unavailable")):
-        with pytest.raises(RuntimeError, match="database unavailable"):
-            client.get("/api/dashboard/prediction-count")
+def test_dashboard_routes_are_limited_to_active_views():
+    assert {route.path for route in dashboard.router.routes} == {
+        "/api/dashboard/today",
+        "/api/dashboard/odds/movements",
+        "/api/dashboard/backtest/equity",
+    }

@@ -1,19 +1,16 @@
+import SelectionArchive from './SelectionArchive';
+import { completenessIssue, recommendationReading } from './recommendationEvidence';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../core/apiClient';
-import { navigate } from '../core/router';
-import type { SimulationTicket, LiveRecommendation, SportterySalesWindow } from '../core/types';
+import type { LiveRecommendation, SportterySalesWindow } from '../core/types';
 import useReadOnlyResource from '../features/command-center/useReadOnlyResource';
 import './BusinessEvidence.css';
 import PageHeader from '../shared/components/PageHeader';
-import FilterBar from '../shared/components/FilterBar';
-import DataTable, { type Column } from '../shared/components/DataTable';
 import Card from '../shared/components/Card';
-import ChartCard from '../shared/components/ChartCard';
-import StatusBadge from '../shared/components/StatusBadge';
 import TeamLogo from '../shared/components/TeamLogo';
 import TeamName from '../shared/components/TeamName';
-import { normalizeWinDrawLossLabel, optionLabel, playTypeLabel, riskLabel, statusLabel, strategyPoolLabel } from '../shared/constants';
-import { formatTimestamp } from '../shared/utils';
+import { normalizeWinDrawLossLabel, optionLabel, playTypeLabel, modelNameLabel } from '../shared/constants';
+import { formatExpectedReturn, formatMatchTime, formatTimestamp } from '../shared/utils';
 
 export interface RecommendationMatchSelection {
   matchId: number;
@@ -26,6 +23,8 @@ export interface RecommendationMatchSelection {
   playType: string;
   playTypeName: string;
   scoreText: string | null;
+  alternatives: LiveRecommendation[];
+  reviewOnly: string | null;
   options: LiveRecommendation[];
 }
 
@@ -56,6 +55,7 @@ type RecommendationOptionOutcome = 'win' | 'lose' | null;
 
 interface RecommendationsPageProps {
   embedded?: boolean;
+  focusId?: number | null;
   onMatchSelect?: (selection: RecommendationMatchSelection) => void;
 }
 
@@ -109,23 +109,28 @@ export function formatRecommendationOptionDisplay(
   return base;
 }
 
+// The live endpoint includes the handicap only in the option label.
+function marketKey(rec: LiveRecommendation) {
+  const handicap = rec.play_type === 'rqspf'
+    ? rec.option_name.match(/\(([+-]?\d+(?:\.\d+)?)\)$/)?.[1] ?? rec.prediction_id
+    : null;
+  return JSON.stringify([rec.match_id, rec.play_type, handicap]);
+}
+
 export function buildRecommendationInsightSummary(recommendations: LiveRecommendation[]): RecommendationInsightSummary {
-  const groups = new Map<number, LiveRecommendation[]>();
+  const groups = new Map<string, LiveRecommendation[]>();
   for (const rec of recommendations) {
-    if (!groups.has(rec.match_id)) groups.set(rec.match_id, []);
-    groups.get(rec.match_id)!.push(rec);
+    const key = marketKey(rec);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(rec);
   }
 
-  const items = [...groups.values()].map((options) => {
-    const sortedOptions = [...options].sort((a, b) => b.ev - a.ev);
-    const best = sortedOptions[0];
-    const directions = new Set(
-      sortedOptions
-        .map(recommendationDirection)
-        .filter((direction) => direction !== 'other'),
-    );
-
-    return {
+  const strongSignals: RecommendationInsightItem[] = [];
+  const conflictSignals: RecommendationInsightItem[] = [];
+  for (const group of groups.values()) {
+    const options = group.sort((a, b) => b.ev - a.ev);
+    const directionCount = new Set(options.map(o => o.option_code)).size;
+    const describe = (best: LiveRecommendation): RecommendationInsightItem => ({
       matchId: best.match_id,
       matchNum: fmtMatchNum(best.match_num_str),
       homeTeam: best.home_team,
@@ -133,32 +138,33 @@ export function buildRecommendationInsightSummary(recommendations: LiveRecommend
       league: best.league,
       kickoffTime: best.kickoff_time,
       matchStatus: best.match_status,
-      bestOptionName: optionLabel(best.play_type, best.option_code),
+      bestOptionName: best.play_type === 'rqspf' ? best.option_name : optionLabel(best.play_type, best.option_code),
       bestPlayTypeName: playTypeLabel(best.play_type),
       bestEv: best.ev,
       bestEdge: best.edge,
       bestConfidence: best.confidence,
-      directionCount: directions.size,
-      options: sortedOptions,
-    };
-  });
+      directionCount,
+      options: [best, ...options.filter(o => o !== best)],
+    });
+    const strong = options.find(o => !completenessIssue(o) && o.ev >= 0.05 && o.market_probability > 0 && o.edge >= 0.05
+      && o.confidence !== null && o.confidence >= 0.55);
+    if (strong) strongSignals.push(describe(strong));
+    if (directionCount > 1) conflictSignals.push(describe(options[0]));
+  }
 
-  const byBestSignal = (a: RecommendationInsightItem, b: RecommendationInsightItem) =>
-    b.bestEv - a.bestEv || (b.bestConfidence ?? -1) - (a.bestConfidence ?? -1) || b.bestEdge - a.bestEdge;
-
-  return {
-    strongSignals: items
-      .filter((item) => item.bestEv >= 0.05 && item.bestEdge >= 0.05 && item.bestConfidence !== null && item.bestConfidence >= 0.55)
-      .sort(byBestSignal)
-      .slice(0, 4),
-    conflictSignals: items
-      .filter((item) => item.directionCount > 1)
-      .sort(byBestSignal)
-      .slice(0, 4),
+  const topMatches = (items: RecommendationInsightItem[]) => {
+    const seen = new Set<number>();
+    return items.sort((a, b) => b.bestEv - a.bestEv || (b.bestConfidence ?? -1) - (a.bestConfidence ?? -1) || b.bestEdge - a.bestEdge)
+      .filter(item => {
+        if (seen.has(item.matchId)) return false;
+        seen.add(item.matchId);
+        return true;
+      }).slice(0, 4);
   };
+  return { strongSignals: topMatches(strongSignals), conflictSignals: topMatches(conflictSignals) };
 }
 
-export default function RecommendationsPage({ embedded = false, onMatchSelect }: RecommendationsPageProps) {
+export default function RecommendationsPage({ embedded = false, focusId, onMatchSelect }: RecommendationsPageProps) {
   const previous = useRef<{ recommendations: LiveRecommendation[]; baseline: boolean; evidenceAt: number } | null>(null);
   const fetchRecommendations = useCallback(async () => {
     const validate = (value: Awaited<ReturnType<typeof api.liveRecommendations>>) => {
@@ -182,15 +188,19 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
     previous.current = evidence;
     return { ...evidence, salesWindow: response.sales_window ?? null, retained };
   }, []);
-  const fetchTickets = useCallback(async () => {
-    const response = await api.tickets({ limit: 100 });
-    if (!response || !Array.isArray(response.tickets) || response.tickets.length > 100) throw new Error('票单数据格式不正确');
-    return response.tickets;
-  }, []);
   const recResource = useReadOnlyResource(fetchRecommendations);
-  const ticketResource = useReadOnlyResource(fetchTickets);
+  const [metrics, setMetrics] = useState(false);
   const candidateResource = useReadOnlyResource(async () => {
-    const data = await api.recommendationCandidates();
+    const data = await api.recommendationCandidates(focusId || undefined);
+    if (focusId) {
+      const check = data?.match_check;
+      if (!check || check.match_id !== focusId || !Number.isSafeInteger(check.total)
+        || !Number.isSafeInteger(check.included) || check.included < 0 || check.total < check.included
+        || typeof check.current !== 'string' || !check.current.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(check.date)) {
+        throw new Error('本场筛选记录不可用');
+      }
+      return data;
+    }
     if (!data || !Array.isArray(data.candidates) || typeof data.note !== 'string'
       || !Number.isInteger(data.total) || data.total < data.candidates.length
       || data.candidates.some(candidate => !candidate || !Number.isFinite(candidate.model_probability)
@@ -202,23 +212,17 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
       throw new Error('今日出票状态格式不正确');
     }
     return data;
-  }, 60_000);
+  }, 60_000, true, String(focusId ?? 'all'));
   const todayTickets = candidateResource.error ? null : candidateResource.data?.ticket_state;
   const collectionAlerts = candidateResource.error ? [] : (candidateResource.data?.collection_issues ?? []).filter(issue => issue.alert);
-  const tickets = ticketResource.data ?? [];
   const liveRecs = recResource.data?.recommendations ?? [];
   const salesWindow: SportterySalesWindow | null = recResource.data?.salesWindow ?? null;
   const baselineOnly = recResource.data?.baseline ?? false;
   const loading = recResource.loading;
-  const [statusFilter, setStatusFilter] = useState('');
   const [activePlayTypeTab, setActivePlayTypeTab] = useState('spf_rqspf');
   const [search, setSearch] = useState('');
   const [league, setLeague] = useState('');
   const [page, setPage] = useState(1);
-
-  const filtered = statusFilter
-    ? tickets.filter((t) => t.status === statusFilter)
-    : tickets;
 
   // ---- Play type tabs for live recommendations ----
   const PLAY_TYPE_TABS = [
@@ -229,11 +233,11 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
   ];
   const query = search.trim().toLocaleLowerCase();
   const leagues = [...new Set([...liveRecs.map(rec => rec.league), ...(league ? [league] : [])])].sort();
-  const filteredLiveRecs = liveRecs.filter(rec => (!league || rec.league === league)
-    && (!query || [rec.match_id, rec.match_num_str, fmtMatchNum(rec.match_num_str), rec.home_team, rec.away_team, rec.league, rec.model_name].join(' ').toLocaleLowerCase().includes(query))
+  const filteredLiveRecs = liveRecs.filter(rec => focusId ? rec.match_id === focusId : (!league || rec.league === league)
+    && (!query || [rec.match_id, rec.match_num_str, fmtMatchNum(rec.match_num_str), rec.home_team, rec.away_team, rec.league, rec.model_name, modelNameLabel(rec.model_name)].join(' ').toLocaleLowerCase().includes(query))
     && (PLAY_TYPE_TABS.find(tab => tab.key === activePlayTypeTab)?.playTypes.includes(rec.play_type) ?? true));
   const resetFilters = () => { setSearch(''); setLeague(''); setActivePlayTypeTab('spf_rqspf'); setPage(1); };
-  const evidenceKey = (rec: LiveRecommendation) => JSON.stringify([rec.match_id, rec.play_type, rec.model_name, rec.predict_time, rec.odds_snapshot_time]);
+  const evidenceKey = (rec: LiveRecommendation) => JSON.stringify([marketKey(rec), rec.model_name, rec.predict_time, rec.odds_snapshot_time]);
 
   // ---- Group all play type options by match+playtype (side-by-side display) ----
   interface GroupedRecRow {
@@ -305,7 +309,7 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
     // Completed: group by kickoff date
     const dateGroups = new Map<string, GroupedRecRow[]>();
     for (const row of completed) {
-      const date = row.kickoff_time ? row.kickoff_time.slice(0, 10) : 'unknown';
+      const date = row.kickoff_time ? formatMatchTime(row.kickoff_time).slice(0, 10) : 'unknown';
       if (!dateGroups.has(date)) dateGroups.set(date, []);
       dateGroups.get(date)!.push(row);
     }
@@ -365,6 +369,15 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
     return null;
   };
 
+  const reviewOnly = recResource.error ? '刷新失败，当前显示上次读取的记录。'
+    : salesWindow?.is_open === false ? '当前休市，赔率仅供回看。'
+    : baselineOnly ? '没有符合默认条件的推荐，当前展示的是放宽条件后的预测。' : null;
+  const directions = new Map<string, Set<string>>();
+  for (const option of liveRecs) {
+    const key = marketKey(option);
+    if (!directions.has(key)) directions.set(key, new Set());
+    directions.get(key)!.add(option.option_code);
+  }
   const selectGroupedRow = (row: GroupedRecRow) => {
     if (!onMatchSelect) return;
     const fullTimeScore =
@@ -383,6 +396,9 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
       playType: row.play_type,
       playTypeName: row.play_type_name,
       scoreText: fullTimeScore,
+      reviewOnly,
+      alternatives: liveRecs.filter(o => marketKey(o) === marketKey(row.options[0])
+        && !row.options.some(selected => selected.option_code === o.option_code)),
       options: row.options,
     });
   };
@@ -390,225 +406,59 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
   const selectInsightItem = (item: RecommendationInsightItem) => {
     if (!onMatchSelect || item.options.length === 0) return;
     const best = item.options[0];
-    const fullTimeScore =
-      best.ft_home_goals != null && best.ft_away_goals != null
-        ? `${best.ft_home_goals}:${best.ft_away_goals}`
-        : null;
-
-    onMatchSelect({
-      matchId: item.matchId,
-      matchNum: item.matchNum,
-      homeTeam: item.homeTeam,
-      awayTeam: item.awayTeam,
-      league: item.league,
-      kickoffTime: item.kickoffTime,
-      matchStatus: item.matchStatus,
-      playType: best.play_type,
-      playTypeName: best.play_type_name,
-      scoreText: fullTimeScore,
-      options: item.options.filter(option => evidenceKey(option) === evidenceKey(best)),
-    });
+    const row = groupedRows.find(r => r.type === 'grouped' && r.key === evidenceKey(best));
+    if (row?.type === 'grouped') selectGroupedRow(row);
   };
+
+  if (focusId) {
+    const first = filteredLiveRecs[0];
+    const result = candidateResource.data?.match_check;
+    const check = !candidateResource.error && result?.match_id === focusId ? result : null;
+    const state = candidateResource.data?.ticket_state;
+    return <div className="be-page">
+      <Card title={first ? `${first.home_team} VS ${first.away_team}` : `比赛 #${focusId}`}>
+        <div className="be-status">
+          <a href={`#/matches/${focusId}`}>查看比赛详情</a>
+          <button type="button" onClick={() => { void recResource.refresh(); void candidateResource.refresh(); }}>刷新预测</button>
+        </div>
+        <section className="match-selection" aria-label="本场筛选结果">
+          {check ? <>
+            <strong>{check.included > 0 ? `今天有 ${check.included} 张 AI 模拟推荐票选了本场`
+              : check.total ? `今天的 ${check.total} 张 AI 模拟推荐票都没选本场` : '今天还没查到 AI 模拟推荐票'}</strong>
+            <p>{check.date}（北京） · 只统计正式推荐，排除训练观察票。</p>
+            {!check.total && state?.date === check.date && state.reason && state.reason !== check.current &&
+              <p>当天进度：{state.reason}</p>}
+            <p><b>按现在的条件看</b>　{check.current}</p>
+            <details>
+              <summary>为什么现在的结果可能和票单不同？</summary>
+              <p>赔率、在售玩法和预测会变化。这里用最新数据重新检查，不会修改票单。当时的原因以存档为准。</p>
+              <p>只选单关。每种玩法先看模型认为最可能的结果，仅保留预计回报率大于零的方向。每场只选一个方向，每场模拟 2 元，每天最多 5 场，也可能不出票。按预计回报率从高到低排序，相同时优先概率高的选项。</p>
+            </details>
+            <SelectionArchive key={focusId} day={check.date} matchId={focusId} />
+          </> : candidateResource.error ? <p role="alert">暂时无法核对本场是否入选，请刷新预测。</p>
+            : <p role="status">正在核对今天的模拟推荐票…</p>}
+        </section>
+        {loading && <p role="status">正在查找本场推荐…</p>}
+        {recResource.error && <p role="alert" className="be-error">读取推荐失败，请刷新预测。</p>}
+        {reviewOnly && first && <p className="be-error">{reviewOnly}</p>}
+        {!first && recResource.data && !recResource.error && <p role="status">
+          {salesWindow?.is_open === false ? '当前休市。' : ''}
+          当前读取的 {liveRecs.length} 条记录中未找到本场推荐（最多读取 500 条）。此列表只展示预测，是否入选请看上方票单。
+        </p>}
+      </Card>
+      {groupedRows.map(row => row.type === 'grouped' && <Card key={row.key}
+        title={`${row.play_type_name} · ${modelNameLabel(row.options[0].model_name)}`}
+        subtitle={`预测时间（北京） ${formatMatchTime(row.options[0].predict_time)}`}>
+        {row.options.map(option => <p key={option.prediction_id}>
+          <strong>{option.option_name}</strong> · 模型概率 {(option.model_probability * 100).toFixed(1)}% · 赔率 {option.sp_value.toFixed(2)}（北京 {formatMatchTime(option.odds_snapshot_time)}）
+        </p>)}
+        <button type="button" className="fqp-btn fqp-btn-primary" onClick={() => selectGroupedRow(row)}>查看推荐理由</button>
+      </Card>)}
+    </div>;
+  }
 
   const insightSummary = buildRecommendationInsightSummary(filteredLiveRecs);
-
-  const riskBadge = (level: string) => {
-    const map: Record<string, 'ok' | 'warning' | 'error'> = {
-      low: 'ok',
-      medium: 'warning',
-      high: 'error',
-    };
-    return <StatusBadge status={map[level] || 'info'} label={riskLabel(level)} />;
-  };
-
-  const statusBadge = (s: string): 'ok' | 'warning' | 'error' | 'info' | 'disabled' => {
-    const map: Record<string, 'ok' | 'warning' | 'error' | 'info' | 'disabled'> = {
-      generated: 'info',
-      activated: 'warning',
-      settled: 'ok',
-      invalidated: 'disabled',
-    };
-    return map[s] || 'disabled';
-  };
-
-  const columns: Column<SimulationTicket>[] = [
-    {
-      key: 'id',
-      title: '票单ID',
-      width: '80px',
-      render: (v) => <span className="fqp-mono">#{String(v)}</span>,
-    },
-    {
-      key: 'strategy_pool',
-      title: '策略池',
-      render: (v) => strategyPoolLabel(String(v)),
-    },
-    { key: 'pass_type', title: '过关方式' },
-    {
-      key: 'suggested_stake',
-      title: '建议金额',
-      render: (v) => <span className="fqp-mono">¥{Number(v).toFixed(0)}</span>,
-    },
-    {
-      key: 'estimated_return',
-      title: '预估回报',
-      render: (v) => {
-        const val = v as number | null;
-        return val !== null ? <span className="fqp-mono">¥{val.toFixed(0)}</span> : '—';
-      },
-    },
-    {
-      key: 'expected_value',
-      title: 'EV',
-      render: (v) => {
-        const val = v as number | null;
-        if (val === null) return '—';
-        const color = val > 0 ? 'var(--fqp-success)' : 'var(--fqp-red-neon)';
-        return <span style={{ color }}>{val >= 0 ? '+' : ''}{val.toFixed(4)}</span>;
-      },
-    },
-    {
-      key: 'risk_level',
-      title: '风险',
-      render: (v) => riskBadge(String(v)),
-    },
-    {
-      key: 'status',
-      title: '状态',
-      render: (v) => <StatusBadge status={statusBadge(String(v))} label={statusLabel(String(v))} />,
-    },
-    {
-      key: 'created_at',
-      title: '创建时间',
-      render: (v) => formatTimestamp(v),
-    },
-    {
-      key: 'item_count',
-      title: '场次',
-      width: '60px',
-      render: (v) => <span className="fqp-mono">{String(v)}</span>,
-    },
-  ];
-
-  // ---- Charts ----
-
-  const riskDonutOption = (() => {
-    if (tickets.length === 0) return null;
-    const riskCount: Record<string, number> = {};
-    for (const t of tickets) {
-      riskCount[t.risk_level] = (riskCount[t.risk_level] || 0) + 1;
-    }
-    const colorMap: Record<string, string> = { low: '#22c55e', medium: '#f59e0b', high: '#ef4444' };
-    const labelMap: Record<string, string> = { low: '低风险', medium: '中风险', high: '高风险', reference: '参考级' };
-
-    return {
-      tooltip: {
-        trigger: 'item' as const,
-        formatter: '{b}: {c} 张 ({d}%)',
-      },
-      series: [
-        {
-          type: 'pie',
-          radius: ['50%', '75%'],
-          center: ['50%', '50%'],
-          avoidLabelOverlap: true,
-          label: {
-            show: true,
-            position: 'outside',
-            formatter: '{b}\n{c} 张',
-            fontSize: 12,
-            lineHeight: 17,
-            color: '#F4F5F7',
-            fontWeight: 600,
-          },
-          labelLine: {
-            length: 20,
-            length2: 32,
-            lineStyle: { color: 'rgba(255,255,255,0.12)' },
-          },
-          data: Object.entries(riskCount).map(([level, count]) => ({
-            value: count,
-            name: labelMap[level] || level,
-            itemStyle: { color: colorMap[level] || '#6b7280' },
-          })),
-        },
-      ],
-    };
-  })();
-
-  const strategyBarOption = (() => {
-    if (tickets.length === 0) return null;
-    // Aggregate by strategy_pool
-    const pools: Record<string, { count: number; totalEv: number }> = {};
-    for (const t of tickets) {
-      const p = t.strategy_pool || '未分类';
-      if (!pools[p]) pools[p] = { count: 0, totalEv: 0 };
-      pools[p].count++;
-      pools[p].totalEv += (t.expected_value ?? 0);
-    }
-    const entries = Object.entries(pools).sort((a, b) => b[1].count - a[1].count);
-    const names = entries.map(([key]) => strategyPoolLabel(key));
-    const counts = entries.map(([, v]) => v.count);
-    const avgEvs = entries.map(([, v]) => v.count > 0 ? +(v.totalEv / v.count).toFixed(4) : 0);
-
-    return {
-      tooltip: {
-        trigger: 'axis' as const,
-        axisPointer: { type: 'shadow' as const },
-      },
-      legend: {
-        data: ['票单数', '平均EV'],
-        top: 0,
-      },
-      grid: {
-        left: '3%',
-        right: '4%',
-        bottom: '10%',
-        top: '40px',
-        containLabel: true,
-      },
-      xAxis: {
-        type: 'category' as const,
-        data: names,
-        axisLabel: { rotate: 30, fontSize: 12 },
-      },
-      yAxis: [
-        {
-          type: 'value' as const,
-          name: '数量',
-          nameTextStyle: { fontSize: 11 },
-          axisLabel: { fontSize: 11 },
-          splitLine: { lineStyle: { color: 'var(--fqp-border-subtle)' } },
-        },
-        {
-          type: 'value' as const,
-          name: 'EV',
-          nameTextStyle: { fontSize: 11 },
-          axisLabel: { fontSize: 11 },
-          splitLine: { show: false },
-        },
-      ],
-      series: [
-        {
-          name: '票单数',
-          type: 'bar',
-          data: counts,
-          itemStyle: { color: '#3b82f6', borderRadius: [4, 4, 0, 0] },
-          barWidth: '50%',
-        },
-        {
-          name: '平均EV',
-          type: 'line',
-          yAxisIndex: 1,
-          data: avgEvs,
-          lineStyle: { color: '#f59e0b', width: 2 },
-          itemStyle: { color: '#f59e0b' },
-          symbol: 'circle',
-          symbolSize: 8,
-        },
-      ],
-    };
-  })();
+  if (reviewOnly) insightSummary.strongSignals = [];
 
   return (
     <div className="be-page">
@@ -619,11 +469,12 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
         />
       )}
 
-      <Card title="赛前推荐候选" style={{ marginBottom: 16 }}>
+      <Card className="prediction-state">
         {todayTickets && (
           <div role="status">
             <strong>今日模拟票 {todayTickets.total} 张</strong>
-            <span className="be-note"> · {todayTickets.date}</span>
+            <span className="be-note"> · {todayTickets.date}　</span>
+            <a href="#/analysis?section=history">查看正式推荐票</a>
             {todayTickets.reason && <div className="be-note">{todayTickets.reason}</div>}
           </div>
         )}
@@ -634,51 +485,22 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
             <a href="#/data-health">查看数据健康</a>
           </div>
         )}
-        <div className="be-status" role="status" aria-busy={candidateResource.loading}>
-          <span className={candidateResource.error ? 'be-error' : ''}>
-            {candidateResource.error
-              ? '候选和今日出票状态读取失败，请刷新候选'
-              : (candidateResource.data?.note !== todayTickets?.reason && candidateResource.data?.note) || (candidateResource.data
-                ? candidateResource.data.total === 0 ? '暂无可展示候选' : `候选 ${candidateResource.data.total} 场${candidateResource.data.total > candidateResource.data.candidates.length
-                  ? `，显示前 ${candidateResource.data.candidates.length} 场` : ''}`
-                : '正在加载赛前候选…')}
-          </span>
-          <button type="button" onClick={() => void candidateResource.refresh()}>刷新候选</button>
-        </div>
-        {!candidateResource.error && !!candidateResource.data?.candidates.length && (
-          <div role="region" aria-label="赛前推荐候选列表" tabIndex={0} style={{ maxHeight: 320, overflow: 'auto' }}>
-            <table className="fqp-table">
-              <thead><tr><th>比赛</th><th>预测方向</th><th>模型概率</th><th>当前官方赔率</th></tr></thead>
-              <tbody>
-                {candidateResource.data.candidates.map((candidate) => (
-                  <tr key={candidate.match_id}>
-                    <td>{candidate.home_team} vs {candidate.away_team}</td>
-                    <td>
-                      {playTypeLabel(candidate.play_type)} · {optionLabel(candidate.play_type, candidate.option_code)}
-                      {candidate.play_type === 'rqspf' && candidate.handicap != null && ` (${candidate.handicap > 0 ? '+' : ''}${candidate.handicap})`}
-                    </td>
-                    <td className="fqp-mono">{(candidate.model_probability * 100).toFixed(1)}%</td>
-                    <td className="fqp-mono">{candidate.sp_value.toFixed(2)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        {candidateResource.error && <p className="be-error">今日出票状态未知，请在下方刷新候选。</p>}
+        <div className="prediction-controls">
+          <details>
+            <summary>搜索球队、联赛或模型{[search, league].filter(Boolean).length > 0 && ` · ${[search, league].filter(Boolean).join(' / ')}`}</summary>
+            <div className="be-toolbar">
+              <label>搜索预测<input type="search" aria-label="搜索预测赛事" value={search} placeholder="球队、编号、联赛、模型" onChange={event => { setSearch(event.target.value); setPage(1); }} /></label>
+              <label>联赛<select aria-label="预测联赛" value={league} onChange={event => { setLeague(event.target.value); setPage(1); }}><option value="">全部联赛</option>{leagues.map(item => <option value={item} key={item}>{item}</option>)}</select></label>
+              <button type="button" onClick={resetFilters} disabled={!search && !league && activePlayTypeTab === 'spf_rqspf'}>清空预测筛选</button>
+            </div>
+          </details>
+          <div className="be-status" role="status">
+            <span className={recResource.error ? 'be-error' : ''}>{recResource.error ? `${recResource.error}${recResource.data ? '，保留上次成功预测' : ''}` : recResource.data ? `读取于 ${formatTimestamp(new Date(recResource.data.evidenceAt).toISOString())}` : '正在加载模型推荐...'}</span>
+            <button type="button" onClick={() => void recResource.refresh()}>刷新预测</button>
           </div>
-        )}
-      </Card>
-
-      <Card style={{ marginBottom: 16 }}>
-        <div className="be-toolbar">
-          <label>搜索预测<input type="search" aria-label="搜索预测赛事" value={search} placeholder="球队、编号、联赛、模型" onChange={event => { setSearch(event.target.value); setPage(1); }} /></label>
-          <label>联赛<select aria-label="预测联赛" value={league} onChange={event => { setLeague(event.target.value); setPage(1); }}><option value="">全部联赛</option>{leagues.map(item => <option value={item} key={item}>{item}</option>)}</select></label>
-          <button type="button" onClick={resetFilters} disabled={!search && !league && activePlayTypeTab === 'spf_rqspf'}>清空预测筛选</button>
+          {recResource.data?.retained && <p className="be-error">休市保留上次推荐，仅供查看旧证据。</p>}
         </div>
-        <div className="be-status" role="status">
-          <span className={recResource.error ? 'be-error' : ''}>{recResource.error ? `${recResource.error}${recResource.data ? '，保留上次成功预测' : ''}` : recResource.data ? `推荐获取：${formatTimestamp(new Date(recResource.data.evidenceAt).toISOString())}` : '正在加载模型推荐...'}</span>
-          <button type="button" onClick={() => void recResource.refresh()}>刷新预测</button>
-        </div>
-        {recResource.data?.retained && <p className="be-error">休市保留上次推荐，仅供查看旧证据。</p>}
-        <p className="be-note">已获取 {liveRecs.length} 条 · 最多 500 条，筛选与分页仅作用于已获取推荐，每页 25 个证据组。获取时间不代表预测或赔率源更新时间；同赛事、玩法、模型、预测时间和赔率时间才归为一组。强信号与冲突摘要汇总当前筛选记录；点击摘要查看最高 EV 所属证据组。</p>
       </Card>
       {!loading && !recResource.error && liveRecs.length === 0 && <Card><p>暂无模型推荐</p></Card>}
       {!loading && liveRecs.length > 0 && filteredLiveRecs.length === 0 && <Card><p>预测筛选无结果</p><p className="be-note">调整玩法或清空筛选。</p></Card>}
@@ -688,85 +510,28 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
           <div style={{ color: 'var(--fqp-warning)', fontSize: 13 }}>
             {salesWindow.message}
           </div>
+          {liveRecs.length > 0 && !recResource.data?.retained && (
+            <p className="be-note">休市期间展示最近一次可用赔率及对应 EV，仅供回看。</p>
+          )}
         </Card>
       )}
       {baselineOnly && (
         <Card style={{ marginBottom: 16, borderColor: 'rgba(245,165,36,0.45)' }}>
           <div style={{ color: 'var(--fqp-warning)', fontSize: 13 }}>
-            当前无正 EV 投注推荐，以下比赛仅供模型分析，不代表投注建议。
+            未查到符合默认筛选条件的推荐（预期回报率超过 1% 等）。以下展示放宽条件后的预测，仅供分析。
           </div>
         </Card>
       )}
       {!loading && liveRecs.length > 0 && (
         <Card style={{ marginBottom: 20 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
             <span style={{ fontWeight: 700, fontSize: 15, color: 'var(--fqp-text)' }}>
-              模型预测证据
+              比赛预测
             </span>
             <span style={{ fontSize: 11, color: 'var(--fqp-text-muted)', marginLeft: 4 }}>
-              {baselineOnly ? '模型基线分析' : 'EV > 0.01'} · 共 {liveRecs.length} 条
+              {baselineOnly ? '放宽条件' : '预测不代表已入选'} · 已读取 {liveRecs.length} 条，筛选后 {filteredLiveRecs.length} 条
             </span>
           </div>
-
-          {(insightSummary.strongSignals.length > 0 || insightSummary.conflictSignals.length > 0) && (
-            <div className="recommendation-insights">
-              <section className="recommendation-insight-column" aria-label="强信号队列">
-                <div className="recommendation-insight-head">
-                  <strong>强信号</strong>
-                  <span>{insightSummary.strongSignals.length} 场</span>
-                </div>
-                <div className="recommendation-insight-list">
-                  {insightSummary.strongSignals.map((item) => (
-                    <button
-                      key={`strong-${item.matchId}`}
-                      type="button"
-                      className="recommendation-insight-item"
-                      onClick={() => selectInsightItem(item)}
-                    >
-                      <span className="recommendation-insight-match" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                        <span>{item.matchNum}</span><TeamName name={item.homeTeam} size={16} /><span className="fqp-versus">VS</span><TeamName name={item.awayTeam} size={16} />
-                      </span>
-                      <span className="recommendation-insight-meta">
-                        {item.bestPlayTypeName} · {item.bestOptionName}
-                      </span>
-                      <span className="recommendation-insight-stats">
-                        <b>EV {item.bestEv >= 0 ? '+' : ''}{item.bestEv.toFixed(3)}</b>
-                        <i>{item.bestConfidence === null ? '置信 未校准' : `置信 ${(item.bestConfidence * 100).toFixed(0)}%`}</i>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </section>
-
-              <section className="recommendation-insight-column" aria-label="冲突场次">
-                <div className="recommendation-insight-head">
-                  <strong>冲突场次</strong>
-                  <span>{insightSummary.conflictSignals.length} 场</span>
-                </div>
-                <div className="recommendation-insight-list">
-                  {insightSummary.conflictSignals.map((item) => (
-                    <button
-                      key={`conflict-${item.matchId}`}
-                      type="button"
-                      className="recommendation-insight-item warning"
-                      onClick={() => selectInsightItem(item)}
-                    >
-                      <span className="recommendation-insight-match" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                        <span>{item.matchNum}</span><TeamName name={item.homeTeam} size={16} /><span className="fqp-versus">VS</span><TeamName name={item.awayTeam} size={16} />
-                      </span>
-                      <span className="recommendation-insight-meta">
-                        {item.directionCount} 个方向 · {item.options.length} 条信号
-                      </span>
-                      <span className="recommendation-insight-stats">
-                        <b>最高 EV {item.bestEv >= 0 ? '+' : ''}{item.bestEv.toFixed(3)}</b>
-                        <i>Edge {(item.bestEdge * 100).toFixed(1)}%</i>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </section>
-            </div>
-          )}
 
           {/* 玩法导航标签 */}
           <div style={{ display: 'flex', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
@@ -786,7 +551,41 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
             })}
           </div>
 
-          <p className="be-note">宽表可横向滚动查看概率、EV、模型及源时间；键盘可聚焦明细区域滚动。</p>
+          {groupCount > 0 && <div className="prediction-mode">
+            <strong>{metrics ? '专业指标' : '预测与风险'} · {groupCount} 组</strong>
+            <button type="button" onClick={() => setMetrics(value => !value)}>{metrics ? '返回简明列表' : '查看专业指标'}</button>
+          </div>}
+          {!metrics ? displayRows.map(row => {
+            if (row.type === 'date_index') return <h4 key={row.key}>{row.label} 赛果</h4>;
+            const first = row.options[0];
+            const conflict = (directions.get(marketKey(first))?.size ?? 0) > 1;
+            const kickoff = formatMatchTime(row.kickoff_time);
+            return <article className="prediction-brief" key={row.key}>
+              <div>
+                <small>{fmtMatchNum(row.match_num_str)} · {row.league} · {kickoff === '—' ? '开赛时间未知' : kickoff.slice(5, 16)}</small>
+                <RecommendationTeamStack homeTeam={row.home_team} awayTeam={row.away_team} />
+                <small>{modelNameLabel(first.model_name)} · 预测于 {formatMatchTime(first.predict_time)}</small>
+              </div>
+              <div>
+                {row.options.map(option => {
+                  const outcome = renderOptionOutcome(row, option);
+                  const reading = recommendationReading(option, conflict, reviewOnly);
+                  const pick = option.play_type === 'spf' && option.option_code === '0' ? '客胜'
+                    : option.play_type === 'rqspf' ? option.option_name : optionLabel(option.play_type, option.option_code);
+                  return <div key={option.prediction_id} className="prediction-pick">
+                    <strong>{playTypeLabel(option.play_type)} · {pick}　赔率 {option.sp_value.toFixed(2)}</strong>
+                    {outcome ? <span>{outcome === 'win' ? '已命中' : '未命中'}</span> : <>
+                      <span>模型估计命中 {(100 * option.model_probability).toFixed(1)}%，按这份赔率需约 {(100 / option.sp_value).toFixed(1)}% 才能保本。</span>
+                      <span>未命中可能性 {((1 - option.model_probability) * 100).toFixed(1)}%</span>
+                      {reading.reasons.length > 0 && <span className="prediction-caution">{reading.reasons.join('')}</span>}
+                    </>}
+                  </div>;
+                })}
+              </div>
+              {onMatchSelect && <button type="button" onClick={() => selectGroupedRow(row)}>查看理由与历史</button>}
+            </article>;
+          }) : <>
+          <p className="be-note">点击比赛查看推荐依据、主要风险和历史对照。左右滚动可查看预测和赔率时间（北京时间）。</p>
           <div className="fqp-table-wrapper" role="region" aria-label="预测证据明细" tabIndex={0}>
             <table className="fqp-table recommendation-table" style={{ fontSize: 13 }}>
               <colgroup>
@@ -799,8 +598,8 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
                 <col className="recommendation-table-col-pick" />
                 <col className="recommendation-table-col-metric" />
                 <col className="recommendation-table-col-metric" />
-                <col className="recommendation-table-col-small" />
-                <col className="recommendation-table-col-small" />
+                <col className="recommendation-table-col-comparison" />
+                <col className="recommendation-table-col-comparison" />
                 <col className="recommendation-table-col-small" />
                 <col className="recommendation-table-col-model" />
               </colgroup>
@@ -815,8 +614,8 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
                   <th>推荐</th>
                   <th>模型概率</th>
                   <th>市场概率</th>
-                  <th>Edge</th>
-                  <th>EV</th>
+                  <th>概率差（百分点）</th>
+                  <th>预期回报率（EV）</th>
                   <th>置信度</th>
                   <th>模型</th>
                 </tr>
@@ -841,7 +640,7 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
                       className={onMatchSelect ? 'clickable' : undefined}
                       role={onMatchSelect ? 'button' : undefined}
                       tabIndex={onMatchSelect ? 0 : undefined}
-                      onClick={() => selectGroupedRow(row)}
+                      onClick={event => { if (onMatchSelect) event.currentTarget.focus(); selectGroupedRow(row); }}
                       onKeyDown={(event) => {
                         if (!onMatchSelect) return;
                         if (event.key === 'Enter' || event.key === ' ') {
@@ -858,7 +657,7 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
                       </td>
                       <td style={{ fontSize: 12, color: 'var(--fqp-text-muted)' }}>{row.league}</td>
                       <td style={{ fontSize: 12, color: 'var(--fqp-text-muted)', whiteSpace: 'nowrap' }}>
-                        {row.kickoff_time ? String(row.kickoff_time).replace('T', ' ').slice(5, 16) : '—'}
+                        {formatMatchTime(row.kickoff_time).slice(5, 16) || '—'}
                       </td>
                       <td className="fqp-mono" style={{ fontSize: 11, lineHeight: 1.5, whiteSpace: 'nowrap' }}>
                         {row.ft_home_goals != null && row.ft_away_goals != null ? (
@@ -891,7 +690,7 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
                             return (
                               <div key={`${o.prediction_id}:${o.option_code}`} className="recommendation-option-line" title={formatRecommendationOptionDisplay(o, outcome)}>
                                 <span className={`recommendation-option-name ${recommendationOptionTone(o)}`}>
-                                  {optionLabel(o.play_type, o.option_code)}
+                                  {o.play_type === 'rqspf' ? o.option_name : optionLabel(o.play_type, o.option_code)}
                                 </span>
                                 <span className="recommendation-option-odds">@{o.sp_value}</span>
                                 {outcome ? (
@@ -920,7 +719,7 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
                         <div className="recommendation-metric-stack muted">
                           {opts.map((o) => (
                             <span key={`${o.prediction_id}:${o.option_code}`} className="recommendation-metric-line">
-                              {(o.market_probability * 100).toFixed(1)}%
+                              {o.market_probability > 0 ? (o.market_probability * 100).toFixed(1) + '%' : '—'}
                             </span>
                           ))}
                         </div>
@@ -929,7 +728,7 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
                         <div className="recommendation-metric-stack">
                           {opts.map((o) => (
                             <span key={`${o.prediction_id}:${o.option_code}`} style={{ color: o.edge > 0 ? 'var(--fqp-success)' : 'var(--fqp-red-neon)' }}>
-                              {o.edge >= 0 ? '+' : ''}{(o.edge * 100).toFixed(1)}%
+                              {o.market_probability > 0 ? (o.edge > 0 ? '+' : '') + (o.edge * 100).toFixed(1) : '—'}
                             </span>
                           ))}
                         </div>
@@ -938,7 +737,7 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
                         <div className="recommendation-metric-stack">
                           {opts.map((o) => (
                             <span key={`${o.prediction_id}:${o.option_code}`} style={{ fontWeight: 700, color: o.ev > 0.05 ? 'var(--fqp-success)' : o.ev > 0.02 ? 'var(--fqp-warning)' : 'var(--fqp-text-muted)' }}>
-                              {o.ev >= 0 ? '+' : ''}{o.ev.toFixed(3)}
+                              {formatExpectedReturn(o.ev)}
                             </span>
                           ))}
                         </div>
@@ -954,9 +753,9 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
                         </div>}
                       </td>
                       <td style={{ fontSize: 11, color: 'var(--fqp-text-muted)', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        <div>{best.model_name}</div>
-                        <div title={best.predict_time}>预测 {formatTimestamp(best.predict_time)}</div>
-                        <div title={best.odds_snapshot_time}>赔率 {formatTimestamp(best.odds_snapshot_time)}</div>
+                        <div>{modelNameLabel(best.model_name)}</div>
+                        <div title={best.predict_time}>预测 {formatMatchTime(best.predict_time)}</div>
+                        <div title={best.odds_snapshot_time}>赔率 {formatMatchTime(best.odds_snapshot_time)}</div>
                       </td>
                     </tr>
                   );
@@ -964,6 +763,72 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
               </tbody>
             </table>
           </div>
+          </>}
+          {(insightSummary.strongSignals.length > 0 || insightSummary.conflictSignals.length > 0) && (
+            <details className="prediction-shortlist">
+              <summary>查看达到筛选条件或预测有分歧的比赛</summary>
+            <div className="recommendation-insights">
+              <section className="recommendation-insight-column" aria-label="强信号队列">
+                <div className="recommendation-insight-head">
+                  <strong>资料达标且符合三项条件</strong>
+                  <span>{insightSummary.strongSignals.length} 场</span>
+                </div>
+                <div className="recommendation-insight-list">
+                  <span className="be-note">{reviewOnly || '资料完整度至少 80 分，预期回报率至少 5%，比市场高至少 5 个百分点，模型信心至少 55%。'}</span>
+                  {insightSummary.strongSignals.map((item) => (
+                    <button
+                      key={`strong-${item.matchId}`}
+                      type="button"
+                      className="recommendation-insight-item"
+                      onClick={() => selectInsightItem(item)}
+                    >
+                      <span className="recommendation-insight-match" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <span>{item.matchNum}</span><TeamName name={item.homeTeam} size={16} /><span className="fqp-versus">VS</span><TeamName name={item.awayTeam} size={16} />
+                      </span>
+                      <span className="recommendation-insight-meta">
+                        {item.bestPlayTypeName} · {item.bestOptionName}
+                      </span>
+                      <span className="recommendation-insight-stats">
+                        <b>预期回报率 {formatExpectedReturn(item.bestEv)}</b>
+                        <i>{item.bestConfidence === null ? '置信 未校准' : `置信 ${(item.bestConfidence * 100).toFixed(0)}%`}</i>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              <section className="recommendation-insight-column" aria-label="冲突场次">
+                <div className="recommendation-insight-head">
+                  <strong>同场有不同结果</strong>
+                  <span>{insightSummary.conflictSignals.length} 场</span>
+                </div>
+                <div className="recommendation-insight-list">
+                  <span className="be-note">同一玩法和让球数下最多只能命中一个结果。</span>
+                  {insightSummary.conflictSignals.map((item) => (
+                    <button
+                      key={`conflict-${item.matchId}`}
+                      type="button"
+                      className="recommendation-insight-item warning"
+                      onClick={() => selectInsightItem(item)}
+                    >
+                      <span className="recommendation-insight-match" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <span>{item.matchNum}</span><TeamName name={item.homeTeam} size={16} /><span className="fqp-versus">VS</span><TeamName name={item.awayTeam} size={16} />
+                      </span>
+                      <span className="recommendation-insight-meta">
+                        {item.directionCount} 个互斥结果 · {item.bestPlayTypeName}
+                      </span>
+                      <span className="recommendation-insight-stats">
+                        <b>最高预期回报率 {formatExpectedReturn(item.bestEv)}</b>
+                        <i>概率差 {(item.bestEdge * 100).toFixed(1)} 个百分点</i>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            </div>
+            </details>
+          )}
+
         </Card>
       )}
 
@@ -972,55 +837,51 @@ export default function RecommendationsPage({ embedded = false, onMatchSelect }:
         <span>第 {currentPage} / {pageCount} 页 · {groupCount} 组</span>
         <button type="button" aria-label="下一页预测" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}>下一页</button>
       </nav>}
-      <div className="be-status" role="status">
-        <span className={ticketResource.error ? 'be-error' : ''}>{ticketResource.error ? `票单：${ticketResource.error}${ticketResource.data ? '，保留上次成功票单' : ''}` : ticketResource.receivedAt ? `票单获取：${formatTimestamp(new Date(ticketResource.receivedAt).toISOString())} · 已获取 ${tickets.length} 条，最多 100 条` : '正在加载票单...'}</span>
-        <button type="button" onClick={() => void ticketResource.refresh()}>刷新票单</button>
-      </div>
-      {/* Charts */}
-      {!ticketResource.loading && tickets.length > 0 && (
-        <div className="fqp-grid-2" style={{ marginBottom: '16px' }}>
-          {riskDonutOption ? (
-            <ChartCard title="风险等级分布" option={riskDonutOption} height={280} />
-          ) : (
-            <Card title="风险等级分布">
-              <div style={{ padding: '40px 0', textAlign: 'center', color: 'var(--fqp-text-muted)' }}>暂无数据</div>
-            </Card>
-          )}
-          {strategyBarOption ? (
-            <ChartCard title="策略池对比" option={strategyBarOption} height={300} />
-          ) : (
-            <Card title="策略池对比">
-              <div style={{ padding: '40px 0', textAlign: 'center', color: 'var(--fqp-text-muted)' }}>暂无数据</div>
-            </Card>
-          )}
+      <Card className="prediction-state" title="候选比赛与筛选规则">
+        <div className="be-status" role="status" aria-busy={candidateResource.loading}>
+          <span className={candidateResource.error ? 'be-error' : ''}>
+            {candidateResource.error
+              ? '候选和今日出票状态读取失败，请刷新候选'
+              : (candidateResource.data?.note !== todayTickets?.reason && candidateResource.data?.note) || (candidateResource.data
+                ? candidateResource.data.total === 0 ? '暂无可展示候选' : `候选 ${candidateResource.data.total} 场${candidateResource.data.total > candidateResource.data.candidates.length
+                  ? `，显示前 ${candidateResource.data.candidates.length} 场` : ''}`
+                : '正在加载赛前候选…')}
+          </span>
+          <button type="button" onClick={() => void candidateResource.refresh()}>刷新候选</button>
         </div>
-      )}
-
-      <FilterBar>
-        <select
-          className="fqp-select"
-          aria-label="票单状态"
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          style={{ minWidth: '160px' }}
-        >
-          <option value="">全部状态</option>
-          <option value="generated">待激活</option>
-          <option value="activated">已激活</option>
-          <option value="settled">已结算</option>
-          <option value="invalidated">已失效</option>
-        </select>
-      </FilterBar>
-      <Card style={{ padding: 0, overflow: 'hidden' }}>
-        <DataTable
-          columns={columns}
-          rows={filtered}
-          loading={ticketResource.loading}
-          emptyText={ticketResource.error ? '票单读取失败，请刷新票单' : statusFilter ? '该状态下暂无历史票单' : '暂无历史票单'}
-          onRowClick={(row) => navigate(`/recommendations/${row.id}`)}
-          rowKey={(r) => String(r.id)}
-        />
+        {!candidateResource.error && !!candidateResource.data?.candidates.length && (
+          <details className="metric-guide">
+            <summary>查看候选比赛与官方赔率（{candidateResource.data.candidates.length} 场）</summary>
+          <div role="region" aria-label="赛前推荐候选列表" tabIndex={0} style={{ maxHeight: 320, overflow: 'auto' }}>
+            <table className="fqp-table">
+              <thead><tr><th>比赛</th><th>预测方向</th><th>模型概率</th><th>当前官方赔率</th></tr></thead>
+              <tbody>
+                {candidateResource.data.candidates.map((candidate) => (
+                  <tr key={candidate.match_id}>
+                    <td>{candidate.home_team} vs {candidate.away_team}</td>
+                    <td>
+                      {playTypeLabel(candidate.play_type)} · {optionLabel(candidate.play_type, candidate.option_code)}
+                      {candidate.play_type === 'rqspf' && candidate.handicap != null && ` (${candidate.handicap > 0 ? '+' : ''}${candidate.handicap})`}
+                    </td>
+                    <td className="fqp-mono">{(candidate.model_probability * 100).toFixed(1)}%</td>
+                    <td className="fqp-mono">{candidate.sp_value.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          </details>
+        )}
+        <details className="metric-guide">
+          <summary>如何筛选和分组？</summary>
+          <p>最多读取 500 条，只在已读取的推荐中筛选，每页显示 25 组。比赛、玩法、让球数、模型、预测时间和赔率时间都相同才会归入同一组。</p>
+          <p>获取时间是这次读取的时间。查看预测和赔率的新旧，请核对各自的记录时间。</p>
+          <p>时间均为北京时间。模型概率 55%、市场概率 50% 时，概率差为 +5 个百分点。预期回报率按模型概率和赔率估算，不能保证实际收益。</p>
+          <p>先排除预测资料完整度未知或不足 80 分的记录。三项条件要求同一选项的预期回报率至少 5%、概率差至少 +5 个百分点、模型信心至少 55%。摘要每类最多列出 4 场。</p>
+          <p>只比较筛选后同一场、同一玩法、相同让球数的结果。点击摘要可查看该类别下预期回报率最高的一组。</p>
+        </details>
       </Card>
+      <a className="fqp-btn fqp-btn-secondary" href="#/tickets">查看票单记录</a>
     </div>
   );
 }

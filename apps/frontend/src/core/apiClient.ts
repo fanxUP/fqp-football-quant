@@ -1,7 +1,7 @@
 /** Typed fetch wrapper for all FQP backend APIs. */
 
 import { ApiError } from './types';
-import type { ModuleCategory, SidebarPanel } from '../panelRegistry';
+
 import type {
   Team,
   FeatureSnapshot,
@@ -13,27 +13,13 @@ import type {
   DailyReview,
   WeeklyReview,
   MonthlyReview,
-  ErrorAnalysis,
-  ErrorSummary,
   PlayTypeWinRate,
   BacktestRun,
   BacktestWindow,
   BacktestResult,
-  AgentTask, JobRun, AuditLog, ReviewGate, AgentSummary, AgentDefinition,
-  SchedulerStatus, StaleJob, StaleTask, MatchDetailSections,
+  JobRun, AgentSummary,
+  SchedulerStatus, StaleJob, MatchDetailSections,
 } from './types';
-
-export interface RuntimeModule {
-  moduleCode: string;
-  moduleName: string;
-  category: ModuleCategory;
-  required: boolean;
-  safeDisable: boolean;
-  status: 'active' | 'inactive' | 'coming_soon' | 'disabled';
-  disabled: boolean;
-  dependsOn: string[];
-  panels: string[];
-}
 
 export interface ModelProviderPreset {
   providerCode: string;
@@ -111,14 +97,6 @@ export interface ModelInvocationAudit {
   durationMs: number;
   errorCode: string | null;
   createdAt: string | null;
-}
-
-export interface ReportAutomationState {
-  enabled: boolean;
-  agentCode: string;
-  agentReady: boolean;
-  providerName: string | null;
-  model: string | null;
 }
 
 export interface AgentWorkspaceTask {
@@ -212,18 +190,6 @@ export interface ReportEvidenceSummary {
   missingMatchCount: number;
 }
 
-export interface ReportErrorAnalysis {
-  errorCount: number;
-  byType: Array<{ code: string; label: string; count: number; suggestedAction: string }>;
-}
-
-export interface ReportStrategySummary {
-  status: 'review_required' | 'observed';
-  findings: string[];
-  actions: string[];
-  safetyNotice: string;
-}
-
 export interface ReportResearchSnapshot {
   sourceType: 'post_daily' | 'post_weekly' | 'post_monthly';
   sourceRef: string;
@@ -235,9 +201,6 @@ export interface ReportResearchSnapshot {
   performanceMetrics?: ReportPerformanceMetrics | null;
   performanceBreakdowns?: ReportPerformanceBreakdowns | null;
   evidenceSummary?: ReportEvidenceSummary | null;
-  errorAnalysis?: ReportErrorAnalysis | null;
-  strategySummary?: ReportStrategySummary | null;
-  upsetSummary?: { count?: number; severe_count?: number; rate?: number } | null;
   dailyReview?: Record<string, number | string | null> | null;
   aggregate?: Record<string, number | string | null> | null;
   dailyReportRefs?: string[];
@@ -248,19 +211,6 @@ export interface AgentWorkspaceTaskPage {
   limit: number;
   totalItems: number;
   hasMore: boolean;
-}
-
-export interface AgentWorkspaceComparison {
-  id: string;
-  requestedAgentCodes: string[];
-  requestedCount: number;
-  succeededCount: number;
-  failedCount: number;
-  status: 'running' | 'completed';
-  createdAt: string | null;
-  completedAt: string | null;
-  reviewNote: string | null;
-  reviewedAt: string | null;
 }
 
 export interface AgentWorkspaceReviewEvent {
@@ -274,15 +224,11 @@ export interface AgentWorkspaceReviewEvent {
 
 const TIMEOUT_MS = 15_000;
 const MODEL_PERFORMANCE_HISTORY_TIMEOUT_MS = 30_000;
-const MODEL_INTERPRETATION_TIMEOUT_MS = 45_000;
 const inFlightGetRequests = new Map<string, Promise<unknown>>();
 
 function requestTimeoutFor(path: string): number {
   if (path.startsWith('/api/analysis/evaluation/history')) {
     return MODEL_PERFORMANCE_HISTORY_TIMEOUT_MS;
-  }
-  if (path.startsWith('/api/agent-interpretations/')) {
-    return MODEL_INTERPRETATION_TIMEOUT_MS;
   }
   return TIMEOUT_MS;
 }
@@ -402,47 +348,12 @@ export const api = {
   health: () => request<{ status: string; service?: string }>('/health'),
 
   agentOperations: {
-    summary: () => request<{ summary: AgentSummary }>('/api/agent-summary'),
-    scheduler: () => request<{ scheduler: SchedulerStatus }>('/api/agent-scheduler-status'),
-    list: () => request<{ agents: AgentDefinition[] }>('/api/agents'),
-    tasks: (status?: string) => request<{ tasks: AgentTask[] }>(`/api/agent-tasks${qs({ limit: 100, status })}`),
-    jobs: () => request<{ jobs: JobRun[] }>('/api/ai-jobs?limit=100'),
+    summary: () => request<{ summary: AgentSummary; scheduler: SchedulerStatus }>('/api/agent-summary'),
+    jobs: (status?: string) => request<{ jobs: JobRun[] }>(`/api/ai-jobs${qs({ limit: 100, status })}`),
     staleJobs: () => request<{ jobs: StaleJob[] }>('/api/agent-stale-jobs?threshold_minutes=30&limit=100'),
-    staleTasks: () => request<{ tasks: StaleTask[] }>('/api/agent-stale-tasks?threshold_minutes=60&limit=100'),
-    gates: () => request<{ gates: ReviewGate[] }>('/api/agent-review-gates?limit=100'),
-    audit: () => request<{ logs: AuditLog[] }>('/api/agent-audit-logs?limit=100'),
-    resolveGate: (gateId: number, payload: { reviewer: string; status: 'approved' | 'rejected'; comment: string }) =>
-      request<{ status: 'ok' | 'error'; error?: string }>(`/api/agent-review-gates/${gateId}/resolve`, {
-        method: 'POST', body: JSON.stringify(payload),
-      }),
   },
 
   // Runtime registry
-  ui: {
-    modules: () =>
-      request<{ modules: RuntimeModule[]; categories: ModuleCategory[]; total: number }>(
-        '/api/v1/modules',
-      ),
-    panels: (params?: { disabledModules?: string[] }) => {
-      const search = new URLSearchParams();
-      for (const moduleCode of params?.disabledModules ?? []) {
-        search.append('disabledModules', moduleCode);
-      }
-      const query = search.toString();
-      return request<{ panels: SidebarPanel[]; total: number }>(
-        `/api/v1/ui/panels${query ? `?${query}` : ''}`,
-      );
-    },
-    setModuleStatus: (moduleCode: string, payload: { disabled: boolean }) =>
-      request<{ module: RuntimeModule; disabledModules: string[] }>(
-        `/api/v1/modules/${encodeURIComponent(moduleCode)}/status`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        },
-      ),
-  },
-
   modelProviders: {
     catalog: () => request<{ providers: ModelProviderPreset[] }>('/api/model-providers/catalog'),
     list: () => request<{ providers: ModelProviderConnection[] }>('/api/model-providers'),
@@ -475,21 +386,12 @@ export const api = {
       request<{ binding: AgentModelBinding }>(`/api/model-providers/agent-bindings/${encodeURIComponent(agentCode)}`, {
         method: 'PUT', body: JSON.stringify(payload),
       }),
-    invokeBinding: (agentCode: string, prompt: string) => request<{
-      agentCode: string; providerCode: string; model: string; content: string;
-    }>(`/api/model-providers/agent-bindings/${encodeURIComponent(agentCode)}/invoke`, {
-      method: 'POST', body: JSON.stringify({ prompt }),
-    }),
     invocations: (limit = 30) => request<{ invocations: ModelInvocationAudit[]; total: number }>(
       `/api/model-providers/invocations?limit=${limit}`,
     ),
   },
 
   reportAutomation: {
-    get: () => request<{ automation: ReportAutomationState }>('/api/report-automation'),
-    save: (enabled: boolean) => request<{ automation: ReportAutomationState }>('/api/report-automation', {
-      method: 'PUT', body: JSON.stringify({ enabled }),
-    }),
     archive: (sourceType: 'post_daily' | 'post_weekly' | 'post_monthly', sourceRef: string) =>
       request<{ task: AgentWorkspaceTask | null }>(
         `/api/report-automation/archive/${sourceType}/${encodeURIComponent(sourceRef)}`,
@@ -498,88 +400,6 @@ export const api = {
       request<{ report: ReportResearchSnapshot | null }>(
         `/api/report-automation/snapshot/${sourceType}/${encodeURIComponent(sourceRef)}`,
       ),
-  },
-
-  newsIntelligence: {
-    overview: () => request<{ overview: import('../features/news-intelligence/types').NewsIntelligenceOverview }>(
-      '/api/news-intelligence/overview',
-    ),
-    articles: (params?: { matchId?: number; sourceLevel?: string; limit?: number; offset?: number }) =>
-      request<{
-        items: import('../features/news-intelligence/types').NewsArticleItem[];
-        total: number;
-        limit: number;
-        offset: number;
-      }>(`/api/news-intelligence/articles${qs({
-        matchId: params?.matchId,
-        sourceLevel: params?.sourceLevel,
-        limit: params?.limit ?? 20,
-        offset: params?.offset ?? 0,
-      })}`),
-    events: (params?: { matchId?: number; verificationStatus?: string; limit?: number; offset?: number }) =>
-      request<{
-        items: import('../features/news-intelligence/types').NewsEventItem[];
-        total: number;
-        limit: number;
-        offset: number;
-      }>(
-        `/api/news-intelligence/events${qs({
-          matchId: params?.matchId,
-          verificationStatus: params?.verificationStatus,
-          limit: params?.limit ?? 20,
-          offset: params?.offset ?? 0,
-        })}`,
-      ),
-    verifyEvent: (
-      eventId: number,
-      status: 'pending' | 'verified' | 'rejected',
-      reviewNote?: string,
-    ) => request<{
-      event: { id: number; verificationStatus: string; reviewNote: string | null };
-    }>(`/api/news-intelligence/events/${eventId}/verification`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status, reviewNote }),
-    }),
-    sources: () => request<{
-      sources: import('../features/news-intelligence/types').NewsSourceItem[];
-      total: number;
-    }>('/api/news-intelligence/sources'),
-    setSourceEnabled: (sourceId: number, enabled: boolean) => request<{
-      source: import('../features/news-intelligence/types').NewsSourceItem;
-    }>(`/api/news-intelligence/sources/${sourceId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ enabled }),
-    }),
-    features: (params?: { matchId?: number; limit?: number; offset?: number }) => request<{
-      items: import('../features/news-intelligence/types').NewsFeatureSnapshotItem[];
-      total: number;
-      limit: number;
-      offset: number;
-    }>(`/api/news-intelligence/features${qs({
-      matchId: params?.matchId,
-      limit: params?.limit ?? 20,
-      offset: params?.offset ?? 0,
-    })}`),
-    experiments: () => request<{
-      experiment: import('../features/news-intelligence/types').NewsShadowExperiment;
-    }>(
-      '/api/news-intelligence/experiments',
-    ),
-    release: () => request<{
-      release: import('../features/news-intelligence/types').NewsReleaseState;
-    }>('/api/news-intelligence/release'),
-    promote: (approvalNote: string) => request<{
-      release: import('../features/news-intelligence/types').NewsReleaseState;
-    }>('/api/news-intelligence/release/promote', {
-      method: 'POST',
-      body: JSON.stringify({ approvalNote }),
-    }),
-    rollback: (rollbackNote: string) => request<{
-      release: import('../features/news-intelligence/types').NewsReleaseState;
-    }>('/api/news-intelligence/release/rollback', {
-      method: 'POST',
-      body: JSON.stringify({ rollbackNote }),
-    }),
   },
 
   agentWorkspace: {
@@ -592,16 +412,6 @@ export const api = {
       request<{ task: AgentWorkspaceTask }>('/api/agent-workspace/tasks', {
         method: 'POST', body: JSON.stringify(payload),
       }),
-    compare: (payload: { agentCode: string; title: string; prompt: string; targetAgentCodes: string[] }) =>
-      request<{ comparisonId: string; comparison: AgentWorkspaceComparison; tasks: AgentWorkspaceTask[]; failures: { agentCode: string; message: string }[] }>(
-        '/api/agent-workspace/tasks/comparisons', { method: 'POST', body: JSON.stringify(payload) },
-      ),
-    comparison: (comparisonId: string) => request<{ comparisonId: string; comparison: AgentWorkspaceComparison | null; tasks: AgentWorkspaceTask[] }>(
-      `/api/agent-workspace/tasks/comparisons/${encodeURIComponent(comparisonId)}`,
-    ),
-    setComparisonReview: (comparisonId: string, reviewNote: string) => request<{ comparison: AgentWorkspaceComparison }>(
-      `/api/agent-workspace/tasks/comparisons/${encodeURIComponent(comparisonId)}`, { method: 'PATCH', body: JSON.stringify({ reviewNote }) },
-    ),
     setReviewed: (taskId: number, reviewed: boolean, reviewNote?: string) =>
       request<{ task: AgentWorkspaceTask }>(`/api/agent-workspace/tasks/${taskId}`, {
         method: 'PATCH', body: JSON.stringify({ reviewed, reviewNote }),
@@ -612,47 +422,8 @@ export const api = {
     remove: (taskId: number) => request<void>(`/api/agent-workspace/tasks/${taskId}`, { method: 'DELETE' }),
   },
 
-  agentInterpretations: {
-    preMatch: (matchId: number, focusQuestion = '') => request<{ task: AgentWorkspaceTask; agentCode: string; providerCode: string; model: string }>(
-      `/api/agent-interpretations/pre-match/${matchId}`, { method: 'POST', body: JSON.stringify({ focusQuestion }) },
-    ),
-  },
-
   // Teams
   teams: (params?: { count_only?: boolean }) => request<{ teams: Team[]; total: number }>(`/api/teams${qs({ count_only: params?.count_only === undefined ? undefined : String(params.count_only) })}`),
-
-  // Cold-result research
-  upsets: {
-    summary: (params?: { start_date?: string; end_date?: string }) =>
-      request<import('../features/upsets/types').UpsetSummary>(
-        `/api/upsets/summary${qs({ start_date: params?.start_date, end_date: params?.end_date })}`,
-      ),
-    list: (params?: import('../features/upsets/types').UpsetFilters & { limit?: number; offset?: number }) =>
-      request<{ items: import('../features/upsets/types').UpsetListItem[]; total: number; limit: number; offset: number }>(
-        `/api/upsets${qs({
-          start_date: params?.start_date,
-          end_date: params?.end_date,
-          league_name: params?.league_name,
-          level: params?.level,
-          play_type: params?.play_type,
-          user_involved: params?.user_involved === undefined ? undefined : String(params.user_involved),
-          agent_involved: params?.agent_involved === undefined ? undefined : String(params.agent_involved),
-          review_status: params?.review_status,
-          limit: params?.limit ?? 50,
-          offset: params?.offset ?? 0,
-        })}`,
-      ),
-    leagues: (params?: { start_date?: string; end_date?: string }) =>
-      request<{ items: import('../features/upsets/types').UpsetLeagueOption[] }>(
-        `/api/upsets/leagues${qs({ start_date: params?.start_date, end_date: params?.end_date })}`,
-      ),
-    detail: (eventId: number) =>
-      request<import('../features/upsets/types').UpsetDetail>(`/api/upsets/${eventId}`),
-    reports: (limit = 12) =>
-      request<{ items: import('../features/upsets/types').UpsetReport[] }>(
-        `/api/upsets/reports?limit=${limit}`,
-      ),
-  },
 
   // Matches
   matches: {
@@ -754,19 +525,18 @@ export const api = {
     request<{ status: string; recommendations: import('./types').LiveRecommendation[]; total: number; sales_window?: import('./types').SportterySalesWindow }>(
       `/api/recommendations/live${qs({ limit: params?.limit, min_ev: params?.min_ev, min_confidence: params?.min_confidence })}`,
     ),
-  recommendationCandidates: () =>
+  screeningSummary: (day: string, days: number) =>
+    request<import('./types').ScreeningSummary>(`/api/recommendations/screening-summary${qs({ day: day || undefined, days })}`),
+  recommendationChecks: (day: string, checkId?: number) =>
+    request<import('./types').RecommendationChecks>(`/api/recommendations/checks${qs({ day, check_id: checkId })}`),
+  recommendationCandidates: (matchId?: number) =>
     request<import('./types').RecommendationCandidatesResponse>(
-      '/api/recommendations/candidates',
+      `/api/recommendations/candidates${qs({ match_id: matchId, limit: matchId ? 1 : undefined })}`,
     ),
 
   // Recommendation tickets
   recommendationTicket: (ticketId: number) =>
     request<SimulationTicket>(`/api/recommendations/tickets/${ticketId}`),
-  tickets: (params?: { status?: string; limit?: number; offset?: number }) =>
-    request<{ tickets: SimulationTicket[]; total: number }>(
-      `/api/tickets${qs({ status: params?.status, limit: params?.limit ?? 50, offset: params?.offset })}`,
-    ),
-
   // Settlements
   settlements: {
     list: (params?: { date?: string; source?: string; limit?: number }) =>
@@ -805,7 +575,6 @@ export const api = {
   },
 
   executions: {
-    overview: () => request<unknown>('/api/agent-execution-overview?limit=100'),
     detail: (id: number) => request<unknown>(`/api/ai-jobs/${id}`),
   },
 
@@ -813,25 +582,12 @@ export const api = {
   ops: {
     health: () => request<Record<string, unknown>>('/api/ops/health'),
     pipeline: () => request<Record<string, unknown>>('/api/ops/pipeline'),
-    metrics: (days?: number) =>
-      request<Record<string, unknown>>(`/api/ops/metrics${qs({ days })}`),
     evidenceChain: (days?: number) =>
       request<Record<string, unknown>>(`/api/ops/evidence-chain${qs({ days })}`),
     contamination: (days?: number) =>
       request<Record<string, unknown>>(`/api/ops/contamination-audit${qs({ days })}`),
     backups: (days?: number) =>
       request<Record<string, unknown>>(`/api/ops/backups${qs({ days })}`),
-  },
-
-  // Error analysis
-  errorAnalysis: {
-    list: (params?: { match_id?: number; error_type?: string; limit?: number }) =>
-      request<{ errors: ErrorAnalysis[]; total: number }>(
-        `/api/error-analysis${qs({ match_id: params?.match_id, error_type: params?.error_type, limit: params?.limit ?? 50 })}`,
-      ),
-
-    summary: (days?: number) =>
-      request<ErrorSummary>(`/api/error-analysis/summary${qs({ days })}`),
   },
 
   // Backtest (Stage 11)
@@ -852,7 +608,7 @@ export const api = {
       ),
 
     create: (body: Record<string, unknown>) =>
-      request<{ status: string; run_id?: number; total_bets?: number; aggregate?: Record<string, unknown> }>(
+      request<{ status: string; error?: string; run_id?: number; total_bets?: number; aggregate?: Record<string, unknown> }>(
         '/api/backtests',
         { method: 'POST', body: JSON.stringify(body) },
       ),
@@ -911,17 +667,8 @@ export const api = {
       }),
   },
 
-  // Legacy endpoints kept for historical ticket detail and existing data screens.
   simulator: {
     tickets: {
-      list: (params?: { status?: string; limit?: number; offset?: number }) =>
-        request<{ tickets: import('./types').SimulatorTicket[]; total: number }>(
-          `/api/simulator/tickets${qs({ status: params?.status, limit: params?.limit ?? 20, offset: params?.offset ?? 0 })}`,
-        ),
-
-      get: (id: number) =>
-        request<{ ticket: import('./types').SimulatorTicketDetail }>(`/api/simulator/tickets/${id}`),
-
       create: (body: { play_type: string; pass_type: string; multiple: number; items: import('./types').CalculateItem[]; notes?: string }) =>
         request<{ status: string; ticket: import('./types').SimulatorTicketDetail }>(
           '/api/simulator/tickets',
@@ -936,23 +683,16 @@ export const api = {
 
     bankroll: {
       summary: () =>
-        request<import('./types').BankrollSummary>('/api/simulator/bankroll'),
-
-      transactions: (limit?: number) =>
-        request<{ transactions: import('./types').BankrollTransaction[]; total: number }>(
-          `/api/simulator/bankroll/transactions${qs({ limit })}`,
-        ),
-
-      reset: () =>
-        request<{ status: string; balance: number }>('/api/simulator/bankroll/reset', {
-          method: 'POST',
-          body: JSON.stringify({ confirm: true }),
-        }),
+        request<{ current_balance: number }>('/api/simulator/bankroll'),
     },
   },
 
   // Unified betting center
   betting: {
+    recommendationQuality: (day?: string) => request<{ groups: Array<{
+      modelName: string | null; playType: string; matches: number; picks: number; hits: number;
+      firstDate: string; lastDate: string;
+    }> }>(`/api/v1/betting/recommendation-quality${qs({ day })}`),
     timeMachineDates: () => request<{ dates: Array<{ businessDate: string; matchCount: number }> }>('/api/betting/time-machine/dates'),
     timeMachineMatches: (businessDate: string) => request<{ businessDate: string; matches: import('./types').BettingMatch[]; total: number }>(
       `/api/betting/time-machine/matches${qs({ business_date: businessDate })}`,
@@ -968,7 +708,7 @@ export const api = {
       status: string; ticketUid: string; legacyId: number; source: 'time_machine';
       purchaseDate: string; stake: number; maxPrize: number; betCount: number; settlement: string;
     }>('/api/betting/time-machine/tickets', { method: 'POST', body: JSON.stringify(body) }),
-    tickets: (params?: { owner?: 'me' | 'agent'; date?: string; status?: string; limit?: number; cursor?: string }) =>
+    tickets: (params?: { kind?: 'real' | 'simulation' | 'recommendation'; owner?: 'me' | 'agent'; date?: string; status?: string; limit?: number; cursor?: string }) =>
       request<{
         tickets: import('./types').BettingTicket[];
         total: number;
@@ -976,7 +716,7 @@ export const api = {
         byOwner: Partial<Record<'me' | 'agent', import('./types').BettingTicketSummary>>;
         nextCursor: string | null;
       }>(
-        `/api/v1/betting/tickets${qs({ owner: params?.owner, date: params?.date, status: params?.status, limit: params?.limit ?? 100, cursor: params?.cursor })}`,
+        `/api/v1/betting/tickets${qs({ kind: params?.kind, owner: params?.owner, date: params?.date, status: params?.status, limit: params?.limit ?? 100, cursor: params?.cursor })}`,
       ),
     results: (params?: { limit?: number }) =>
       request<import('./types').BettingResults>(
@@ -986,6 +726,23 @@ export const api = {
       request<{ status: 'ok' | 'error' }>(`/api/v1/real-tickets/${ticketId}`, {
         method: 'DELETE',
       }),
+    realTicketItems: async (ticketId: number): Promise<import('./types').BettingTicketItemSummary[]> => {
+      const response = await request<{ items?: import('./types').RealTicketItem[] }>(`/api/v1/real-tickets/${ticketId}`);
+      if (!Array.isArray(response.items)) throw new Error('实票明细读取失败');
+      return response.items.map((item) => ({
+        matchId: item.match_id,
+        matchCode: item.official_match_code || String(item.match_id ?? '—'),
+        homeTeam: item.home_team_name || '主队未识别',
+        awayTeam: item.away_team_name || '客队未识别',
+        playType: item.play_type,
+        optionCode: item.option_code,
+        optionName: item.option_name || item.option_code,
+        spValue: item.sp_value,
+        oddsSource: item.odds_source,
+        oddsSnapshotId: item.odds_snapshot_id,
+        oddsSnapshotTime: item.odds_snapshot_time,
+      }));
+    },
     createTicket: (body: {
       source: 'simulator' | 'real-user' | 'real-agent';
       play_type: string;
@@ -1038,83 +795,22 @@ export const api = {
     sample: () => request<Record<string, unknown>>('/api/pool/sample'),
   },
 
-  // Competition (Agent vs User)
+  // Agent decision history
   competition: {
-    currentRound: () =>
-      request<import('./types').CompetitionRound>('/api/competition/rounds/current'),
-
-    rounds: (params?: { limit?: number; status?: string }) =>
-      request<{ rounds: import('./types').CompetitionRound[]; total: number }>(
-        `/api/competition/rounds${qs({ limit: params?.limit, status: params?.status })}`,
-      ),
-
-    round: (id: number) =>
-      request<import('./types').CompetitionRound>(`/api/competition/rounds/${id}`),
-
-    trend: (roundId?: number) =>
-      request<{ round_id: number; trend: import('./types').CompetitionTrendPoint[] }>(
-        `/api/competition/trend${qs({ round_id: roundId })}`,
-      ),
-
-    summary: () =>
-      request<import('./types').CompetitionSummary>('/api/competition/summary'),
-
     decisions: (limit = 14) =>
       request<{ decisions: import('./types').AgentDailyDecision[]; total: number }>(
         `/api/competition/decisions${qs({ limit, include_pending: 'true' })}`,
       ),
-
-    currentTickets: () =>
-      request<{
-        round_id: number;
-        round_label: string;
-        tickets: import('./types').CompetitionTicket[];
-        total: number;
-        total_stake: number;
-      }>('/api/competition/rounds/current/tickets'),
   },
 
   // Dashboard (data visualization)
   dashboard: {
-    predictionCount: () =>
-      request<{
-        total: number | null;
-        status: 'ok' | 'stale' | 'pending' | 'unavailable' | 'refresh_failed';
-        data_as_of: string | null;
-        last_success_at: string | null;
-      }>('/api/dashboard/prediction-count'),
-
     today: () =>
       request<import('./types').DashboardResponse<never>>('/api/dashboard/today'),
-
-    roiDaily: (params?: { days?: number }) =>
-      request<import('./types').DashboardResponse<import('./types').DashboardRoiDailyItem>>(
-        `/api/dashboard/roi/daily${qs({ days: params?.days })}`,
-      ),
-
-    roiPeriod: (params?: { limit?: number }) =>
-      request<import('./types').DashboardResponse<import('./types').DashboardRoiPeriodItem>>(
-        `/api/dashboard/roi/period${qs({ limit: params?.limit })}`,
-      ),
-
-    recommendations: (params?: { match_id?: number; limit?: number; min_ev?: number }) =>
-      request<import('./types').DashboardResponse<import('./types').DashboardRecommendationItem>>(
-        `/api/dashboard/recommendations${qs({ match_id: params?.match_id, limit: params?.limit, min_ev: params?.min_ev })}`,
-      ),
-
-    oddsMovement: (params: { match_id: number; play_type?: string; option_code?: string }) =>
-      request<import('./types').DashboardResponse<import('./types').DashboardOddsPoint>>(
-        `/api/dashboard/odds/movement${qs({ match_id: params.match_id, play_type: params?.play_type, option_code: params?.option_code })}`,
-      ),
 
     oddsMovements: (params: { scope: 'current' | 'history'; business_date?: string; play_type: string; resolution: 'raw' | 'hour'; limit?: number }) =>
       request<import('./types').OddsMovementsResponse>(
         `/api/dashboard/odds/movements${qs({ scope: params.scope, business_date: params.business_date, play_type: params.play_type, resolution: params.resolution, limit: params.limit ?? 200, include_reference: params.play_type === 'spf' ? 1 : undefined })}`,
-      ),
-
-    modelPerformance: (params?: { model_name?: string }) =>
-      request<import('./types').DashboardResponse<import('./types').DashboardModelPerfItem>>(
-        `/api/dashboard/model-performance${qs({ model_name: params?.model_name })}`,
       ),
 
     backtestEquity: (params: { run_id: number; model_name?: string }) =>
@@ -1122,14 +818,5 @@ export const api = {
         `/api/dashboard/backtest/equity${qs({ run_id: params.run_id, model_name: params?.model_name })}`,
       ),
 
-    ticketReview: (params?: { days?: number }) =>
-      request<import('./types').DashboardResponse<import('./types').DashboardTicketReviewItem>>(
-        `/api/dashboard/ticket-review${qs({ days: params?.days })}`,
-      ),
-
-    panels: () =>
-      request<import('./types').DashboardResponse<import('./types').DashboardPanelConfig>>(
-        '/api/dashboard/panels',
-      ),
   },
 };

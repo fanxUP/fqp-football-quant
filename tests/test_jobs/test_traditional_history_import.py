@@ -1,3 +1,4 @@
+import copy
 import csv
 import hashlib
 import json
@@ -9,7 +10,10 @@ from pathlib import Path
 import pytest
 
 from scripts.traditional_history_import import (
+    MEMBER_KEYS,
+    _apply_fill_issue,
     _local_database_parameters,
+    _member_values,
     _pool_raw_hash,
     _prepare_fill_header,
     _prepare_fill_member,
@@ -151,6 +155,114 @@ def _write_inputs(
     return preview, manifest, summary
 
 
+def _write_jq4_order_repair_inputs(root: Path) -> tuple[Path, Path, Path]:
+    preview = root / "jq4-14157-preview.csv"
+    manifest = root / "jq4-14157-manifest.csv"
+    summary = root / "jq4-14157-manifest.json"
+    from scripts.traditional_history_import import ORDER_REPAIR_EVIDENCE
+
+    pairs = [
+        ("博塔弗", "帕尔梅", "0:1", "0,1"),
+        ("克鲁塞", "科林蒂", "0:1", "0,1"),
+        ("圣保罗", "巴拉竞", "1:0", "1,0"),
+        ("费古埃", "弗拉门", "1:2", "1,2"),
+    ]
+    rows = []
+    for order, (home, away, score, result) in enumerate(pairs, start=1):
+        home_goals, away_goals = score.split(":")
+        source_match_num = 10 if order == 4 else order
+        rows.append(
+            {
+                "game_type": "jq4",
+                "issue_no": "14157",
+                "source_game_no": "94",
+                "source_game_no_source": "sporttery_history_api",
+                "production_member_slot_exact_team_date": "true",
+                "match_order": str(order),
+                "source_match_num": str(source_match_num),
+                "order_correction_evidence_json": json.dumps(
+                    ORDER_REPAIR_EVIDENCE if order == 4 else {}, ensure_ascii=False
+                ),
+                "expected_slot_count": "4",
+                "history_game_name": "4场进球",
+                "history_competition": "巴甲",
+                "history_home": home,
+                "history_away": away,
+                "kickoff_date": "2014-10-09",
+                "kickoff_time": "",
+                "kickoff_time_precision": "date_only",
+                "history_sale_start": "2014-10-07 20:00:00",
+                "history_sale_stop": "2014-10-09 19:45:00",
+                "history_draw_time": "2014-10-09",
+                "kickoff_evidence_json": json.dumps(
+                    {"selected_date_source": "sporttery_history_api"}
+                ),
+                "notice_competition": "巴甲",
+                "notice_home": "",
+                "notice_away": "",
+                "notice_match_date": "",
+                "notice_id": "",
+                "notice_url": "",
+                "notice_has_later_incomplete": "false",
+                "notice_api_reconciliation": "",
+                "full_score_source_text": score,
+                "half_score_source_text": "",
+                "source_full_home_goals": home_goals,
+                "source_full_away_goals": away_goals,
+                "source_half_home_goals": "",
+                "source_half_away_goals": "",
+                "source_product_result_code": result,
+                "source_result_semantics_key": "sporttery_game_no_94",
+                "source_result_source": "sporttery_history_api",
+                "source_result_evidence_json": json.dumps(
+                    {"game_no": 94, "match_num": source_match_num}
+                ),
+                "score_source_state": "present",
+                "sporttery_match_id": str(141570 + source_match_num),
+                "titan_match_id_direct": "",
+                "titan_match_id_candidate": "",
+                "identity_candidate_state": "official_sporttery_source_id_available_not_linked",
+                "history_mirror_updated_at": "2026-12-11T10:00:00",
+            }
+        )
+    with preview.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    manifest_rows = [
+        {
+            "game_type": "jq4",
+            "issue_no": "14157",
+            "source_game_no": "94",
+            "source_game_no_source": "sporttery_history_api",
+            "expected_slots": "4",
+            "preview_rows": "4",
+            "production_issue_state": "existing_issue_requires_official_slot_order_repair",
+            "readiness": "candidate_repair_verified_order_correction",
+            "blocking_reasons": "",
+            "evidence_flags": "official_notice_confirms_pair_as_slot_4;api_match_num_10",
+            "production_member_slot_exact_team_date": "true",
+        }
+    ]
+    with manifest.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(manifest_rows[0]))
+        writer.writeheader()
+        writer.writerows(manifest_rows)
+    summary.write_text(
+        json.dumps(
+            {
+                "input": preview.name,
+                "input_sha256": hashlib.sha256(preview.read_bytes()).hexdigest(),
+                "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                "issue_keys": 1,
+                "can_run_as_data_load": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return preview, manifest, summary
+
+
 def test_import_plan_keeps_api_slots_and_notice_and_unplayed_evidence(tmp_path: Path) -> None:
     preview, manifest, summary = _write_inputs(tmp_path)
 
@@ -170,6 +282,156 @@ def test_import_plan_keeps_api_slots_and_notice_and_unplayed_evidence(tmp_path: 
     assert issue["matches"][0]["match_id"] is None
     assert issue["matches"][0]["fixture_id"] is None
     assert issue["raw_json"]["import_receipt"]["manifest_sha256"] == batch["manifest_sha256"]
+
+
+def test_jq4_14157_repair_keeps_raw_api_match_number_and_corrected_order(tmp_path: Path) -> None:
+    from scripts.traditional_history_import import ORDER_REPAIR_EVIDENCE
+
+    preview, manifest, summary = _write_jq4_order_repair_inputs(tmp_path)
+    batch = load_issue_batch(
+        preview,
+        manifest,
+        summary,
+        offset=0,
+        limit=10,
+        kind="repair",
+    )
+
+    issue = batch["issues"][0]
+    corrected = issue["matches"][3]
+    assert batch["issue_operation"] == "repair"
+    assert [member["match_order"] for member in issue["matches"]] == [1, 2, 3, 4]
+    assert corrected["source_raw_json"]["match_num"] == 10
+    assert corrected["source_raw_json"]["normalized_match_order"] == 4
+    assert corrected["source_raw_json"]["match_order_correction"] == ORDER_REPAIR_EVIDENCE
+
+
+def test_jq4_14157_repair_rejects_unapproved_source_match_number(tmp_path: Path) -> None:
+    preview, manifest, summary = _write_jq4_order_repair_inputs(tmp_path)
+    rows = list(csv.DictReader(preview.open(encoding="utf-8-sig", newline="")))
+    rows[3]["source_match_num"] = "11"
+    with preview.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    summary.write_text(
+        json.dumps(
+            {
+                "input": preview.name,
+                "input_sha256": hashlib.sha256(preview.read_bytes()).hexdigest(),
+                "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
+                "issue_keys": 1,
+                "can_run_as_data_load": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="approved source row"):
+        load_issue_batch(preview, manifest, summary, kind="repair")
+
+
+def test_order_remap_requires_explicit_apply_gate_and_checks_old_slot(tmp_path: Path) -> None:
+    preview, manifest, summary = _write_jq4_order_repair_inputs(tmp_path)
+    issue = load_issue_batch(preview, manifest, summary, kind="repair")["issues"][0]
+    source = issue["matches"][3]
+    existing = copy.deepcopy(source)
+    existing["match_order"] = 10
+
+    with pytest.raises(ValueError, match="order differs"):
+        _prepare_fill_member(existing, source)
+    updates = _prepare_fill_member(existing, source, allow_slot_order_correction=True)
+    assert updates["match_order"] == 4
+
+    existing["home_team_name"] = "不同球队"
+    with pytest.raises(ValueError, match="home team differs"):
+        _prepare_fill_member(existing, source, allow_slot_order_correction=True)
+
+
+def test_repair_apply_maps_only_old_slot_ten_to_four(tmp_path: Path, monkeypatch) -> None:
+    import scripts.traditional_history_import as importer
+
+    preview, manifest, summary = _write_jq4_order_repair_inputs(tmp_path)
+    issue = load_issue_batch(preview, manifest, summary, kind="repair")["issues"][0]
+    header = (
+        501,
+        issue["game_type"],
+        issue["issue_no"],
+        issue["source_game_type"],
+        issue["source_game_no"],
+        issue["source_game_no_source"],
+        issue["sale_start_time"],
+        issue["sale_stop_time"],
+        issue["total_matches"],
+        issue["official_status"],
+        None,
+        None,
+        issue["raw_json"],
+    )
+    members = []
+    for membership_id, member in enumerate(issue["matches"], start=1001):
+        values = list(_member_values(member))
+        if member["match_order"] == 4:
+            values[MEMBER_KEYS.index("match_order")] = 10
+        members.append([membership_id, *values])
+
+    class Cursor:
+        result: object
+
+        def execute(self, query: str, params: tuple[object, ...]) -> None:
+            if query.startswith("SELECT id,game_type,issue_no,source_game_type"):
+                self.result = header
+            elif query.startswith("SELECT id,match_order"):
+                self.result = sorted(members, key=lambda row: row[1])
+            elif query.startswith("UPDATE football_pool_issue_matches SET"):
+                assignment_text = query.split(" SET ", maxsplit=1)[1].split(" WHERE ", maxsplit=1)[
+                    0
+                ]
+                fields = [
+                    assignment.split("=", maxsplit=1)[0]
+                    for assignment in assignment_text.split(",")
+                ]
+                if "match_order" in fields:
+                    target_id = params[-1]
+                    order_value = params[fields.index("match_order")]
+                    for row in members:
+                        if row[0] == target_id:
+                            row[1 + MEMBER_KEYS.index("match_order")] = order_value
+            elif query.startswith("SELECT count(*),array_agg(match_order"):
+                orders = sorted(row[1] for row in members)
+                self.result = (len(members), orders)
+            else:
+                raise AssertionError(f"unexpected query: {query}")
+
+        def fetchone(self) -> object:
+            return self.result
+
+        def fetchall(self) -> object:
+            return self.result
+
+    monkeypatch.setattr(importer, "_prepare_fill_header", lambda existing, issue: {})
+    changed, changed_members = _apply_fill_issue(
+        Cursor(),
+        issue,
+        allow_slot_order_correction=True,
+    )
+
+    assert changed is True
+    assert changed_members == 4
+    assert sorted(row[1] for row in members) == [1, 2, 3, 4]
+
+
+def test_repair_plan_apply_blocker_prevents_database_writes(tmp_path: Path) -> None:
+    preview, manifest, summary = _write_jq4_order_repair_inputs(tmp_path)
+    metadata = json.loads(summary.read_text(encoding="utf-8"))
+    metadata["apply_blockers"] = ["fresh production inventory is unavailable"]
+    summary.write_text(json.dumps(metadata), encoding="utf-8")
+
+    batch = load_issue_batch(preview, manifest, summary, kind="repair")
+    assert batch["selected_issue_count"] == 1
+    assert batch["apply_blockers"] == ["fresh production inventory is unavailable"]
+    with pytest.raises(ValueError, match="blocked for writes"):
+        apply_issue_batch(object(), batch)
 
 
 def test_import_plan_rejects_preview_digest_mismatch(tmp_path: Path) -> None:

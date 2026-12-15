@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query
 
 from apps.backend.src.db import get_db
-from scripts.backtest_engine import BacktestConfig
+from scripts.backtest_engine import BacktestConfig, supports_market_comparison
 from scripts.business_time import business_today
 from scripts.jobs.run_backtest import run_config
 
@@ -86,12 +86,14 @@ def get_backtest_detail(run_id: int):
                 windows.append(w)
 
             # Results — aggregate (window_index IS NULL) first, then per-window
+            comparison = "market_comparison" if supports_market_comparison(cur) else "NULL"
             cur.execute(
-                """SELECT window_index, model_name,
+                f"""SELECT window_index, model_name,
                           n_bets, n_wins, hit_rate, roi, total_profit, avg_odds,
                           brier_score, log_loss, clv,
                           max_drawdown, max_drawdown_pct, longest_losing_streak,
-                          sharpe_ratio, profit_factor, equity_curve
+                          sharpe_ratio, profit_factor, equity_curve,
+                          {comparison} AS market_comparison
                    FROM backtest_run_results
                    WHERE run_id = %s
                    ORDER BY window_index NULLS FIRST, model_name""",

@@ -29,3 +29,20 @@ export function formatTimestamp(value: string | unknown): string {
   );
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
 }
+
+// Match schedule, prediction and official quote timestamps use Shanghai wall time.
+export function formatMatchTime(value?: string | null): string {
+  if (!value) return '—';
+  const raw = value.trim().replace(' ', 'T');
+  return formatTimestamp(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? raw : raw + '+08:00');
+}
+
+export function preciseMatchTime(value: string) {
+  const time = formatMatchTime(value);
+  return time === '—' ? time : time + (value.match(/\.\d+/)?.[0] ?? '');
+}
+
+export function formatExpectedReturn(value: number | null): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  return `${value > 0 ? '+' : ''}${(value * 100).toFixed(2)}%`;
+}

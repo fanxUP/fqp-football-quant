@@ -1,3 +1,4 @@
+import GlobalStatusBar from './GlobalStatusBar';
 import { StrictMode } from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -35,5 +36,47 @@ describe('shared live evidence', () => {
     };
     expect(pipelineSummary({ ...value, collection_alerts: [] })).toEqual({ running: 0, alerts: 1 });
     expect(pipelineSummary({ ...value, collection_alerts: [{ code: 'schedule' }] })).toEqual({ running: 0, alerts: 2 });
+  });
+});
+
+describe('global status bar', () => {
+  beforeEach(() => {
+    api.health.mockResolvedValue({ status: 'ok' });
+    api.ops.pipeline.mockResolvedValue({ jobs: [], sources: [] });
+    api.dashboard.today.mockResolvedValue({ data: { ...summary.data, kpis: [{ key: 'predicted_match_count', value: 0 }] } });
+  });
+  afterEach(() => { vi.useRealTimers(); });
+  const show = () => render(<LiveStatusProvider><GlobalStatusBar /></LiveStatusProvider>);
+
+  it('distinguishes zero predictions from missing monitoring records', async () => {
+    show();
+    expect(await screen.findByText(/已预测 0 场/)).toHaveAttribute('href', '#/analysis?section=pre_match');
+    expect(screen.getByText(/暂无记录/)).toHaveAttribute('href', '#/data-health');
+    expect(screen.queryByText(/暂无告警/)).toBeNull();
+  });
+
+  it('retries failed reads and separates monitoring from connectivity', async () => {
+    api.ops.pipeline.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ jobs: [{ status: 'running' }, { status: 'failed' }], sources: [] });
+    api.dashboard.today.mockResolvedValue(summary);
+    show();
+    await screen.findByRole("link", { name: /数据与任务.*读取失败/ });
+    expect(screen.getByText(/预测场数未知/)).toBeInTheDocument();
+    await act(async () => { screen.getByRole('button', { name: '重新检测' }).click(); });
+    expect(screen.getByText(/1 条告警/)).toBeInTheDocument();
+    expect(screen.getByText('服务已连接')).toBeInTheDocument();
+    screen.getByText('状态详情').click();
+    expect(screen.getByText(/运行中的任务 · 1/)).toHaveAttribute('href', '#/agents');
+    expect(screen.getByText(/总览来源 · view/)).toBeVisible();
+  });
+
+  it('marks previous counts when both refreshes fail', async () => {
+    vi.useFakeTimers();
+    api.ops.pipeline.mockResolvedValueOnce({ jobs: [{ status: 'success' }], sources: [] });
+    show();
+    await act(async () => { await Promise.resolve(); });
+    api.dashboard.today.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
+    api.ops.pipeline.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(screen.getAllByText(/显示上次结果/).length).toBeGreaterThanOrEqual(2);
   });
 });

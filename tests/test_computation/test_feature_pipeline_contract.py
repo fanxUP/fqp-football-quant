@@ -10,12 +10,10 @@ from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
-import numpy as np
 import pytest
 
-from scripts import feature_importance, feature_storage, prematch_feature_dataset
+from scripts import feature_importance, feature_storage
 from scripts.jobs import run_feature_snapshot_build, run_model_prediction
-from scripts.logistic_shadow_model import LogisticShadowProfile, probabilities_from_classifier
 
 LEGACY_ORDER_SHA256 = "7fa4a2410defee9ff98349b361770b0c7eeaeeb5ea69d0b1395f332a9fa7e333"
 AS_OF = "2026-10-16T18:00:00"
@@ -101,7 +99,6 @@ def test_legacy_order_is_frozen_and_common_to_training_consumers():
     assert len(FEATURE_COLUMNS) == len(set(FEATURE_COLUMNS)) == 55
     assert hashlib.sha256("\n".join(FEATURE_COLUMNS).encode()).hexdigest() == LEGACY_ORDER_SHA256
     assert feature_importance.FEATURE_COLUMNS is FEATURE_COLUMNS
-    assert prematch_feature_dataset.FEATURE_COLUMNS is FEATURE_COLUMNS
 
 
 def test_write_and_read_keep_all_declared_values_and_metadata():
@@ -177,100 +174,51 @@ def test_prediction_job_passes_its_prediction_time_to_snapshot_reader():
         patch.object(run_model_prediction, "capture_prediction_input_fence"),
         patch.object(run_model_prediction, "_latest_feature_snapshot", return_value=None) as reader,
     ):
-        assert run_model_prediction._predict_match_play_type(
-            conn, 101, "主队", "客队", "spf", {}, -0.08, None, AS_OF
-        ) == (0, 0)
+        assert (
+            run_model_prediction._predict_match_play_type(
+                conn,
+                101,
+                "主队",
+                "客队",
+                "spf",
+                {},
+                -0.08,
+                None,
+                AS_OF,
+                prediction_run_id="test-run",
+            )
+            == 0
+        )
     reader.assert_called_once_with(conn, 101, as_of=AS_OF)
 
 
-def test_dataset_preserves_frozen_column_order_zero_false_and_missing():
-    conn, cursor = _connection()
-    snapshot = _snapshot()
-    columns = feature_importance.FEATURE_COLUMNS
-    cursor.fetchall.return_value = [(AS_OF, *(snapshot[column] for column in columns), 2)]
-    rows, labels, dates = prematch_feature_dataset.load_settled_pre_kickoff_dataset(conn)
-    assert rows.shape == (1, 55)
-    assert rows[0, columns.index("home_lineup_confirmed")] == 0
-    assert rows[0, columns.index("away_lineup_confirmed")] == 1
-    assert rows[0, columns.index("precipitation")] == 0
-    assert np.isnan(rows[0, columns.index("wind_speed_10m")])
-    assert labels.tolist() == [2]
-    assert dates == [AS_OF]
-
-
-def test_model_uses_only_its_declared_subset_in_saved_order_after_full_read():
-    snapshot, _, _ = _read_fixture(_snapshot())
-    subset = ("away_lineup_confirmed", "precipitation", "home_lineup_confirmed", "wind_speed_10m")
-    profile = LogisticShadowProfile("unused.joblib", subset, 100, 25, 1.0)
-    classifier = MagicMock()
-    classifier.classes_ = [0, 1, 2]
-    classifier.predict_proba.return_value = [[0.2, 0.3, 0.5]]
-    assert probabilities_from_classifier(classifier, profile, snapshot) == {
-        "0": 0.2,
-        "1": 0.3,
-        "3": 0.5,
-    }
-    values = classifier.predict_proba.call_args.args[0][0]
-    assert len(values) == len(subset)
-    assert values[:3] == [1.0, 0.0, 0.0]
-    assert np.isnan(values[3])
-
-
-@pytest.mark.parametrize(
-    "rotation_scores, rotation_coverage",
-    [((None, None), 0.0), ((0, None), 0.5), ((0, 0), 1.0)],
-)
-def test_actual_build_task_passes_enrichment_fields_through_storage_and_reader(
-    rotation_scores,
-    rotation_coverage,
-):
+def test_actual_build_task_passes_enrichment_fields_through_storage_and_reader():
     """Mock source builders, then run real assembly, INSERT and common readback."""
     conn, cursor = _connection()
-    cursor.fetchall.return_value = [(101,)]
-    cursor.fetchone.side_effect = [
-        (101, "主队", "客队", "瑞典超级联赛", datetime(2026, 10, 16, 20), {}),
-        (88,),
+    cursor.fetchall.return_value = [
+        (101, "主队", "客队", "瑞典超级联赛", datetime(2026, 10, 16, 20))
     ]
-    snapshot = _snapshot()
-    home_rotation, away_rotation = rotation_scores
-    snapshot.update(
-        home_rotation_risk_score=home_rotation,
-        away_rotation_risk_score=away_rotation,
-        rotation_risk_diff=(
-            home_rotation - away_rotation
-            if home_rotation is not None and away_rotation is not None
-            else None
-        ),
-    )
+    cursor.fetchone.return_value = (88,)
     columns = feature_importance.FEATURE_COLUMNS
-
-    def subset(*names):
-        return {name: snapshot[name] for name in names}
-
-    lineup = {
-        **subset(*columns[7:15], *columns[20:23]),
-        "has_lineup_data": True,
-        "covered_team_count": 2,
-    }
-    injury = {**subset(*columns[15:20]), "has_injury_data": True, "covered_team_count": 2}
-    travel = {**subset(*columns[26:30], "stadium_id"), "has_travel_data": True}
-    weather = subset(*columns[30:35])
-    motivation = {
-        **subset(*columns[35:42]),
-        "has_motivation_data": True,
-        "covered_team_count": 2,
-    }
-    tournament = {**subset(*columns[42:47]), "has_tournament_incentive_data": True}
-    dependencies = {
-        "scripts.features.build_lineup_strength.build_lineup_features": lineup,
-        "scripts.features.build_injury_impact.build_injury_features": injury,
-        "scripts.features.build_travel_features.build_travel_features": travel,
-        "scripts.features.build_motivation_score.build_motivation_features": motivation,
-        "scripts.features.build_tournament_incentive.build_tournament_incentive_features": tournament,
-    }
     with ExitStack() as stack:
-        for target, value in dependencies.items():
-            stack.enter_context(patch(target, return_value=value))
+        stack.enter_context(
+            patch.object(
+                run_feature_snapshot_build,
+                "get_lineup_for_match",
+                side_effect=[{"lineup_type": "predicted"}, {"lineup_type": "confirmed"}],
+            )
+        )
+        stack.enter_context(
+            patch.object(
+                run_feature_snapshot_build,
+                "get_injury_observation_for_match",
+                return_value={
+                    "injured_players_count": 0,
+                    "suspended_players_count": 0,
+                    "doubtful_players_count": 0,
+                },
+            )
+        )
         stack.enter_context(
             patch.object(run_feature_snapshot_build, "get_db")
         ).return_value.__enter__.return_value = conn
@@ -290,9 +238,6 @@ def test_actual_build_task_passes_enrichment_fields_through_storage_and_reader(
             )
         )
         stack.enter_context(
-            patch.object(run_feature_snapshot_build, "_resolve_match_stadium_id", return_value=10)
-        )
-        stack.enter_context(
             patch.object(
                 run_feature_snapshot_build, "compute_team_form", return_value={"matches_played": 0}
             )
@@ -302,45 +247,27 @@ def test_actual_build_task_passes_enrichment_fields_through_storage_and_reader(
         )
         stack.enter_context(
             patch.object(
-                run_feature_snapshot_build, "_load_collected_weather", return_value=(weather, True)
-            )
-        )
-        stack.enter_context(
-            patch.object(
                 run_feature_snapshot_build,
-                "load_pre_kickoff_upset_risk",
-                return_value=subset(*columns[47:52]),
-            )
-        )
-        stack.enter_context(
-            patch.object(
-                run_feature_snapshot_build,
-                "_load_latest_open_odds",
-                return_value=[
-                    {"play_type": "spf", "option_code": code, "sp_value": value}
-                    for code, value in [("h", 2.0), ("d", 3.0), ("a", 4.0)]
-                ],
+                "current_official_quote",
+                return_value=[(1,), (2,), (3,)],
             )
         )
         result = run_feature_snapshot_build._run_impl(match_id=101)
 
     assert result["snapshots_built"] == 1
     assert result["failed_count"] == 0
-    assert len(result["dimension_rates"]) == 10
+    assert len(result["dimension_rates"]) == 5
     sql, parameters = cursor.execute.call_args.args
     assert "INSERT INTO match_feature_snapshots" in sql
-    for column in columns[7:23] + columns[26:52]:
-        assert parameters[column] == snapshot[column], column
-    assert parameters["home_key_absence_count"] == 0
+    assert all(parameters[c] is None for c in columns[9:23] + columns[26:52])
     assert parameters["home_lineup_confirmed"] is False
     assert parameters["wind_speed_10m"] is None
     parameters = {**parameters, "raw_feature_refs": json.loads(parameters["raw_feature_refs"])}
     loaded, _, _ = _read_fixture(parameters)
-    assert loaded["data_completeness_score"] == 75 + (5 if rotation_coverage == 1 else 0)
-    assert result["dimension_rates"]["rotation"] == rotation_coverage
+    assert loaded["data_completeness_score"] == 80
     assert loaded["raw_feature_refs"]["dimension_coverage"]["lineup"] == 1
     assert loaded["home_lineup_confirmed"] is False
-    assert loaded["precipitation"] == 0
+    assert loaded["precipitation"] is None
 
 
 @pytest.mark.parametrize(

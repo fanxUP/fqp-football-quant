@@ -1,0 +1,28 @@
+.match-factors { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; line-height: 1.65; overflow-wrap: anywhere; }
+.match-factors p { margin: 10px 0; color: var(--fqp-text-muted); }
+.match-factors form { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.match-factors input { width: 9em; padding: 7px; border: 1px solid var(--fqp-border); border-radius: 6px; background: var(--fqp-bg-input); color: inherit; }
+.factor-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(180px,100%),1fr)); gap: 10px; }
+.factor-grid > * { padding: 12px; border: 1px solid var(--fqp-border); border-radius: 8px; }
+.factor-grid ol { margin: 8px 0 0; padding-left: 20px; }
+.match-factors summary { cursor: pointer; color: var(--fqp-accent); }
+.match-factors table { width: 100%; text-align: right; font-variant-numeric: tabular-nums; }
+.match-factors :is(th,td):first-child { text-align: left; }
+.match-factors a { color: var(--fqp-accent); }
+@media (max-width: 620px) {
+  .factor-outcomes { grid-template-columns: repeat(3, minmax(0, 1fr)); text-align: center; }
+  .factor-outcomes > * { padding: 8px 4px; }
+  .factor-outcomes > * strong { display: block; }
+}
+.match-factors h4 { margin: 0 0 10px; }
+.factor-grid li { margin-block: 10px; }
+.factor-grid li i { display: block; height: 5px; margin-top: 5px; border-radius: 3px; background: var(--fqp-accent); }
+.factor-grid section:last-child li i { background: var(--fqp-text-muted); }
+.factor-outcomes button { color: inherit; font: inherit; background: transparent; cursor: pointer; min-height: 44px; }
+.factor-outcomes button[aria-pressed="true"] { border-color: var(--fqp-accent); box-shadow: inset 0 -3px var(--fqp-accent); }
+.factor-outcomes button:hover { border-color: var(--fqp-accent); }
+.factor-compare, .factor-compare label { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.factor-compare { margin-top: 12px; }
+.factor-compare button, .factor-compare select { min-height: 44px; }
+.factor-compare select { padding: 6px 10px; background: var(--fqp-panel); color: inherit; border: 1px solid var(--fqp-border); border-radius: 6px; }
+.match-factors td small { color: var(--fqp-text-muted); }

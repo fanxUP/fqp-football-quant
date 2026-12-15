@@ -3,7 +3,7 @@
 from contextlib import closing
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -14,7 +14,7 @@ from scripts.feature_batch_storage import load_feature_batch, store_feature_batc
 from scripts.feature_schema import FEATURE_COLUMNS
 from scripts.jobs.run_feature_snapshot_build import build_observed_feature_batch
 from scripts.observation_storage import append_observation, capture_observation_cutoff
-from scripts.prematch_feature_dataset import load_observed_feature_input
+from scripts.observed_feature_pipeline import load_observed_feature_input
 from tests.test_computation import test_observation_postgres as obs
 from tests.test_computation import test_player_observations_postgres as players
 
@@ -220,36 +220,6 @@ def test_actual_lineup_adapter_reaches_shared_model_input_without_heuristic_scor
     result = read(pg, match, identifier, cut)
     assert result["values"] == [None, 0.0, True]
     assert result["snapshot"]["home_lineup_strength_score"] is None
-    from scripts.logistic_shadow_model import LogisticShadowProfile, probabilities_from_classifier
-
-    classifier = MagicMock()
-    classifier.classes_ = [0, 1, 2]
-    classifier.predict_proba.return_value = [[0.2, 0.3, 0.5]]
-    profile = LogisticShadowProfile("unused", tuple(result["feature_columns"]), 100, 25, 1.0)
-    assert probabilities_from_classifier(classifier, profile, result["snapshot"]) == {
-        "0": 0.2,
-        "1": 0.3,
-        "3": 0.5,
-    }
-    inputs = classifier.predict_proba.call_args.args[0][0]
-    assert inputs[1:] == [0.0, 1.0]
-    assert inputs[0] != inputs[0]  # Unknown stays NaN in the existing numeric boundary.
-
-
-def test_old_artifact_policy_does_not_automatically_accept_pilot(pg, match):
-    from scripts.feature_schema import FEATURE_INPUT_POLICY, FEATURE_SCHEMA_VERSION
-    from scripts.shadow_model_helpers import prepare_shadow_input
-
-    weather(pg, match)
-    identifier, cut = publish(pg, match)
-    pg.commit()
-    snapshot = read(pg, match, identifier, cut)["snapshot"]
-    parameters = dict(
-        feature_input_policy=FEATURE_INPUT_POLICY,
-        feature_schema_version=FEATURE_SCHEMA_VERSION,
-        feature_columns=["temperature_2m"],
-    )
-    assert prepare_shadow_input(parameters, snapshot) is None
 
 
 @pytest.mark.parametrize("damage", ["value", "value_type", "context", "policy_hash", "reason"])

@@ -10,6 +10,7 @@ export interface MatchCenterState {
   warning: string | null;
   scope: 'current' | 'history';
   historyDate: string;
+  upcoming: boolean;
 }
 
 export function readMatchCenterState(hash = window.location.hash): MatchCenterState {
@@ -33,6 +34,8 @@ export function readMatchCenterState(hash = window.location.hash): MatchCenterSt
   const sort = singleValue('sort') ?? 'asc';
   const scope = singleValue('scope') ?? 'current';
   if (scope !== 'current' && scope !== 'history') invalid = true;
+  const upcoming = singleValue('upcoming');
+  if (upcoming !== null && (upcoming !== '1' || scope !== 'current')) invalid = true;
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
   const rawDate = singleValue('date') ?? today;
   const dateValid = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) && Number.isFinite(Date.parse(rawDate)) && new Date(rawDate).toISOString().slice(0, 10) === rawDate;
@@ -41,6 +44,7 @@ export function readMatchCenterState(hash = window.location.hash): MatchCenterSt
   return {
     query: singleValue('q') ?? '', league: singleValue('league') ?? '', status: singleValue('status') ?? '',
     sort: sort === 'desc' ? 'desc' : 'asc', page, selectedId,
+    upcoming: scope === 'current' && upcoming === '1',
     scope: scope === 'history' ? 'history' : 'current', historyDate: dateValid ? rawDate : today,
     warning: invalid ? '链接参数无效，已使用安全默认值；请核对筛选和比赛编号。' : null,
   };
@@ -48,6 +52,7 @@ export function readMatchCenterState(hash = window.location.hash): MatchCenterSt
 
 export function matchCenterHash(state: MatchCenterState) {
   const params = new URLSearchParams();
+  if (state.scope === 'current' && state.upcoming) params.set('upcoming', '1');
   if (state.query) params.set('q', state.query);
   if (state.league) params.set('league', state.league);
   if (state.status) params.set('status', state.status);

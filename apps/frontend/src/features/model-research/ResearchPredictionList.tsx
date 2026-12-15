@@ -1,3 +1,4 @@
+import { preciseMatchTime } from '../../shared/utils';
 import { useState } from 'react';
 import type { Prediction } from '../../core/types';
 import { modelNameLabel, optionLabel, playTypeLabel } from '../../shared/constants';
@@ -62,20 +63,20 @@ export default function ResearchPredictionList({ groups, selectedId, onSelect }:
             <details key={group.key} open={group === selection || undefined}>
               <summary>
                 <strong>{first.home_team} — {first.away_team}</strong>
-                <span>{playTypeLabel(first.play_type)}{evidence?.market_variant ? ` · ${evidence.market_variant}` : ''} · {first.predict_time}</span>
+                <span>{playTypeLabel(first.play_type)}{evidence?.market_variant ? ` · ${evidence.market_variant}` : ''} · {preciseMatchTime(first.predict_time)}</span>
                 <small>版本 {evidence?.model_version ?? '未知'} · {evidence?.prediction_group_id ? '预测组' : '旧记录'}</small>
               </summary>
               <PredictionOptions rows={group.rows} selectedId={selectedId} onSelect={onSelect} />
               {group.fallbacks.length > 0 && (
-                <details className="mr-fallbacks" open={group.fallbacks.some(fallback => containsPrediction(fallback, selectedId)) || undefined}>
-                  <summary>市场回退 · {new Set(group.fallbacks.map(fallback => fallback.rows[0].model_name)).size} 个模型</summary>
+                <div className="mr-fallbacks">
+                  <p>以下模型沿用市场概率，不计为独立预测。</p>
                   {group.fallbacks.map(fallback => (
                     <div key={fallback.key} className="mr-fallback">
                       <strong>{modelNameLabel(fallback.rows[0].model_name)}</strong>
                       <PredictionOptions rows={fallback.rows} selectedId={selectedId} onSelect={onSelect} />
                     </div>
                   ))}
-                </details>
+                </div>
               )}
             </details>
           );

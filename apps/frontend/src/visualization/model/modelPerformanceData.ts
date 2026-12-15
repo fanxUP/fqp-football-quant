@@ -5,8 +5,7 @@ import { modelOrderIndex } from './modelVisuals';
 export interface ModelPerformanceSeriesData {
   id: string;
   name: string;
-  data: Array<{ time: string; value: number }>;
-  latestSampleSize: number;
+  data: Array<{ time: string; value: number; sampleSize: number }>;
   dateCount: number;
 }
 
@@ -37,8 +36,7 @@ export function buildModelPerformanceSeries(
     .map(([modelName, modelPoints]) => ({
       id: modelName,
       name: modelNameLabel(modelName),
-      data: modelPoints.map((point) => ({ time: point.date, value: percent(point.hit_rate) })),
-      latestSampleSize: modelPoints[modelPoints.length - 1]?.sample_size ?? 0,
+      data: modelPoints.map((point) => ({ time: point.date, value: percent(point.hit_rate), sampleSize: point.sample_size })),
       dateCount: new Set(modelPoints.map((point) => point.date)).size,
     }));
 }

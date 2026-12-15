@@ -1,13 +1,4 @@
-"""Evidence chain validator.
-
-Stage 8: Daily job (23:30) that verifies every recommendation has a complete
-evidence chain:
-
-  ticket_item → odds_snapshot → model_prediction → model_version → feature_snapshot
-
-A recommendation with a broken chain fails the Stage 8 acceptance criterion
-of 100% evidence chain completeness.
-"""
+"""Audit the exact prediction, price and feature references on recent simulated tickets."""
 
 from __future__ import annotations
 
@@ -17,266 +8,93 @@ from typing import Any
 from apps.backend.src.db import get_db
 from scripts.agents.task_queue import finish_tracked_job, start_tracked_job
 from scripts.business_time import business_now, utc_now_iso
-from scripts.ops_storage import store_evidence_chain_audit
+from scripts.result_codes import odds_option_sql, recorded_handicap_matches_sql
 
 
 def _now(value: datetime | None = None) -> str:
     return utc_now_iso(value)
 
 
-def _business_snapshot_age_seconds(
-    snapshot_time: datetime | str, now: datetime | None = None
-) -> int:
-    """Compare a business-local snapshot against the Asia/Shanghai clock."""
-    snapshot = (
-        datetime.fromisoformat(snapshot_time) if isinstance(snapshot_time, str) else snapshot_time
-    )
-    if snapshot.tzinfo is not None:
-        snapshot = business_now(snapshot).replace(tzinfo=None)
-    current = business_now(now).replace(tzinfo=None)
-    return int((current - snapshot).total_seconds())
-
-
-def _get_recent_ticket_items(conn: Any, days: int = 7) -> list[dict]:
-    """Get ticket items from the last N days with their chain links."""
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT
-                st.id AS ticket_id,
-                sti.id AS item_id,
-                sti.odds_snapshot_id,
-                sti.model_prediction_id,
-                st.budget_plan_id
-            FROM simulation_ticket_items sti
-            JOIN simulation_tickets st ON st.id = sti.ticket_id
-            WHERE st.created_at >= CURRENT_DATE - INTERVAL '%s days'
-            ORDER BY st.created_at DESC
-            LIMIT 500
-            """,
-            (days,),
-        )
-        cols = ["ticket_id", "item_id", "odds_snapshot_id", "model_prediction_id", "budget_plan_id"]
-        return [dict(zip(cols, row, strict=False)) for row in cur.fetchall()]
-
-
-def _get_prediction_chain(conn: Any, prediction_id: int) -> dict | None:
-    """Get the full chain from a model prediction."""
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT
-                mp.id AS prediction_id,
-                mp.model_version_id,
-                mp.odds_snapshot_id AS pred_odds_snapshot_id,
-                mp.predict_time,
-                mv.model_name,
-                mv.version,
-                mv.is_active
-            FROM model_predictions mp
-            LEFT JOIN model_versions mv ON mv.id = mp.model_version_id
-            WHERE mp.id = %s
-            """,
-            (prediction_id,),
-        )
-        row = cur.fetchone()
-    if not row:
-        return None
-    cols = [
-        "prediction_id",
-        "model_version_id",
-        "pred_odds_snapshot_id",
-        "predict_time",
-        "model_name",
-        "version",
-        "model_version_is_active",
-    ]
-    result = dict(zip(cols, row, strict=False))
-    result["model_version_exists"] = bool(result.get("model_name") and result.get("version"))
-    result["model_version_is_active"] = bool(result.get("model_version_is_active"))
-    return result
-
-
-def _get_feature_snapshot_for_match(conn: Any, match_id: int, before_time: str) -> dict | None:
-    """Find the most recent feature snapshot built before the given time."""
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT id, feature_version, snapshot_time, data_completeness_score
-            FROM match_feature_snapshots
-            WHERE match_id = %s
-              AND snapshot_time <= %s
-            ORDER BY snapshot_time DESC
-            LIMIT 1
-            """,
-            (match_id, before_time),
-        )
-        row = cur.fetchone()
-    if not row:
-        return None
-    cols = ["feature_snapshot_id", "feature_version", "snapshot_time", "completeness_score"]
-    return dict(zip(cols, row, strict=False))
-
-
-def _get_match_id_from_odds_snapshot(conn: Any, odds_snapshot_id: int) -> int | None:
-    """Get match_id from an odds snapshot."""
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT match_id FROM official_odds_snapshots WHERE id = %s",
-            (odds_snapshot_id,),
-        )
-        row = cur.fetchone()
-    return row[0] if row else None
-
-
 def _run_impl(dry_run: bool = False) -> dict[str, Any]:
-    """Validate evidence chains for all recent recommendations.
-
-    Checks each ticket item for:
-      1. odds_snapshot_id → valid, not stale (>24h old)
-      2. model_prediction_id → valid, has model_version
-      3. model_version → exists (historical inactive versions remain valid evidence)
-      4. feature_snapshot → exists for the match before prediction time
-
-    Returns:
-        Summary with chain completeness stats.
+    # A ticket may reprice the prediction. Check the purchased option, not quote ID equality.
+    query = f"""
+        WITH checked AS (
+            SELECT t.id AS ticket_id, i.id AS item_id, t.budget_plan_id,
+                   i.odds_snapshot_id, i.model_prediction_id AS prediction_id,
+                   p.model_version_id, p.feature_snapshot_id, v.id IS NOT NULL AS version_exists,
+                   COALESCE(v.is_active, false) AS version_active,
+                   o.snapshot_time, p.predict_time, f.snapshot_time AS feature_time,
+                   CASE
+                     WHEN i.odds_snapshot_id IS NULL THEN 'odds_snapshot'
+                     WHEN o.snapshot_time IS NULL OR o.match_id <> i.match_id
+                       OR o.play_type <> i.play_type
+                       OR o.option_code IS DISTINCT FROM {odds_option_sql("i.play_type", "i.option_code")}
+                       OR o.sp_value IS DISTINCT FROM i.sp_value THEN 'odds_snapshot_invalid'
+                     WHEN i.model_prediction_id IS NULL THEN 'model_prediction'
+                     WHEN p.id IS NULL OR p.match_id <> i.match_id OR p.play_type <> i.play_type
+                       OR p.option_code <> i.option_code THEN 'model_prediction_invalid'
+                     WHEN p.play_type='rqspf' AND (bound.id IS NULL OR o.handicap IS NULL
+                       OR o.handicap IS DISTINCT FROM bound.handicap) THEN 'handicap_invalid'
+                     WHEN v.id IS NULL THEN 'model_version_invalid'
+                     WHEN f.snapshot_time IS NULL OR f.match_id <> i.match_id
+                       OR f.snapshot_time > p.predict_time
+                       OR i.feature_snapshot_id <> p.feature_snapshot_id THEN 'feature_snapshot_invalid'
+                   END AS broken_link_at
+            FROM simulation_ticket_items i JOIN simulation_tickets t ON t.id=i.ticket_id
+            LEFT JOIN official_odds_snapshots o ON o.id=i.odds_snapshot_id
+            LEFT JOIN model_predictions p ON p.id=i.model_prediction_id
+            LEFT JOIN official_odds_snapshots bound ON p.play_type='rqspf' AND bound.id=p.odds_snapshot_id
+              AND bound.match_id=p.match_id AND bound.play_type=p.play_type
+              AND bound.snapshot_time <= p.predict_time AND ({recorded_handicap_matches_sql("p", "bound")})
+            LEFT JOIN model_versions v ON v.id=p.model_version_id
+            LEFT JOIN match_feature_snapshots f ON f.id=p.feature_snapshot_id
+            WHERE t.created_at >= CURRENT_DATE - INTERVAL '7 days'
+            ORDER BY t.created_at DESC, i.id DESC LIMIT 500
+        )
     """
-    audit_time = _now()
-
+    if dry_run:
+        query += "SELECT ticket_id, broken_link_at FROM checked"
+    else:
+        # Legacy is_current stores existence. Retired versions remain valid historical evidence.
+        query += """
+            INSERT INTO evidence_chain_audit_logs (
+                audit_time, ticket_id, odds_snapshot_id, model_version_id, feature_snapshot_id,
+                prediction_id, chain_complete, broken_link_at, chain_details,
+                odds_snapshot_age_seconds, feature_snapshot_age_seconds, model_version_is_current
+            )
+            SELECT %s, ticket_id, odds_snapshot_id, model_version_id, feature_snapshot_id,
+                   prediction_id, broken_link_at IS NULL, broken_link_at,
+                   jsonb_build_object('ticket_id',ticket_id,'item_id',item_id,'batch_id',budget_plan_id,
+                       'odds_snapshot_id',odds_snapshot_id,'model_prediction_id',prediction_id,
+                       'model_version_id',model_version_id,'feature_snapshot_id',feature_snapshot_id,
+                       'model_version_exists',version_exists,'model_version_is_active',version_active),
+                   trunc(extract(epoch FROM (%s::timestamp - snapshot_time)))::int,
+                   trunc(extract(epoch FROM (predict_time - feature_time)))::int, version_exists
+            FROM checked RETURNING ticket_id, broken_link_at
+        """
     with get_db() as conn:
-        items = _get_recent_ticket_items(conn, days=7)
-
-        if not items:
-            return {
-                "status": "ok",
-                "total_audited": 0,
-                "complete": 0,
-                "broken": 0,
-                "note": "no recent ticket items to audit",
-            }
-
-        complete = 0
-        broken = 0
-        broken_details = []
-
-        for item in items:
-            chain_details = {
-                "ticket_id": item["ticket_id"],
-                "item_id": item["item_id"],
-                "batch_id": item["budget_plan_id"],
-            }
-            broken_link = None
-            chain_ok = True
-
-            # Link 1: odds_snapshot_id
-            odds_id = item["odds_snapshot_id"]
-            chain_details["odds_snapshot_id"] = odds_id
-            if not odds_id:
-                broken_link = "odds_snapshot"
-                chain_ok = False
-            else:
-                # Check staleness
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT snapshot_time FROM official_odds_snapshots WHERE id = %s",
-                        (odds_id,),
-                    )
-                    row = cur.fetchone()
-                if row and row[0]:
-                    chain_details["odds_snapshot_age_seconds"] = _business_snapshot_age_seconds(
-                        row[0]
-                    )
-                else:
-                    broken_link = "odds_snapshot_invalid"
-                    chain_ok = False
-
-            # Link 2: model_prediction_id
-            pred_id = item["model_prediction_id"]
-            chain_details["model_prediction_id"] = pred_id
-            if not pred_id:
-                broken_link = broken_link or "model_prediction"
-                chain_ok = False
-            else:
-                pred_chain = _get_prediction_chain(conn, pred_id)
-                if not pred_chain:
-                    broken_link = broken_link or "model_prediction_invalid"
-                    chain_ok = False
-                else:
-                    chain_details["model_version_id"] = pred_chain["model_version_id"]
-                    chain_details["model_version_exists"] = pred_chain["model_version_exists"]
-                    chain_details["model_version_is_active"] = pred_chain["model_version_is_active"]
-                    if not pred_chain["model_version_id"] or not pred_chain["model_version_exists"]:
-                        broken_link = broken_link or "model_version_invalid"
-                        chain_ok = False
-
-                    # Link 3: feature_snapshot (find by match + time)
-                    match_id = _get_match_id_from_odds_snapshot(
-                        conn, odds_id or pred_chain.get("pred_odds_snapshot_id") or 0
-                    )
-                    if match_id and pred_chain.get("predict_time"):
-                        fs = _get_feature_snapshot_for_match(
-                            conn, match_id, str(pred_chain["predict_time"])
-                        )
-                        if fs:
-                            chain_details["feature_snapshot_id"] = fs["feature_snapshot_id"]
-                            fs_time = fs.get("snapshot_time")
-                            if fs_time and pred_chain.get("predict_time"):
-                                if isinstance(fs_time, str):
-                                    fs_time = datetime.fromisoformat(fs_time)
-                                if isinstance(pred_chain["predict_time"], str):
-                                    pred_time = datetime.fromisoformat(pred_chain["predict_time"])
-                                else:
-                                    pred_time = pred_chain["predict_time"]
-                                chain_details["feature_snapshot_age_seconds"] = int(
-                                    (pred_time - fs_time).total_seconds()
-                                )
-                        else:
-                            # Feature snapshot optional for chain completeness
-                            # (not all dimensions may be available)
-                            chain_details["feature_snapshot_id"] = None
-
-            # Store audit result
-            audit_entry = {
-                "audit_time": audit_time,
-                "recommendation_id": item.get("batch_id"),
-                "ticket_id": item["ticket_id"],
-                "odds_snapshot_id": odds_id,
-                "model_version_id": chain_details.get("model_version_id"),
-                "feature_snapshot_id": chain_details.get("feature_snapshot_id"),
-                "prediction_id": pred_id,
-                "chain_complete": chain_ok,
-                "broken_link_at": broken_link,
-                "chain_details": chain_details,
-                "odds_snapshot_age_seconds": chain_details.get("odds_snapshot_age_seconds"),
-                "feature_snapshot_age_seconds": chain_details.get("feature_snapshot_age_seconds"),
-                # Legacy column name: this means the referenced immutable model
-                # version still exists, not that it is the currently active one.
-                "model_version_is_current": chain_details.get("model_version_exists", False),
-            }
-
-            if not dry_run:
-                store_evidence_chain_audit(conn, audit_entry)
-
-            if chain_ok:
-                complete += 1
-            else:
-                broken += 1
-                broken_details.append(
-                    {
-                        "ticket_id": item["ticket_id"],
-                        "broken_link": broken_link,
-                    }
-                )
-
-    completeness = round(complete / (complete + broken), 4) if (complete + broken) > 0 else 1.0
-
+        with conn.cursor() as cur:
+            cur.execute(query, () if dry_run else (_now(), business_now().replace(tzinfo=None)))
+            rows = cur.fetchall()
+        if not dry_run:
+            conn.commit()
+    if not rows:
+        return {
+            "status": "ok",
+            "total_audited": 0,
+            "complete": 0,
+            "broken": 0,
+            "note": "no recent ticket items to audit",
+        }
+    details = [{"ticket_id": ticket, "broken_link": link} for ticket, link in rows if link]
+    complete = len(rows) - len(details)
     return {
-        "status": "ok" if not dry_run else "dry_run",
-        "total_audited": complete + broken,
+        "status": "dry_run" if dry_run else "ok",
+        "total_audited": len(rows),
         "complete_chains": complete,
-        "broken_chains": broken,
-        "completeness_rate": completeness,
-        "broken_details": broken_details[:10],  # first 10 for summary
+        "broken_chains": len(details),
+        "completeness_rate": round(complete / len(rows), 4),
+        "broken_details": details[:10],
     }
 
 

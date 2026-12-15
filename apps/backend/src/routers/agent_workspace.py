@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from time import perf_counter
 from typing import Annotated, Literal
-from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Body, HTTPException, Path, Query
 from pydantic import BaseModel, Field, field_validator
@@ -12,15 +11,10 @@ from pydantic import BaseModel, Field, field_validator
 from apps.backend.src.db import get_db
 from apps.backend.src.services.agent_workspace_store import (
     AgentWorkspaceError,
-    create_workspace_comparison,
     create_workspace_task,
     delete_workspace_task,
-    get_workspace_comparison,
-    list_workspace_comparison_tasks,
     list_workspace_task_page,
     list_workspace_task_review_events,
-    set_workspace_comparison_completed,
-    set_workspace_comparison_reviewed,
     set_workspace_task_reviewed,
 )
 from apps.backend.src.services.model_gateway import (
@@ -29,7 +23,7 @@ from apps.backend.src.services.model_gateway import (
     model_failure_metadata,
 )
 from apps.backend.src.services.model_invocation_audit import record_model_invocation
-from apps.backend.src.services.model_provider_store import AGENT_MODEL_OPTIONS, ProviderConfigError
+from apps.backend.src.services.model_provider_store import ProviderConfigError
 
 router = APIRouter(prefix="/api/agent-workspace/tasks", tags=["agent-workspace"])
 
@@ -58,39 +52,11 @@ class WorkspaceTaskReviewRequest(BaseModel):
         return value.strip() or None if value else None
 
 
-class WorkspaceComparisonRequest(WorkspaceTaskRequest):
-    target_agent_codes: list[str] = Field(alias="targetAgentCodes", max_length=3)
-
-    @field_validator("target_agent_codes")
-    @classmethod
-    def require_distinct_targets(cls, value: list[str]) -> list[str]:
-        if len(value) < 2:
-            raise ValueError("至少选择两个已启用模型")
-        if len(set(value)) != len(value):
-            raise ValueError("对比模型不能重复")
-        if any(agent_code not in AGENT_MODEL_OPTIONS for agent_code in value):
-            raise ValueError("包含不支持的智能代理")
-        return value
-
-
-class WorkspaceComparisonReviewRequest(BaseModel):
-    reviewNote: str = Field(min_length=1, max_length=2000)
-
-    @field_validator("reviewNote")
-    @classmethod
-    def normalize_review_note(cls, value: str) -> str:
-        trimmed = value.strip()
-        if not trimmed:
-            raise ValueError("人工结论不能为空")
-        return trimmed
-
-
 def _run_workspace_task(
     *,
     agent_code: str,
     title: str,
     prompt: str,
-    comparison_id: str | None = None,
 ) -> dict:
     started_at = perf_counter()
     try:
@@ -104,7 +70,6 @@ def _run_workspace_task(
                 model=result.model,
                 prompt=prompt,
                 response=result.content[:12000],
-                comparison_id=comparison_id,
             )
             record_model_invocation(
                 conn,
@@ -144,43 +109,6 @@ def create_task(body: WorkspaceTaskRequest):
     return {"task": task}
 
 
-@router.post("/comparisons")
-def create_comparison(body: WorkspaceComparisonRequest):
-    """Run up to three manual, independently auditable analyses of the same material."""
-    comparison_id = str(uuid4())
-    tasks: list[dict] = []
-    failures: list[dict[str, str]] = []
-    with get_db() as conn:
-        create_workspace_comparison(conn, comparison_id, body.target_agent_codes)
-    try:
-        for agent_code in body.target_agent_codes:
-            try:
-                tasks.append(
-                    _run_workspace_task(
-                        agent_code=agent_code,
-                        title=body.title,
-                        prompt=body.prompt,
-                        comparison_id=comparison_id,
-                    )
-                )
-            except (ProviderConfigError, ModelGatewayError) as exc:
-                failures.append({"agentCode": agent_code, "message": str(exc)})
-    finally:
-        with get_db() as conn:
-            comparison = set_workspace_comparison_completed(
-                conn,
-                comparison_id,
-                succeeded_count=len(tasks),
-                failed_count=len(failures),
-            )
-    return {
-        "comparisonId": comparison_id,
-        "comparison": comparison,
-        "tasks": tasks,
-        "failures": failures,
-    }
-
-
 @router.get("")
 def get_tasks(
     limit: int = Query(20, ge=1, le=50),
@@ -207,27 +135,6 @@ def get_tasks(
             "hasMore": offset + len(tasks) < total_items,
         },
     }
-
-
-@router.get("/comparisons/{comparison_id}")
-def get_comparison_tasks(comparison_id: UUID):
-    """Read archived outputs from one manually initiated comparison batch."""
-    with get_db() as conn:
-        comparison = get_workspace_comparison(conn, str(comparison_id))
-        tasks = list_workspace_comparison_tasks(conn, str(comparison_id))
-    return {"comparisonId": str(comparison_id), "comparison": comparison, "tasks": tasks}
-
-
-@router.patch("/comparisons/{comparison_id}")
-def update_comparison_review(comparison_id: UUID, body: WorkspaceComparisonReviewRequest):
-    try:
-        with get_db() as conn:
-            comparison = set_workspace_comparison_reviewed(
-                conn, str(comparison_id), body.reviewNote
-            )
-    except AgentWorkspaceError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {"comparison": comparison}
 
 
 @router.patch("/{task_id}")

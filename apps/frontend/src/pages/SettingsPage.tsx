@@ -7,7 +7,7 @@ export default function SettingsPage() {
     <div className="settings-page">
       <PageHeader
         title="系统设置"
-        subtitle="管理本地业务偏好与账户安全"
+        subtitle="预算只在本机生效，修改登录密码会影响整个账户。"
       />
       <LocalSettingsPanel />
       <PasswordChangePanel />

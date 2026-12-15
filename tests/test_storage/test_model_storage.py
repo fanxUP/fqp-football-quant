@@ -7,7 +7,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from scripts.model_storage import (
-    store_committee_vote,
     store_model_prediction,
     store_simulation_ticket,
 )
@@ -115,109 +114,33 @@ class TestStoreModelPrediction:
             )
 
 
-class TestStoreCommitteeVote:
-    def test_inserts_and_returns_id(self):
-        mock_conn, mock_cur = _mock_conn(fetchone=[7])
-
-        vote = {
-            "match_id": 101,
-            "play_type": "SPF",
-            "option_code": "胜",
-            "model_name": "xgboost_v2",
-            "model_probability": 0.45,
-        }
-        result = store_committee_vote(mock_conn, vote)
-        assert result == 7
-        mock_conn.commit.assert_called_once()
-
-    def test_uses_defaults_for_missing_fields(self):
-        mock_conn, mock_cur = _mock_conn(fetchone=[1])
-
-        vote = {"match_id": 101, "play_type": "SPF", "option_code": "胜", "model_name": "test"}
-        result = store_committee_vote(mock_conn, vote)
-        assert result == 1
-        call_args = mock_cur.execute.call_args[0][1]
-        assert call_args["vote_weight"] == 1.0  # default
-
-    def test_returns_none_when_no_row(self):
-        mock_conn, mock_cur = _mock_conn(fetchone=None)
-
-        vote = {"match_id": 101, "play_type": "SPF", "option_code": "胜", "model_name": "test"}
-        result = store_committee_vote(mock_conn, vote)
-        assert result is None
-
-
 class TestStoreSimulationTicket:
-    def test_rejects_single_ticket_multiple_above_official_limit(self):
-        mock_conn, mock_cur = _mock_conn()
+    ticket = {"multiple": 50, "rule_metadata": {}}
+    item = {"odds_snapshot_id": 11, "odds_source": "official", "feature_snapshot_id": 88}
 
-        result = store_simulation_ticket(
-            mock_conn,
-            {"suggested_stake": 198.0, "multiple": 99},
-            [{"match_id": 101}],
-        )
+    @pytest.mark.parametrize(
+        "multiple,items",
+        [(99, [item]), (1, []), (1, [{}]), (1, [dict(item, odds_source="synthetic_model")])],
+    )
+    def test_refuses_invalid_ticket_before_writing(self, multiple, items):
+        conn, cur = _mock_conn()
+        with pytest.raises(ValueError):
+            store_simulation_ticket(
+                conn, dict(self.ticket, multiple=multiple), items, budget_plan_id=7
+            )
+        cur.execute.assert_not_called()
 
-        assert result is None
-        mock_conn.rollback.assert_called_once()
-        mock_cur.execute.assert_not_called()
+    def test_uses_locked_plan_and_caller_transaction(self):
+        conn, cur = _mock_conn([100])
+        assert store_simulation_ticket(conn, self.ticket, [self.item] * 2, budget_plan_id=7) == 100
+        assert cur.execute.call_count == 3
+        assert cur.execute.call_args_list[0].args[1]["budget_plan_id"] == 7
+        assert cur.execute.call_args.args[1] == dict(self.item, ticket_id=100)
+        conn.commit.assert_not_called()
 
-    def test_rejects_ticket_without_items_before_writing(self):
-        mock_conn, mock_cur = _mock_conn()
-
-        result = store_simulation_ticket(mock_conn, {"suggested_stake": 20.0}, [])
-
-        assert result is None
-        mock_cur.execute.assert_not_called()
-        mock_conn.rollback.assert_called_once()
-
-    def test_creates_ticket_with_items(self):
-        mock_cur = MagicMock()
-        mock_cur.fetchone.side_effect = [[1], [100]]  # budget_plan_id, ticket_id
-        mock_conn = MagicMock()
-        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
-
-        ticket = {"suggested_stake": 100.0, "strategy_pool": "main"}
-        items = [
-            {
-                "match_id": 101,
-                "play_type": "SPF",
-                "option_code": "胜",
-                "sp_value": 2.10,
-                "feature_snapshot_id": 88,
-            }
-        ]
-        result = store_simulation_ticket(mock_conn, ticket, items)
-        assert result == 100
-        item_call_args = mock_cur.execute.call_args_list[-1][0][1]
-        assert item_call_args["feature_snapshot_id"] == 88
-        mock_conn.commit.assert_called_once()
-        # Should have called execute 3 times: budget query, ticket insert, item insert
-        assert mock_cur.execute.call_count == 3
-
-    def test_rolls_back_when_ticket_insert_fails(self):
-        mock_cur = MagicMock()
-        mock_cur.fetchone.side_effect = [[1], None]  # budget OK, ticket fails
-        mock_conn = MagicMock()
-        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
-
-        ticket = {"suggested_stake": 50.0}
-        items = []
-        result = store_simulation_ticket(mock_conn, ticket, items)
-        assert result is None
-        mock_conn.rollback.assert_called_once()
-
-    def test_inserts_multiple_items(self):
-        mock_cur = MagicMock()
-        mock_cur.fetchone.side_effect = [[1], [200]]
-        mock_conn = MagicMock()
-        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
-
-        ticket = {"suggested_stake": 200.0}
-        items = [
-            {"match_id": 1, "play_type": "SPF", "option_code": "胜", "sp_value": 1.8},
-            {"match_id": 2, "play_type": "SPF", "option_code": "平", "sp_value": 3.2},
-        ]
-        result = store_simulation_ticket(mock_conn, ticket, items)
-        assert result == 200
-        # 1 budget + 1 ticket + 2 items = 4 execute calls
-        assert mock_cur.execute.call_count == 4
+    def test_missing_ticket_id_aborts_batch(self):
+        conn, cur = _mock_conn()
+        with pytest.raises(RuntimeError):
+            store_simulation_ticket(conn, self.ticket, [self.item], budget_plan_id=7)
+        assert cur.execute.call_count == 1
+        conn.commit.assert_not_called()

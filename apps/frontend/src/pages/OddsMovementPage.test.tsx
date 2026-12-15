@@ -114,7 +114,7 @@ describe('OddsMovementPage', () => {
     expect(await screen.findByText(/官方竞彩休市中.*已保存的赔率快照/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '当前 (1)' })).toBeInTheDocument();
     expect(screen.getByRole('table', { name: '赔率快照对照' })).toBeInTheDocument();
-    expect(screen.getByText(/最新源快照：/)).toBeInTheDocument();
+    expect(screen.getByText(/体彩最新记录（北京）/)).toBeInTheDocument();
   });
 
   afterEach(() => {
@@ -172,7 +172,10 @@ describe('OddsMovementPage', () => {
     oddsMovements.mockResolvedValue(oddsResponse([match]));
     render(<OddsMovementPage />);
 
-    const table = within(await screen.findByRole('table', { name: '赔率快照对照' }));
+    const button = await screen.findByRole('button', { name: '对照第三方赔率（2 家有记录）' });
+    expect(screen.queryByText('bet365')).not.toBeInTheDocument();
+    fireEvent.click(button);
+    const table = within(screen.getByRole('table', { name: '赔率快照对照' }));
     expect(table.getAllByRole('rowheader').map(header => header.textContent)).toEqual([
       '中国体彩', 'Betfair', '皇冠 Crown', '易胜博', '澳门', '立博 Ladbrokes',
       '威廉希尔 William Hill', '平博 Pinnacle', 'bet365',
@@ -190,9 +193,9 @@ describe('OddsMovementPage', () => {
         bet365: { opening: [2.3, 3.1, 3.0], latest: [2.2, 3.2, 3.2] },
       },
     };
-    oddsMovements.mockImplementation(async params => ({ ...oddsResponse([match]), play_type: params.play_type }));
+    oddsMovements.mockImplementation(async params => ({ ...oddsResponse([{ ...match, series: [oddsPoint(1, 11, 'h', '胜', 2, params.play_type)] }]), play_type: params.play_type }));
     render(<OddsMovementPage />);
-    await screen.findByRole('table', { name: '赔率快照对照' });
+    fireEvent.click(await screen.findByRole('button', { name: /对照第三方赔率/ }));
     fireEvent.click(screen.getByRole('tab', { name: '让球胜平负' }));
 
     const table = within(await screen.findByRole('table', { name: '赔率快照对照' }));
@@ -423,5 +426,52 @@ describe('赔率响应边界', () => {
     expect(screen.getByText(/第 1 \/ 1 页/)).toBeInTheDocument();
     oddsMovements.mockResolvedValue(oddsResponse([])); fireEvent.click(screen.getByRole('button', { name: '刷新赔率' }));
     expect(await screen.findByText('当前没有开盘比赛')).toBeInTheDocument(); expect(screen.queryByRole('article')).not.toBeInTheDocument();
+  });
+});
+
+describe('体彩赔率解读', () => {
+  it('区分变化最大和末次最低，按未四舍五入的幅度筛选并清空', async () => {
+    oddsMovements.mockResolvedValue(oddsResponse([
+      oddsFixture(304, '英超', [
+        oddsPoint(1, 11, 'h', '主胜', 2), oddsPoint(2, 15, 'h', '主胜', 1.9),
+        oddsPoint(3, 11, 'a', '客胜', 4), oddsPoint(4, 15, 'a', '客胜', 4.6),
+        oddsPoint(5, 15, 'd', '平局', 3),
+      ]),
+      oddsFixture(305, '英超', [oddsPoint(6, 11, 'h', '主胜', 2), oddsPoint(7, 15, 'h', '主胜', 2.2999)]),
+      oddsFixture(306, '英超', [oddsPoint(8, 11, 'h', '主胜', 2)]),
+    ]));
+    render(<OddsMovementPage />);
+    expect(await screen.findByText(/体彩变化最大 · 客胜 4.00 → 4.60/)).toBeInTheDocument();
+    expect(screen.getByText('末次赔率最低的是主胜（1.90）')).toBeInTheDocument();
+    const filter = screen.getByLabelText('体彩首末变化');
+    fireEvent.change(filter, { target: { value: '3' } });
+    expect(screen.getByRole('article')).toHaveAccessibleName(/测试304/);
+    fireEvent.change(filter, { target: { value: 'unknown' } });
+    expect(screen.getByRole('article')).toHaveAccessibleName(/测试306/);
+    fireEvent.click(screen.getByRole('button', { name: '清空赔率筛选' }));
+    expect(screen.getAllByRole('article')).toHaveLength(3);
+  });
+
+  it('三项记录时间不同不推断相对倾向，同步并列时保留两项', async () => {
+    const pair = [oddsPoint(1, 15, 'h', '主胜', 2), oddsPoint(2, 15, 'a', '客胜', 2)];
+    oddsMovements.mockResolvedValue(oddsResponse([
+      oddsFixture(304, '英超', [...pair, oddsPoint(3, 14, 'd', '平局', 3)]),
+      oddsFixture(305, '英超', [...pair, oddsPoint(4, 15, 'd', '平局', 3)]),
+    ]));
+    render(<OddsMovementPage />);
+    expect(await screen.findByText(/暂不判断/)).toBeInTheDocument();
+    expect(screen.getByText(/并列最低的是主胜、客胜/)).toBeInTheDocument();
+  });
+
+  it('不跨让球数或用未知让球数计算涨跌', async () => {
+    oddsMovements.mockImplementation(async params => params.play_type === 'spf' ? oddsResponse([]) : {
+      ...oddsResponse([oddsFixture(304, '英超', [
+        oddsPoint(1, 11, 'h', '让球胜', 2, 'rqspf', 1), oddsPoint(2, 15, 'h', '让球胜', 4, 'rqspf', -1),
+        oddsPoint(3, 11, 'a', '让球负', 2, 'rqspf'), oddsPoint(4, 15, 'a', '让球负', 3, 'rqspf'),
+      ])]), play_type: 'rqspf',
+    });
+    render(<OddsMovementPage />);
+    fireEvent.click(screen.getByRole('tab', { name: '让球胜平负' }));
+    expect(await screen.findByText('暂无同一选项的两次可比记录')).toBeInTheDocument();
   });
 });

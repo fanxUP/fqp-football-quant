@@ -8,7 +8,6 @@ from apps.backend.src.services.report_snapshot import (
 def test_daily_research_metrics_groups_frozen_signals_by_model_play_and_league() -> None:
     snapshot = build_daily_report_snapshot(
         review={},
-        upset_report={},
         match_cards=[
             {
                 "leagueName": "英超",
@@ -211,7 +210,6 @@ def test_daily_report_snapshot_freezes_match_result_prematch_signals_and_evidenc
             "realProfitLoss": 60,
             "realRoi": 0.3,
         },
-        upset_report={"upsetCount": 1},
         match_cards=[
             {
                 "matchId": 101,
@@ -253,7 +251,7 @@ def test_daily_report_snapshot_freezes_match_result_prematch_signals_and_evidenc
 
     assert snapshot["schemaVersion"] == 4
     assert snapshot["dailyReview"]["reviewId"] == 8
-    assert snapshot["upsetReport"] == {"upsetCount": 1}
+    assert "upsetReport" not in snapshot and "upsetSummary" not in snapshot
     assert snapshot["matches"][0]["result"]["homeGoals"] == 2
     assert snapshot["matches"][0]["modelSignals"][0]["modelName"] == "Poisson"
     assert snapshot["matches"][0]["oddsSignals"][0]["spValue"] == 1.8
@@ -280,7 +278,6 @@ def test_daily_report_snapshot_freezes_match_result_prematch_signals_and_evidenc
 def test_daily_snapshot_embeds_true_performance_and_deterministic_review_summary() -> None:
     snapshot = build_daily_report_snapshot(
         review={},
-        upset_report={"metrics": {"upsets": {"count": 1, "rate": 0.5}}},
         match_cards=[
             {
                 "matchId": 201,
@@ -325,5 +322,4 @@ def test_daily_snapshot_embeds_true_performance_and_deterministic_review_summary
     assert snapshot["performanceMetrics"]["hitRate"] == 1.0
     assert snapshot["performanceBreakdowns"]["models"][0]["key"] == "Elo"
     assert snapshot["evidenceSummary"]["missingMatchCount"] == 1
-    assert snapshot["strategySummary"]["safetyNotice"].startswith("该总结只用于人工研究复盘")
-    assert snapshot["upsetSummary"] == {"count": 1, "rate": 0.5}
+    assert "strategySummary" not in snapshot

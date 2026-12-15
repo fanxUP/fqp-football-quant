@@ -21,10 +21,6 @@ def test_elo_job_uses_canonical_team_mapping_and_continues_after_one_failure():
     with (
         patch("scripts.jobs.update_elo_ratings.get_db", return_value=_db_context(conn)),
         patch(
-            "scripts.jobs.update_elo_ratings.ensure_official_match_teams",
-            return_value=3,
-        ),
-        patch(
             "scripts.jobs.update_elo_ratings.update_elo_ratings",
             side_effect=[RuntimeError("bad match"), {"match_id": 2}],
         ),
@@ -32,12 +28,13 @@ def test_elo_job_uses_canonical_team_mapping_and_continues_after_one_failure():
         result = run()
 
     query = " ".join(cur.execute.call_args.args[0].split())
-    assert "JOIN LATERAL" in query
+    assert query.count("LEFT JOIN team_aliases") == 2
+    assert query.count("source_name='sporttery'") == 2
     assert "COALESCE(t1.id, 0)" not in query
     assert result["status"] == "partial"
     assert result["updated"] == 1
     assert result["errors"] == 1
-    assert result["teams_created"] == 3
+    assert result["teams_created"] == 0
     assert result["error_samples"][0]["match_id"] == 1
     conn.rollback.assert_called_once()
 
@@ -53,10 +50,6 @@ def test_elo_job_fails_when_every_pending_match_errors():
     with (
         patch("scripts.jobs.update_elo_ratings.get_db", return_value=_db_context(conn)),
         patch(
-            "scripts.jobs.update_elo_ratings.ensure_official_match_teams",
-            return_value=0,
-        ),
-        patch(
             "scripts.jobs.update_elo_ratings.update_elo_ratings",
             side_effect=RuntimeError("database error"),
         ),
@@ -66,3 +59,16 @@ def test_elo_job_fails_when_every_pending_match_errors():
     assert result["status"] == "error"
     assert result["updated"] == 0
     assert result["errors"] == 1
+
+
+def test_elo_rejects_unmapped_and_self_matches():
+    conn = MagicMock()
+    conn.cursor.return_value.fetchall.return_value = [
+        (i, h, 20, "2026-07-20", 2, 1, "a", "b", "league", None) for i, h in enumerate([None, 20])
+    ]
+    with (
+        patch("scripts.jobs.update_elo_ratings.get_db", return_value=_db_context(conn)),
+        patch("scripts.jobs.update_elo_ratings.update_elo_ratings") as update,
+    ):
+        assert run()["errors"] == 2
+        update.assert_not_called()

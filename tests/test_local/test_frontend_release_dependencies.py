@@ -1,7 +1,10 @@
 from copy import deepcopy
 from pathlib import Path
 
-from ops.server.release_dependencies import frontend_dev_dependency_change_only
+from ops.server.release_dependencies import (
+    frontend_dev_dependency_change_only,
+    frontend_scene_removal_only,
+)
 
 
 def fixtures() -> tuple[dict, dict, dict, dict]:
@@ -76,6 +79,35 @@ def test_rejects_unrelated_dev_only_lock_entry_changes() -> None:
     new_lock["packages"]["node_modules/left-pad"] = {"version": "1.3.1", "dev": True}
 
     assert not frontend_dev_dependency_change_only(old_manifest, new_manifest, old_lock, new_lock)
+
+
+def test_scene_removal_allows_only_removed_dependency_tree() -> None:
+    old = {"dependencies": {"react": "19", "three": "1"}, "devDependencies": {}}
+    new = {"dependencies": {"react": "19"}, "devDependencies": {}}
+    old_lock = {
+        "lockfileVersion": 3,
+        "packages": {
+            "": deepcopy(old),
+            "node_modules/react": {"version": "19"},
+            "node_modules/three": {"version": "1", "dependencies": {"shared": "1"}},
+            "node_modules/shared": {"version": "1"},
+        },
+    }
+    new_lock = deepcopy(old_lock)
+    new_lock["packages"][""] = deepcopy(new)
+    del new_lock["packages"]["node_modules/three"]
+    new_lock["packages"]["node_modules/shared"]["dev"] = True
+    assert frontend_scene_removal_only(old, new, old_lock, new_lock)
+
+    changed = deepcopy(new_lock)
+    changed["packages"]["node_modules/react"]["version"] = "20"
+    assert not frontend_scene_removal_only(old, new, old_lock, changed)
+    changed = deepcopy(new_lock)
+    changed["packages"]["node_modules/shared"]["version"] = "2"
+    assert not frontend_scene_removal_only(old, new, old_lock, changed)
+    changed = deepcopy(new_lock)
+    del changed["packages"]["node_modules/react"]
+    assert not frontend_scene_removal_only(old, new, old_lock, changed)
 
 
 def test_release_runner_loads_classifier_from_its_staged_directory() -> None:

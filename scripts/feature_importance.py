@@ -336,6 +336,26 @@ def _build_shap_explainer(model: Any) -> Any:
         return None
 
 
+def _single_match_scores(model: Any, features: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return feature-by-class contributions and baseline margins for one fixture."""
+    try:
+        with _EXPLAINER_LOCK:
+            explainer = _build_shap_explainer(model)
+        if explainer is not None:
+            explanation = explainer(features)
+            return explanation.values[0], explanation.base_values[0]
+    except Exception:
+        pass
+
+    # Native TreeSHAP stores the bias in the last column of each class.
+    import xgboost as xgb
+
+    contributions = model.get_booster().predict(
+        xgb.DMatrix(features, nthread=1), pred_contribs=True, strict_shape=True
+    )[0]
+    return contributions[:, :-1].T, contributions[:, -1]
+
+
 def _compute_permutation_importance(
     model: Any,
     X: np.ndarray,
@@ -494,44 +514,44 @@ def explain_prediction(
     shap_data: list[dict[str, Any]] = []
     base_values: list[float] = []
 
-    with _EXPLAINER_LOCK:
-        try:
-            explainer = _build_shap_explainer(model)
-        except Exception:
-            explainer = None
+    try:
+        raw_values, baseline = _single_match_scores(model, X_single)
+        if raw_values.shape != (len(feature_names), 3) or not np.isfinite(raw_values).all():
+            raise ValueError("Expected finite away/draw/home contributions")
+        if baseline.shape != (3,) or not np.isfinite(baseline).all():
+            raise ValueError("Expected three finite baseline scores")
 
-    if explainer is not None:
-        try:
-            shap_vals = explainer(X_single)  # shape: (1, n_features, n_classes)
-            # shap_vals.values shape: (1, n_features, n_classes)
-            raw_values = shap_vals.values[0]  # (n_features, n_classes)
+        # For multi-class, aggregate absolute SHAP across classes
+        agg_shap = np.abs(raw_values).sum(axis=1)  # shape: (n_features,)
 
-            # For multi-class, aggregate absolute SHAP across classes
-            agg_shap = np.abs(raw_values).sum(axis=1)  # shape: (n_features,)
+        base_values = baseline.tolist()  # (n_classes,)
 
-            base_values = shap_vals.base_values[0].tolist()  # (n_classes,)
+        # Preserve the legacy home score alongside all three named classes.
+        for j in range(len(feature_names)):
+            scores = {
+                key: round(float(raw_values[j, index]), 6)
+                for index, key in enumerate(("away", "draw", "home"))
+            }
+            shap_data.append(
+                {
+                    "feature": feature_names[j],
+                    "label": _label(feature_names[j]),
+                    "shap_value": scores["home"],
+                    "outcome_scores": scores,
+                    "shap_abs": round(float(agg_shap[j]), 6),
+                    "feature_value": round(float(X_single[0, j]), 4)
+                    if np.isfinite(X_single[0, j])
+                    else None,
+                }
+            )
+        shap_data.sort(key=lambda x: -x["shap_abs"])
+        shap_data = shap_data[:top_n]
 
-            # Build per-feature SHAP data for waterfall (class 2 = home win)
-            for j in range(len(feature_names)):
-                shap_data.append(
-                    {
-                        "feature": feature_names[j],
-                        "label": _label(feature_names[j]),
-                        "shap_value": round(float(raw_values[j, 2]), 6),  # home-win class
-                        "shap_abs": round(float(agg_shap[j]), 6),
-                        "feature_value": round(float(X_single[0, j]), 4)
-                        if np.isfinite(X_single[0, j])
-                        else None,
-                    }
-                )
-            shap_data.sort(key=lambda x: -x["shap_abs"])
-            shap_data = shap_data[:top_n]
-
-            # Re-sort by shap_value for waterfall display
-            shap_data.sort(key=lambda x: x["shap_value"])
-        except Exception:
-            shap_data = []
-            base_values = []
+        # Re-sort by shap_value for waterfall display
+        shap_data.sort(key=lambda x: x["shap_value"])
+    except Exception:
+        shap_data = []
+        base_values = []
 
     return {
         "status": "ok",
@@ -568,12 +588,31 @@ def get_model_comparison_data(conn: Any) -> dict[str, Any]:
         parsed = finite_number(value)
         return round(parsed, digits) if parsed is not None else None
 
+    pairs = []
     # 1. Evaluation metrics from market_efficiency_metrics
     with conn.cursor() as cur:
         cur.execute(f"""
             {_LATEST_METRICS_CTE}
+            , paired AS (
+                SELECT a.canonical_model_name AS first_model,
+                       b.canonical_model_name AS second_model,
+                       COUNT(*) AS matches,
+                       COUNT(*) FILTER (WHERE a.brier_score < b.brier_score) AS first_lower,
+                       COUNT(*) FILTER (WHERE b.brier_score < a.brier_score) AS second_lower,
+                       AVG(a.brier_score - b.brier_score) AS mean_gap,
+                       STDDEV_SAMP(a.brier_score - b.brier_score) AS gap_sd,
+                       AVG(a.brier_score) AS first_brier,
+                       AVG(b.brier_score) AS second_brier
+                FROM latest_metrics a JOIN latest_metrics b USING (match_id)
+                WHERE a.canonical_model_name < b.canonical_model_name
+                  AND a.brier_score BETWEEN 0 AND 2
+                  AND b.brier_score BETWEEN 0 AND 2
+                GROUP BY a.canonical_model_name, b.canonical_model_name
+            )
             SELECT
                 mem.canonical_model_name AS model_name,
+                (SELECT json_agg(p ORDER BY p.second_model)
+                 FROM paired p WHERE p.first_model = mem.canonical_model_name) AS comparisons,
                 COUNT(DISTINCT mem.match_id) AS n_predictions,
                 AVG(mem.brier_score) AS avg_brier,
                 AVG(mem.log_loss) AS avg_log_loss,
@@ -590,6 +629,22 @@ def get_model_comparison_data(conn: Any) -> dict[str, Any]:
         for row in cur.fetchall():
             d = dict(zip(columns, row, strict=False))
             name = d["model_name"]
+            for pair in d.get("comparisons") or []:
+                # Signed difference is first minus second, before rounding the means.
+                gap = finite_number(pair.pop("mean_gap", None))
+                sd = finite_number(pair.pop("gap_sd", None))
+                interval = None
+                if pair["matches"] >= 100 and gap is not None and sd is not None:
+                    margin = 1.96 * sd / pair["matches"] ** 0.5
+                    interval = [round(gap - margin, 6), round(gap + margin, 6)]
+                pairs.append(
+                    {
+                        **pair,
+                        "gap_ci": interval,
+                        "first_brier": known_metric(pair["first_brier"]),
+                        "second_brier": known_metric(pair["second_brier"]),
+                    }
+                )
             models_data[name] = {
                 "name": name,
                 "n_predictions": int(d["n_predictions"] or 0),
@@ -641,6 +696,7 @@ def get_model_comparison_data(conn: Any) -> dict[str, Any]:
     return {
         "status": "ok",
         "models": models_list,
+        "pairs": pairs,
         "total_models": len(models_list),
         # Radar chart dimensions
         "radar_dimensions": [
@@ -667,10 +723,67 @@ def get_evaluation_summary(conn: Any) -> dict[str, Any]:
             , paired_metrics AS (
                 SELECT
                     mem.*,
-                    baseline.brier_score AS market_brier_score
+                    baseline.brier_score AS market_brier_score, baseline.market_vector,
+                    fixture.kickoff_time AS played_at,
+                    fixture.home_team_name, fixture.away_team_name, baseline.actual_spf,
+                    NULLIF(BTRIM(fixture.league_name), '') AS league,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY mem.canonical_model_name, baseline.match_id IS NOT NULL
+                        ORDER BY fixture.kickoff_time DESC, mem.match_id DESC
+                    ) AS pair_rank
                 FROM latest_metrics mem
+                JOIN official_matches fixture ON fixture.id = mem.match_id
                 LEFT JOIN market_baseline_scores baseline
                   ON baseline.match_id = mem.match_id
+            ), trend_vectors AS (
+                SELECT p.match_id, p.model_version_id, p.predict_time,
+                       JSON_OBJECT_AGG(p.option_code, p.model_probability) AS model_vector
+                FROM canonical_prediction_rows p
+                JOIN paired_metrics m ON m.match_id = p.match_id
+                    AND m.model_version_id = p.model_version_id AND m.snapshot_time = p.predict_time
+                WHERE m.pair_rank <= 40 AND m.market_brier_score IS NOT NULL
+                    AND p.play_type = 'spf' AND p.validation_status = 'valid'
+                    AND p.option_code IN ('3','1','0') AND p.model_probability BETWEEN 0 AND 1
+                GROUP BY p.match_id, p.model_version_id, p.predict_time
+                HAVING COUNT(*) = 3 AND COUNT(DISTINCT p.option_code) = 3
+                   AND ABS(SUM(p.model_probability) - 1) <= 0.00001
+                   AND ABS(SUM(POWER(p.model_probability -
+                       CASE WHEN p.option_code = m.actual_spf THEN 1 ELSE 0 END, 2))
+                       - MAX(m.brier_score)) <= 0.000001
+            ), trend_matches AS (
+                SELECT m.canonical_model_name, m.league, m.pair_rank,
+                    m.brier_score, m.market_brier_score,
+                    JSON_BUILD_OBJECT(
+                        'match_id', m.match_id, 'date', played_at::date,
+                        'home', home_team_name, 'away', away_team_name,
+                        'result', actual_spf, 'model', brier_score,
+                        'market', market_brier_score, 'model_vector', v.model_vector,
+                        'market_vector', market_vector
+                    ) AS detail
+                FROM paired_metrics m
+                LEFT JOIN trend_vectors v ON v.match_id = m.match_id
+                    AND v.model_version_id = m.model_version_id AND v.predict_time = m.snapshot_time
+                WHERE pair_rank <= 40 AND market_brier_score IS NOT NULL
+            ), league_periods AS (
+                SELECT canonical_model_name, league,
+                    COUNT(*) FILTER (WHERE pair_rank > 20) AS previous_count,
+                    COUNT(*) FILTER (WHERE pair_rank <= 20) AS recent_count,
+                    SUM(brier_score - market_brier_score)
+                        FILTER (WHERE pair_rank > 20) AS previous_gap,
+                    SUM(brier_score - market_brier_score)
+                        FILTER (WHERE pair_rank <= 20) AS recent_gap,
+                    JSON_AGG(detail ORDER BY pair_rank) FILTER (WHERE pair_rank <= 20) AS recent_matches,
+                    JSON_AGG(detail ORDER BY pair_rank) FILTER (WHERE pair_rank > 20) AS previous_matches
+                FROM trend_matches
+                GROUP BY canonical_model_name, league
+            ), league_summary AS (
+                SELECT canonical_model_name, JSON_AGG(JSON_BUILD_OBJECT(
+                    'league', league, 'previous_count', previous_count,
+                    'recent_count', recent_count, 'previous_gap', previous_gap,
+                    'recent_gap', recent_gap, 'recent_matches', recent_matches,
+                    'previous_matches', previous_matches
+                ) ORDER BY league) AS breakdown
+                FROM league_periods GROUP BY canonical_model_name
             )
             SELECT
                 mem.canonical_model_name AS model_name,
@@ -681,6 +794,24 @@ def get_evaluation_summary(conn: Any) -> dict[str, Any]:
                 ROUND(AVG(mem.clv_score)::numeric, 4) AS avg_market_probability_move,
                 ROUND(AVG(mem.probability_gap)::numeric, 4) AS avg_closing_edge,
                 NULL::numeric AS avg_odds_clv,
+                CASE WHEN COUNT(mem.market_brier_score) >= 40 THEN JSON_BUILD_OBJECT(
+                    'leagues', (SELECT breakdown FROM league_summary
+                                WHERE canonical_model_name = mem.canonical_model_name),
+                    'start', MIN(played_at::date) FILTER (WHERE pair_rank <= 40 AND market_brier_score IS NOT NULL),
+                    'end', MAX(played_at::date) FILTER (WHERE market_brier_score IS NOT NULL),
+                    'previous_model', ROUND((AVG(brier_score) FILTER (
+                        WHERE pair_rank BETWEEN 21 AND 40 AND market_brier_score IS NOT NULL
+                    ))::numeric, 4),
+                    'recent_model', ROUND((AVG(brier_score) FILTER (
+                        WHERE pair_rank <= 20 AND market_brier_score IS NOT NULL
+                    ))::numeric, 4),
+                    'previous_market', ROUND((AVG(market_brier_score) FILTER (
+                        WHERE pair_rank BETWEEN 21 AND 40 AND market_brier_score IS NOT NULL
+                    ))::numeric, 4),
+                    'recent_market', ROUND((AVG(market_brier_score) FILTER (
+                        WHERE pair_rank <= 20 AND market_brier_score IS NOT NULL
+                    ))::numeric, 4)
+                ) END AS paired_trend,
                 COUNT(mem.market_brier_score) AS paired_market_samples,
                 ROUND(AVG(mem.market_brier_score - mem.brier_score)::numeric, 4)
                     AS brier_improvement_vs_market,
@@ -720,6 +851,7 @@ def get_evaluation_summary(conn: Any) -> dict[str, Any]:
                         float(d["avg_closing_edge"]) if d["avg_closing_edge"] is not None else None
                     ),
                     "avg_odds_clv": None,
+                    "paired_trend": d.get("paired_trend"),
                     "paired_market_samples": int(d["paired_market_samples"] or 0),
                     "brier_improvement_vs_market": (
                         float(d["brier_improvement_vs_market"])
@@ -871,11 +1003,12 @@ def get_condition_performance(
                 {METRIC_HOME_PREDICTIONS_CTE}
                 SELECT
                     CASE
+                        WHEN mp_home.market_probability IS NULL THEN '未知'
                         WHEN mp_home.market_probability < 0.30 THEN '低概率 (<30%)'
                         WHEN mp_home.market_probability < 0.45 THEN '中低概率 (30-45%)'
                         WHEN mp_home.market_probability < 0.55 THEN '中概率 (45-55%)'
                         WHEN mp_home.market_probability < 0.70 THEN '中高概率 (55-70%)'
-                        ELSE '高概率 (>70%)'
+                        ELSE '高概率 (≥70%)'
                     END AS odds_range,
                     mem.canonical_model_name AS model_name,
                     COUNT(*) AS n,
@@ -905,7 +1038,7 @@ def get_condition_performance(
                         WHEN mp_home.confidence_score < 0.3 THEN '低信心 (<30%)'
                         WHEN mp_home.confidence_score < 0.5 THEN '中低信心 (30-50%)'
                         WHEN mp_home.confidence_score < 0.7 THEN '中高信心 (50-70%)'
-                        ELSE '高信心 (>70%)'
+                        ELSE '高信心 (≥70%)'
                     END AS confidence_range,
                     mem.canonical_model_name AS model_name,
                     COUNT(*) AS n,

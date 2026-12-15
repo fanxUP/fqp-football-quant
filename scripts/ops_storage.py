@@ -23,217 +23,66 @@ from scripts.business_time import utc_now_iso
 # ---------------------------------------------------------------------------
 
 
-def store_health_snapshot(conn: Any, snapshot: dict) -> int | None:
-    """Insert or update a daily operational health snapshot.
+_HEALTH_FIELDS = (
+    "snapshot_date",
+    "snapshot_time",
+    "official_collection_success_rate",
+    "odds_snapshot_missing_rate",
+    "backup_success",
+    "evidence_chain_completeness_rate",
+    "data_contamination_count",
+    "total_official_matches",
+    "successful_official_collections",
+    "total_odds_snapshots_expected",
+    "missing_odds_snapshots",
+    "total_recommendations",
+    "recommendations_with_full_chain",
+    "contamination_issues_found",
+    "scheduler_running",
+    "worker_running",
+    "api_responding",
+    "db_responding",
+    "disk_usage_pct",
+    "last_backup_at",
+    "overall_health_status",
+    "health_notes",
+    "raw_details",
+)
 
-    Unique key: snapshot_date.
-    Returns the snapshot id.
-    """
+
+def store_health_snapshot(conn: Any, snapshot: dict) -> int:
+    """One atomic daily write for startup and scheduled probes."""
+    params = {name: snapshot.get(name) for name in _HEALTH_FIELDS}
+    params.update(
+        snapshot_date=snapshot["snapshot_date"],
+        snapshot_time=snapshot.get("snapshot_time") or utc_now_iso(),
+        data_contamination_count=snapshot.get("data_contamination_count", 0),
+        overall_health_status=snapshot.get("overall_health_status", "degraded"),
+        raw_details=json.dumps(snapshot.get("raw_details", {}), ensure_ascii=False),
+    )
+    columns = ", ".join(_HEALTH_FIELDS)
+    values = ", ".join(f"%({name})s" for name in _HEALTH_FIELDS)
+    updates = ", ".join(
+        f"{name}=EXCLUDED.{name}" for name in _HEALTH_FIELDS if name != "snapshot_date"
+    )
     with conn.cursor() as cur:
         cur.execute(
-            "SELECT id FROM operational_health_snapshots WHERE snapshot_date = %(snapshot_date)s",
-            {"snapshot_date": snapshot["snapshot_date"]},
+            f"""INSERT INTO operational_health_snapshots ({columns}) VALUES ({values})
+                ON CONFLICT (snapshot_date) DO UPDATE SET {updates}
+                RETURNING id""",
+            params,
         )
-        row = cur.fetchone()
-
-        common = {
-            "snapshot_date": snapshot["snapshot_date"],
-            "snapshot_time": snapshot.get("snapshot_time", utc_now_iso()),
-            "continuous_uptime_days": snapshot.get("continuous_uptime_days"),
-            "official_collection_success_rate": snapshot.get("official_collection_success_rate"),
-            "odds_snapshot_missing_rate": snapshot.get("odds_snapshot_missing_rate"),
-            "review_generation_success_rate": snapshot.get("review_generation_success_rate"),
-            "backup_success": snapshot.get("backup_success"),
-            "evidence_chain_completeness_rate": snapshot.get("evidence_chain_completeness_rate"),
-            "data_contamination_count": snapshot.get("data_contamination_count", 0),
-            "total_official_matches": snapshot.get("total_official_matches"),
-            "successful_official_collections": snapshot.get("successful_official_collections"),
-            "total_odds_snapshots_expected": snapshot.get("total_odds_snapshots_expected"),
-            "missing_odds_snapshots": snapshot.get("missing_odds_snapshots"),
-            "total_reviews_expected": snapshot.get("total_reviews_expected"),
-            "successful_review_generations": snapshot.get("successful_review_generations"),
-            "total_recommendations": snapshot.get("total_recommendations"),
-            "recommendations_with_full_chain": snapshot.get("recommendations_with_full_chain"),
-            "contamination_issues_found": snapshot.get("contamination_issues_found"),
-            "scheduler_running": snapshot.get("scheduler_running"),
-            "worker_running": snapshot.get("worker_running"),
-            "api_responding": snapshot.get("api_responding"),
-            "db_responding": snapshot.get("db_responding"),
-            "disk_usage_pct": snapshot.get("disk_usage_pct"),
-            "last_backup_at": snapshot.get("last_backup_at"),
-            "overall_health_status": snapshot.get("overall_health_status", "degraded"),
-            "health_notes": snapshot.get("health_notes"),
-            "raw_details": json.dumps(snapshot.get("raw_details", {}), ensure_ascii=False),
-        }
-
-        if row:
-            cur.execute(
-                """
-                UPDATE operational_health_snapshots SET
-                    snapshot_time = %(snapshot_time)s,
-                    continuous_uptime_days = %(continuous_uptime_days)s,
-                    official_collection_success_rate = %(official_collection_success_rate)s,
-                    odds_snapshot_missing_rate = %(odds_snapshot_missing_rate)s,
-                    review_generation_success_rate = %(review_generation_success_rate)s,
-                    backup_success = %(backup_success)s,
-                    evidence_chain_completeness_rate = %(evidence_chain_completeness_rate)s,
-                    data_contamination_count = %(data_contamination_count)s,
-                    total_official_matches = %(total_official_matches)s,
-                    successful_official_collections = %(successful_official_collections)s,
-                    total_odds_snapshots_expected = %(total_odds_snapshots_expected)s,
-                    missing_odds_snapshots = %(missing_odds_snapshots)s,
-                    total_reviews_expected = %(total_reviews_expected)s,
-                    successful_review_generations = %(successful_review_generations)s,
-                    total_recommendations = %(total_recommendations)s,
-                    recommendations_with_full_chain = %(recommendations_with_full_chain)s,
-                    contamination_issues_found = %(contamination_issues_found)s,
-                    scheduler_running = %(scheduler_running)s,
-                    worker_running = %(worker_running)s,
-                    api_responding = %(api_responding)s,
-                    db_responding = %(db_responding)s,
-                    disk_usage_pct = %(disk_usage_pct)s,
-                    last_backup_at = %(last_backup_at)s,
-                    overall_health_status = %(overall_health_status)s,
-                    health_notes = %(health_notes)s,
-                    raw_details = %(raw_details)s
-                WHERE id = %(id)s
-                """,
-                {**common, "id": row[0]},
-            )
-            snap_id = row[0]
-        else:
-            cur.execute(
-                """
-                INSERT INTO operational_health_snapshots (
-                    snapshot_date, snapshot_time, continuous_uptime_days,
-                    official_collection_success_rate, odds_snapshot_missing_rate,
-                    review_generation_success_rate, backup_success,
-                    evidence_chain_completeness_rate, data_contamination_count,
-                    total_official_matches, successful_official_collections,
-                    total_odds_snapshots_expected, missing_odds_snapshots,
-                    total_reviews_expected, successful_review_generations,
-                    total_recommendations, recommendations_with_full_chain,
-                    contamination_issues_found,
-                    scheduler_running, worker_running, api_responding, db_responding,
-                    disk_usage_pct, last_backup_at,
-                    overall_health_status, health_notes, raw_details
-                ) VALUES (
-                    %(snapshot_date)s, %(snapshot_time)s, %(continuous_uptime_days)s,
-                    %(official_collection_success_rate)s, %(odds_snapshot_missing_rate)s,
-                    %(review_generation_success_rate)s, %(backup_success)s,
-                    %(evidence_chain_completeness_rate)s, %(data_contamination_count)s,
-                    %(total_official_matches)s, %(successful_official_collections)s,
-                    %(total_odds_snapshots_expected)s, %(missing_odds_snapshots)s,
-                    %(total_reviews_expected)s, %(successful_review_generations)s,
-                    %(total_recommendations)s, %(recommendations_with_full_chain)s,
-                    %(contamination_issues_found)s,
-                    %(scheduler_running)s, %(worker_running)s, %(api_responding)s, %(db_responding)s,
-                    %(disk_usage_pct)s, %(last_backup_at)s,
-                    %(overall_health_status)s, %(health_notes)s, %(raw_details)s
-                ) RETURNING id
-                """,
-                common,
-            )
-            snap_id = cur.fetchone()[0]
-
+        snapshot_id = cur.fetchone()[0]
     conn.commit()
-    return snap_id
+    return snapshot_id
 
 
 def get_latest_health_snapshot(conn: Any) -> dict | None:
-    """Get the most recent operational health snapshot."""
     with conn.cursor() as cur:
-        cur.execute(
-            "SELECT * FROM operational_health_snapshots ORDER BY snapshot_date DESC LIMIT 1"
-        )
+        cur.execute(f"""SELECT {", ".join(_HEALTH_FIELDS)}
+                       FROM operational_health_snapshots ORDER BY snapshot_date DESC LIMIT 1""")
         row = cur.fetchone()
-    if not row:
-        return None
-    return _row_to_dict(
-        row,
-        [
-            "id",
-            "snapshot_date",
-            "snapshot_time",
-            "continuous_uptime_days",
-            "official_collection_success_rate",
-            "odds_snapshot_missing_rate",
-            "review_generation_success_rate",
-            "backup_success",
-            "evidence_chain_completeness_rate",
-            "data_contamination_count",
-            "total_official_matches",
-            "successful_official_collections",
-            "total_odds_snapshots_expected",
-            "missing_odds_snapshots",
-            "total_reviews_expected",
-            "successful_review_generations",
-            "total_recommendations",
-            "recommendations_with_full_chain",
-            "contamination_issues_found",
-            "scheduler_running",
-            "worker_running",
-            "api_responding",
-            "db_responding",
-            "disk_usage_pct",
-            "last_backup_at",
-            "overall_health_status",
-            "health_notes",
-            "raw_details",
-            "created_at",
-        ],
-    )
-
-
-def get_health_history(conn: Any, days: int = 30) -> list[dict]:
-    """Get health snapshots for the last N days."""
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT * FROM operational_health_snapshots
-            WHERE snapshot_date >= CURRENT_DATE - INTERVAL '%s days'
-            ORDER BY snapshot_date DESC
-            """,
-            (days,),
-        )
-        rows = cur.fetchall()
-    cols = [
-        "id",
-        "snapshot_date",
-        "snapshot_time",
-        "continuous_uptime_days",
-        "official_collection_success_rate",
-        "odds_snapshot_missing_rate",
-        "review_generation_success_rate",
-        "backup_success",
-        "evidence_chain_completeness_rate",
-        "data_contamination_count",
-        "total_official_matches",
-        "successful_official_collections",
-        "total_odds_snapshots_expected",
-        "missing_odds_snapshots",
-        "total_reviews_expected",
-        "successful_review_generations",
-        "total_recommendations",
-        "recommendations_with_full_chain",
-        "contamination_issues_found",
-        "scheduler_running",
-        "worker_running",
-        "api_responding",
-        "db_responding",
-        "disk_usage_pct",
-        "last_backup_at",
-        "overall_health_status",
-        "health_notes",
-        "raw_details",
-        "created_at",
-    ]
-    return [_row_to_dict(r, cols) for r in rows]
-
-
-# ---------------------------------------------------------------------------
-# backup_logs
-# ---------------------------------------------------------------------------
+    return _row_to_dict(row, list(_HEALTH_FIELDS)) if row else None
 
 
 def store_backup_log(conn: Any, log_entry: dict) -> int:
@@ -350,57 +199,22 @@ def get_backup_success_rate(conn: Any, days: int = 30) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def store_evidence_chain_audit(conn: Any, audit: dict) -> int:
-    """Insert an evidence chain audit entry. Returns the audit id."""
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            INSERT INTO evidence_chain_audit_logs (
-                audit_time, recommendation_id, ticket_id,
-                odds_snapshot_id, model_version_id, feature_snapshot_id, prediction_id,
-                chain_complete, broken_link_at, chain_details,
-                odds_snapshot_age_seconds, feature_snapshot_age_seconds,
-                model_version_is_current
-            ) VALUES (
-                %(audit_time)s, %(recommendation_id)s, %(ticket_id)s,
-                %(odds_snapshot_id)s, %(model_version_id)s, %(feature_snapshot_id)s, %(prediction_id)s,
-                %(chain_complete)s, %(broken_link_at)s, %(chain_details)s,
-                %(odds_snapshot_age_seconds)s, %(feature_snapshot_age_seconds)s,
-                %(model_version_is_current)s
-            ) RETURNING id
-            """,
-            {
-                "audit_time": audit.get("audit_time", utc_now_iso()),
-                "recommendation_id": audit.get("recommendation_id"),
-                "ticket_id": audit.get("ticket_id"),
-                "odds_snapshot_id": audit.get("odds_snapshot_id"),
-                "model_version_id": audit.get("model_version_id"),
-                "feature_snapshot_id": audit.get("feature_snapshot_id"),
-                "prediction_id": audit.get("prediction_id"),
-                "chain_complete": audit.get("chain_complete", False),
-                "broken_link_at": audit.get("broken_link_at"),
-                "chain_details": json.dumps(audit.get("chain_details", {}), ensure_ascii=False),
-                "odds_snapshot_age_seconds": audit.get("odds_snapshot_age_seconds"),
-                "feature_snapshot_age_seconds": audit.get("feature_snapshot_age_seconds"),
-                "model_version_is_current": audit.get("model_version_is_current"),
-            },
-        )
-        audit_id = cur.fetchone()[0]
-    conn.commit()
-    return audit_id
-
-
 def get_evidence_chain_stats(conn: Any, days: int = 30) -> dict:
     """Get evidence chain completeness statistics."""
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT
-                COUNT(*) AS total_audited,
-                SUM(CASE WHEN chain_complete THEN 1 ELSE 0 END) AS complete_chains,
-                COUNT(DISTINCT recommendation_id) AS unique_recommendations
-            FROM evidence_chain_audit_logs
-            WHERE audit_time >= CURRENT_DATE - INTERVAL '%s days'
+            WITH latest AS (
+                SELECT DISTINCT ON (ticket_id, chain_details->>'item_id')
+                       ticket_id, chain_complete
+                FROM evidence_chain_audit_logs
+                WHERE audit_time >= CURRENT_DATE - %s * INTERVAL '1 day'
+                  AND ticket_id IS NOT NULL
+                ORDER BY ticket_id, chain_details->>'item_id', audit_time DESC, id DESC
+            ), tickets AS (
+                SELECT ticket_id, bool_and(chain_complete) AS complete FROM latest GROUP BY ticket_id
+            )
+            SELECT count(*), count(*) FILTER (WHERE complete) FROM tickets
             """,
             (days,),
         )
@@ -410,7 +224,7 @@ def get_evidence_chain_stats(conn: Any, days: int = 30) -> dict:
     return {
         "total_audited": total,
         "complete_chains": complete,
-        "unique_recommendations": row[2] or 0,
+        "unique_recommendations": total,
         "has_data": total > 0,
         "completeness_rate": round(complete / total, 4) if total > 0 else None,
     }

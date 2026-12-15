@@ -9,19 +9,16 @@ import pytest
 from scripts.real_ticket_storage import (
     TicketInputError,
     create_bankroll_transaction,
-    create_error_analyses_batch,
     create_real_ticket,
     create_real_ticket_items_batch,
     create_real_ticket_with_items,
     create_settlement,
     delete_real_ticket,
     get_daily_review,
-    get_error_summary,
     get_real_ticket,
     get_settlement_summary,
     get_settlements_by_date,
     list_daily_reviews,
-    list_error_analyses,
     list_real_tickets,
     list_weekly_reviews,
     update_real_ticket,
@@ -472,40 +469,6 @@ class TestReviews:
 
         result = list_weekly_reviews(mock_conn)
         assert result == []
-
-
-class TestErrorAnalyses:
-    def test_create_batch_returns_count(self):
-        """create_error_analyses_batch loops and calls cur.execute for each error."""
-        mock_cur = MagicMock()
-        mock_cur.fetchone.side_effect = [[1], [2], [3]]
-        mock_conn = MagicMock()
-        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
-
-        errors = [
-            {"prediction_id": 1, "error_type": "over_confidence"},
-            {"prediction_id": 2, "error_type": "direction_wrong"},
-            {"prediction_id": 3, "error_type": "calibration"},
-        ]
-        result = create_error_analyses_batch(mock_conn, errors)
-        assert result == 3
-        assert mock_cur.execute.call_count == 3
-
-    def test_list_error_analyses(self):
-        mock_conn, mock_cur = _mock_conn(fetchall=[])
-
-        result = list_error_analyses(mock_conn)
-        assert result == []
-
-    def test_error_summary_parameterizes_interval_days(self):
-        mock_conn, mock_cur = _mock_conn(fetchall=[])
-
-        result = get_error_summary(mock_conn, days=7)
-
-        sql, params = mock_cur.execute.call_args.args
-        assert "%(days)s * INTERVAL '1 day'" in sql
-        assert params == {"days": 7}
-        assert result == {"total_errors": 0, "days": 7, "error_types": {}}
 
 
 class TestBankroll:

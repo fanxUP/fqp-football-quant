@@ -32,3 +32,26 @@ def test_execute_recovery_task_rejects_unmapped_task() -> None:
         assert "Unsupported recovery task" in str(exc)
     else:
         raise AssertionError("expected ValueError")
+
+
+def test_old_duplicate_windows_do_not_run_again():
+    for code in ("settle_tickets", "run_recommendation_candidate"):
+        assert execute_recovery_task({"task_code": code})["status"] == "skipped"
+
+
+def test_failure_does_not_abandon_other_scheduled_retries():
+    from scripts.jobs import startup_recovery_executor as executor
+
+    with (
+        patch.object(executor, "get_db"),
+        patch.object(executor, "claim_recovery_task", return_value=None),
+        patch.object(executor, "mark_recovery_session"),
+        patch.object(
+            executor,
+            "recovery_task_counts",
+            side_effect=[{"failed": 1, "planned": 1}, {"failed": 1}],
+        ),
+    ):
+        assert executor.execute_recovery_session(5)["status"] == "recovering"
+        result = executor.execute_recovery_session(5)
+        assert result["status"] == "failed" and result["terminal"]

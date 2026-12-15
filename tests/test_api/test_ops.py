@@ -219,7 +219,8 @@ class TestOpsHealth:
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "healthy"
-        assert data["metrics"]["uptime_days"] == 30
+        assert "uptime_days" not in data["metrics"]
+        assert "review_generation_rate" not in data["metrics"]
         assert data["services"]["db"] is True
 
     def test_live_service_failure_overrides_stale_healthy_snapshot(self, client):
@@ -500,7 +501,7 @@ class TestOpsPipeline:
         model_jobs = {job["code"] for job in data["jobs"] if job["category"] == "model"}
         assert "train_xgboost_shadow" not in model_jobs
         assert "train_logistic_shadow" not in model_jobs
-        assert "train_negative_binomial_shadow" in model_jobs
+        assert "train_negative_binomial_shadow" not in model_jobs
         assert len(data["jobs"]) == len(active_job_definitions())
 
     def test_pipeline_surfaces_feature_quality_degradation_from_job_output(self, client):

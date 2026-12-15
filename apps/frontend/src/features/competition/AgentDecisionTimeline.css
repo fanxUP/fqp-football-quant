@@ -1,0 +1,13 @@
+.decision-history { padding: 16px; margin-bottom: 16px; overflow-wrap: anywhere; line-height: 1.6; }
+.decision-history h2 { font-size: 17px; margin: 0 0 8px; }
+.decision-day { padding: 14px 0; border-top: 1px solid var(--fqp-border); }
+.decision-line { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
+.decision-line time, .decision-line strong { font-size: 16px; font-weight: 700; }
+.decision-line strong { margin-right: auto; }
+.decision-line button { margin-left: auto; min-height: 42px; white-space: normal; }
+.decision-day > p { margin: 6px 0; color: var(--fqp-text-muted); }
+.decision-history summary, .decision-line a { color: var(--fqp-accent); cursor: pointer; padding: 10px 0; }
+@media (max-width: 760px) {
+  .decision-line button { width: 100%; }
+  .decision-line span { width: 100%; }
+}

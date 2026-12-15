@@ -1,7 +1,7 @@
 """Event-version fence for existing model consumers, not observed-input proof.
 
 Capture before reading model inputs; never capture a replacement after computing.
-P105 mode revisions and P106 model/run provenance remain separate contracts.
+Model/run provenance is recorded separately.
 """
 
 from __future__ import annotations
@@ -9,8 +9,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from scripts.prediction_input_revisions import _read_transaction
-from scripts.prediction_input_updates import InputUpdateSuperseded
+from scripts.observation_storage import _transaction
+
+
+class InputUpdateSuperseded(RuntimeError):
+    """Inputs changed while computing the prediction."""
+
+
+def _read_transaction(conn: Any) -> None:
+    _transaction(conn)
+    with conn.cursor() as cur:
+        cur.execute("SHOW transaction_isolation")
+        if cur.fetchone()[0] != "read committed":
+            raise ValueError("current input decisions require READ COMMITTED")
 
 
 @dataclass(frozen=True)

@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from dataclasses import dataclass, field
 from typing import Any
+from uuid import UUID
 
 from scripts.market_metric_validation import (
     MarketMetricValidationError,
     validate_market,
 )
 from scripts.model_prediction_run_storage import store_prediction_group
-from scripts.model_signal_policy import MODEL_MARKETS, disagreement_diagnostic, supports_market
-from scripts.model_storage import safe_fair_odds, store_model_prediction
+from scripts.model_signal_policy import (
+    MODEL_MARKETS,
+    disagreement_diagnostic,
+    disagreement_models,
+    supports_market,
+)
+from scripts.model_storage import safe_fair_odds
 from scripts.odds_conversion import normalize_probabilities
 from scripts.poisson_model import derive_total_goals
 from scripts.prediction_input_fence import PredictionInputFence
@@ -54,322 +60,246 @@ def _latest_official_odds(
     return odds
 
 
-def _total_goals_probabilities(matrix: dict[str, float]) -> dict[str, float]:
-    probabilities = derive_total_goals(matrix)
-    probabilities["7"] = probabilities.pop("7+", 0.0)
-    return probabilities
-
-
-def _score_probabilities(
-    matrix: dict[str, float],
-    official_options: set[str],
-) -> dict[str, float]:
-    exact_options = {option for option in official_options if ":" in option}
-    result: dict[str, float] = {}
-    for option in official_options:
-        if option in exact_options:
-            result[option] = matrix.get(option, 0.0)
-            continue
-        if option not in {"other_h", "other_d", "other_a"}:
-            result[option] = 0.0
-            continue
-        probability = 0.0
-        for score, value in matrix.items():
-            if score in exact_options:
-                continue
-            home_goals, away_goals = map(int, score.split(":"))
-            if option == "other_h" and home_goals > away_goals:
-                probability += value
-            elif option == "other_d" and home_goals == away_goals:
-                probability += value
-            elif option == "other_a" and home_goals < away_goals:
-                probability += value
-        result[option] = probability
-    return result
-
-
 def _derive_probabilities(
-    play_type: str,
-    matrix: dict[str, float],
-    official_options: set[str],
+    play_type: str, matrix: dict[str, float], official_options: set[str]
 ) -> dict[str, float]:
     if play_type == "zjq":
-        probabilities = _total_goals_probabilities(matrix)
-        return {option: probabilities.get(option, 0.0) for option in official_options}
-    if play_type == "bf":
-        return _score_probabilities(matrix, official_options)
-    raise ValueError("no validated joint half/full-time model")
+        totals = derive_total_goals(matrix)
+        totals["7"] = totals.pop("7+")
+        result = {opt: totals.get(opt, 0.0) for opt in official_options}
+    elif play_type == "bf":
+        result = dict.fromkeys(official_options, 0.0)
+        for score, value in matrix.items():
+            if score not in result:
+                h, a = map(int, score.split(":"))
+                score = "other_h" if h > a else "other_a" if h < a else "other_d"
+            if score in result:
+                result[score] += value
+    else:
+        raise ValueError("no validated joint half/full-time model")
+    total = sum(result.values())
+    return {k: v / total for k, v in result.items()} if total > 0 else result
 
 
-def _normalize_distribution(probabilities: dict[str, float]) -> dict[str, float]:
-    """Normalize the exact set of official outcomes exposed by one market."""
-    total = sum(max(0.0, value) for value in probabilities.values())
-    if total <= 0:
-        return probabilities
-    return {option: max(0.0, value) / total for option, value in probabilities.items()}
+Distribution = dict[str, float]
+
+
+@dataclass(kw_only=True)
+class PredictionWriter:
+    conn: Any
+    prediction_run_id: UUID | str
+    match_id: int
+    active_models: dict[str, int]
+    matrices: dict[str, Distribution]
+    feature_snapshot_id: int | None
+    predict_time: str
+    model_independence: dict[str, bool] = field(default_factory=dict)
+    rollout_modes: dict[str, str] = field(default_factory=dict)
+    input_fence: PredictionInputFence | None = None
+    model_artifact_identities: dict[str, dict[str, Any]] = field(default_factory=dict)
+    feature_context: dict[str, Any] | None = None
+    schedule_task: PredictionTask | None = None
+    failures: dict[str, str] = field(default_factory=dict)
+
+    def publish(
+        self,
+        play_type: str,
+        prices: Distribution,
+        snapshot_ids: dict[str, int],
+        snapshot_times: dict[str, str],
+        market: Distribution,
+        results: dict[str, Distribution],
+        counts: dict[str, Any],
+        reasons: dict[str, dict[str, Any]] | None = None,
+        handicap: float | None = None,
+    ) -> int:
+        """Validate before measuring disagreement. Publish only complete model groups."""
+        metrics = {}
+        derived = reasons is None
+        for name, version in self.active_models.items():
+            if not supports_market(name, play_type, handicap):
+                continue
+            failure = self.failures.get(name, "model_output_not_published")
+            if name in results:
+                try:
+                    metrics[name] = validate_market(
+                        model_probabilities=results[name],
+                        market_probabilities=market,
+                        odds_by_option=prices,
+                        snapshot_ids=snapshot_ids,
+                    )
+                    continue
+                except MarketMetricValidationError:
+                    failure = "market_validation_failed"
+            counts["skipped"].append(
+                {
+                    "match_id": self.match_id,
+                    "model_version_id": version,
+                    "model_name": name,
+                    "play_type": play_type,
+                    "reason": failure,
+                }
+            )
+        eligible = disagreement_models(
+            self.active_models, self.model_independence, self.rollout_modes, set(metrics)
+        )
+        options = list(prices) if derived else ["3", "1", "0"]
+        diagnostics = {opt: disagreement_diagnostic(results, eligible, opt) for opt in options}
+        for name, distribution in results.items():
+            if name not in metrics:
+                continue
+            version = self.active_models[name]
+            rows = []
+            for opt in options:
+                diagnostic = diagnostics[opt]
+                probability = distribution[opt]
+                p, m, b = (
+                    round(probability, 6),
+                    round(market[opt], 6),
+                    round(metrics[name][opt].break_even_probability, 6),
+                )
+                detail = (
+                    reasons[name]
+                    if reasons is not None
+                    else {
+                        "derived_from": "official_market"
+                        if name == "market_baseline"
+                        else "score_matrix",
+                        "recommendation_filtered": False,
+                    }
+                )
+                rows.append(
+                    {
+                        "input_fence": self.input_fence,
+                        "match_id": self.match_id,
+                        "model_version_id": version,
+                        "odds_snapshot_id": snapshot_ids[opt],
+                        "feature_snapshot_id": self.feature_snapshot_id,
+                        "predict_time": self.predict_time,
+                        "play_type": play_type,
+                        "option_code": opt,
+                        "raw_model_probability": p,
+                        "model_probability": p,
+                        "market_probability": m,
+                        "probability_lower_bound": None,
+                        "probability_upper_bound": None,
+                        "uncertainty_score": diagnostic["model_std"],
+                        "adjusted_probability": p,
+                        "fair_odds": safe_fair_odds(probability),
+                        "ev": round(p * prices[opt] - 1, 6),
+                        "break_even_probability": b,
+                        "market_edge": round(p - m, 6),
+                        "breakeven_edge": round(p - b, 6),
+                        "validation_status": "valid",
+                        "validation_errors": [],
+                        "calculation_version": "market_metrics_v2",
+                        "confidence_score": None,
+                        "risk_score": None,
+                        "uncertainty_reason": {
+                            "model_std": diagnostic["model_std"],
+                            "disagreement": diagnostic,
+                            "confidence_status": "uncalibrated",
+                            "interval_status": "not_estimated",
+                            "risk_status": "not_estimated",
+                            "model_capability": play_type,
+                            "rollout_mode": self.rollout_modes.get(name, "live"),
+                            "model_independent": name != "market_baseline"
+                            and self.model_independence.get(name, False),
+                            **detail,
+                        },
+                    }
+                )
+            identity = self.model_artifact_identities.get(name)
+            matrix = self.matrices.get(name)
+            metadata: dict[str, Any] = {
+                "match_id": self.match_id,
+                "model_version_id": version,
+                "play_type": play_type,
+                "market_variant": f"handicap={handicap}" if handicap is not None else "",
+                "predict_time": self.predict_time,
+                "expected_options": options,
+                "odds_snapshot_ids": snapshot_ids,
+                "odds_snapshot_times": snapshot_times,
+                "feature_snapshot_id": self.feature_snapshot_id,
+                "input_fence": self.input_fence.payload() if self.input_fence is not None else None,
+                "score_matrix": {"raw": matrix} if matrix else None,
+                "artifact_identity": identity,
+                "provenance_status": (identity or {}).get("provenance_status", "incomplete"),
+            }
+            if self.feature_context is not None:
+                metadata["feature_context"] = {**self.feature_context, "model_version_id": version}
+            if self.schedule_task is not None:
+                fence_scheduled_match(self.conn, self.schedule_task)
+            store_prediction_group(
+                self.conn,
+                run_id=self.prediction_run_id,
+                metadata=metadata,
+                predictions=rows,
+                **(
+                    {"kickoff_deadline": self.schedule_task.kickoff_at}
+                    if self.schedule_task
+                    else {}
+                ),
+            )
+            counts["completed"] += 1
+            if derived:
+                counts["completed_groups"].append((name, version, play_type))
+            else:
+                counts["completed_model_version_ids"].append(version)
+        return len(options) * len(metrics)
 
 
 def store_derived_play_predictions(
-    *,
-    conn: Any,
-    match_id: int,
-    active_models: dict[str, int],
-    raw_poisson_matrix: dict[str, float],
-    poisson_matrix: dict[str, float],
-    raw_dc_matrix: dict[str, float],
-    dc_matrix: dict[str, float],
-    raw_lambdas: tuple[float, float],
-    adjusted_lambdas: tuple[float, float],
-    feature_snapshot_id: int | None,
-    predict_time: str,
-    model_independence: dict[str, bool] | None = None,
-    rollout_modes: dict[str, str] | None = None,
-    input_fence: PredictionInputFence | None = None,
-    prediction_run_id: str | None = None,
-    model_artifact_identities: dict[str, dict[str, Any]] | None = None,
-    output_group_counts: dict[str, Any] | None = None,
-    feature_context: dict[str, Any] | None = None,
-    kickoff_deadline: datetime | None = None,
-    schedule_task: PredictionTask | None = None,
+    writer: PredictionWriter, output_group_counts: dict[str, Any]
 ) -> int:
-    """Store unfiltered model history for every open official derived option."""
-    if kickoff_deadline is None:
-        official_odds = _latest_official_odds(conn, match_id, predict_time)
+    if writer.schedule_task is None:
+        official_odds = _latest_official_odds(writer.conn, writer.match_id, writer.predict_time)
     else:
         official_odds = {
             play: {
                 option: (snapshot, float(price), captured.isoformat())
-                for snapshot, option, price, captured, _handicap in quote
+                for snapshot, option, price, captured, _ in quote
             }
             for play in ("bf", "zjq", "bqc")
-            if (quote := current_official_quote(conn, match_id, play, predict_time))
-        }
-    model_independence = model_independence or {}
-    rollout_modes = rollout_modes or {}
-    model_artifact_identities = model_artifact_identities or {}
-    derived_counts: dict[str, Any] | None = None
-    if prediction_run_id is not None and output_group_counts is not None:
-        derived_counts = {
-            "expected": 0,
-            "completed": 0,
-            "expected_models": [],
-            "completed_groups": [],
-            "skipped": [],
-        }
-        output_group_counts["derived"] = derived_counts
-        for play_type, _option_odds in official_odds.items():
-            for model_name in MODEL_MARKETS:
-                model_version_id = active_models.get(model_name)
-                if model_version_id is None or not supports_market(model_name, play_type):
-                    continue
-                derived_counts["expected"] += 1
-                derived_counts["expected_models"].append(
-                    (model_name, int(model_version_id), play_type)
+            if (
+                quote := current_official_quote(
+                    writer.conn, writer.match_id, play, writer.predict_time
                 )
+            )
+        }
+    # Register every expected group before the first write can be superseded.
+    expected = [
+        (name, writer.active_models[name], play)
+        for play in official_odds
+        for name in MODEL_MARKETS
+        if name in writer.active_models and supports_market(name, play)
+    ]
+    counts: dict[str, Any] = {
+        "expected": len(expected),
+        "completed": 0,
+        "expected_models": expected,
+        "completed_groups": [],
+        "skipped": [],
+    }
+    output_group_counts["derived"] = counts
     stored = 0
-
-    for play_type, option_odds in official_odds.items():
-        capabilities = tuple(name for name in MODEL_MARKETS if supports_market(name, play_type))
-        if not capabilities:
-            continue
-        official_options = set(option_odds)
-        sp_values = {option: value[1] for option, value in option_odds.items()}
-        market_probabilities = normalize_probabilities(sp_values)
-        model_probabilities = {"market_baseline": (market_probabilities, market_probabilities)}
-        for name, raw, adjusted in (
-            ("maher_poisson", raw_poisson_matrix, poisson_matrix),
-            ("dixon_coles", raw_dc_matrix, dc_matrix),
-        ):
-            if supports_market(name, play_type):
-                model_probabilities[name] = (
-                    _derive_probabilities(play_type, raw, official_options),
-                    _derive_probabilities(play_type, adjusted, official_options),
-                )
-        model_probabilities = {
-            model_name: (
-                _normalize_distribution(raw_probabilities),
-                _normalize_distribution(adjusted_probabilities),
-            )
-            for model_name, (
-                raw_probabilities,
-                adjusted_probabilities,
-            ) in model_probabilities.items()
-        }
-        snapshot_ids = {option: value[0] for option, value in option_odds.items()}
-        snapshot_times = {option: value[2] for option, value in option_odds.items()}
-        validated_metrics = {}
-        for model_name in capabilities:
-            if active_models.get(model_name) is None:
-                continue
-            try:
-                validated_metrics[model_name] = validate_market(
-                    model_probabilities=model_probabilities[model_name][1],
-                    market_probabilities=market_probabilities,
-                    odds_by_option=sp_values,
-                    snapshot_ids=snapshot_ids,
-                )
-            except MarketMetricValidationError:
-                if derived_counts is not None and model_name in active_models:
-                    derived_counts["skipped"].append(
-                        {
-                            "match_id": int(match_id),
-                            "model_version_id": int(active_models[model_name]),
-                            "model_name": model_name,
-                            "play_type": str(play_type),
-                            "reason": "market_validation_failed",
-                        }
-                    )
-                continue
-
-        for model_name in capabilities:
-            model_version_id = active_models.get(model_name)
-            if model_version_id is None or model_name not in validated_metrics:
-                continue
-            raw_probabilities, adjusted_probabilities = model_probabilities[model_name]
-            group_predictions: list[dict[str, Any]] = []
-            for option_code, (snapshot_id, sp_value, _snapshot_time) in option_odds.items():
-                diagnostic = disagreement_diagnostic(
-                    {name: pair[1] for name, pair in model_probabilities.items()},
-                    active_models,
-                    model_independence,
-                    rollout_modes,
-                    set(validated_metrics),
-                    option_code,
-                )
-                disagreement = diagnostic["model_std"]
-                market_probability = market_probabilities.get(option_code, 0.0)
-                raw_probability = raw_probabilities.get(option_code, 0.0)
-                model_probability = adjusted_probabilities.get(option_code, 0.0)
-                metric = validated_metrics[model_name][option_code]
-                stored_model_probability = round(model_probability, 6)
-                stored_market_probability = round(market_probability, 6)
-                stored_break_even = round(metric.break_even_probability, 6)
-                prediction = {
-                    **({"input_fence": input_fence} if input_fence is not None else {}),
-                    "match_id": match_id,
-                    "model_version_id": model_version_id,
-                    "odds_snapshot_id": snapshot_id,
-                    "feature_snapshot_id": feature_snapshot_id,
-                    "predict_time": predict_time,
-                    "play_type": play_type,
-                    "option_code": option_code,
-                    "raw_model_probability": round(raw_probability, 6),
-                    "model_probability": stored_model_probability,
-                    "market_probability": stored_market_probability,
-                    "probability_lower_bound": None,
-                    "probability_upper_bound": None,
-                    "uncertainty_score": disagreement,
-                    "adjusted_probability": round(model_probability, 6),
-                    "fair_odds": safe_fair_odds(model_probability),
-                    "ev": round(stored_model_probability * sp_value - 1.0, 6),
-                    "break_even_probability": stored_break_even,
-                    "market_edge": round(stored_model_probability - stored_market_probability, 6),
-                    "breakeven_edge": round(stored_model_probability - stored_break_even, 6),
-                    "validation_status": "valid",
-                    "validation_errors": [],
-                    "calculation_version": "market_metrics_v2",
-                    "confidence_score": None,
-                    "risk_score": None,
-                    "uncertainty_reason": {
-                        "model_std": disagreement,
-                        "disagreement": diagnostic,
-                        "confidence_status": "uncalibrated",
-                        "interval_status": "not_estimated",
-                        "risk_status": "not_estimated",
-                        "rollout_mode": rollout_modes.get(model_name, "live"),
-                        "derived_from": "official_market"
-                        if model_name == "market_baseline"
-                        else "score_matrix",
-                        "model_capability": play_type,
-                        "model_independent": model_name != "market_baseline"
-                        and model_independence.get(model_name, False),
-                        "recommendation_filtered": False,
-                        "feature_adjustment": {
-                            "applied": abs(raw_probability - model_probability) > 1e-9,
-                            "snapshot_id": feature_snapshot_id,
-                        },
-                    },
-                }
-                if prediction_run_id is None:
-                    store_model_prediction(conn, prediction)
-                else:
-                    group_predictions.append(prediction)
-            if prediction_run_id is not None and group_predictions:
-                raw_matrix, adjusted_matrix = (
-                    (raw_poisson_matrix, poisson_matrix)
-                    if model_name == "maher_poisson"
-                    else (raw_dc_matrix, dc_matrix)
-                    if model_name == "dixon_coles"
-                    else (None, None)
-                )
-                identity = model_artifact_identities.get(model_name)
-                fence = input_fence.payload() if input_fence is not None else None
-                if schedule_task is not None:
-                    fence_scheduled_match(conn, schedule_task)
-                store_prediction_group(
-                    conn,
-                    run_id=prediction_run_id,
-                    metadata={
-                        "match_id": match_id,
-                        "model_version_id": model_version_id,
-                        "play_type": play_type,
-                        "market_variant": "",
-                        "predict_time": predict_time,
-                        "expected_options": list(official_options),
-                        "odds_snapshot_ids": snapshot_ids,
-                        "odds_snapshot_times": snapshot_times,
-                        "feature_snapshot_id": feature_snapshot_id,
-                        "input_fence": fence,
-                        **(
-                            {
-                                "feature_context": {
-                                    **feature_context,
-                                    "model_version_id": int(model_version_id),
-                                }
-                            }
-                            if feature_context is not None
-                            else {}
-                        ),
-                        "score_matrix": (
-                            {"raw": raw_matrix, "adjusted": adjusted_matrix}
-                            if adjusted_matrix is not None
-                            else None
-                        ),
-                        "artifact_identity": identity,
-                        "provenance_status": (
-                            identity.get("provenance_status", "incomplete")
-                            if identity
-                            else "incomplete"
-                        ),
-                    },
-                    predictions=group_predictions,
-                    **(
-                        {"kickoff_deadline": kickoff_deadline}
-                        if kickoff_deadline is not None
-                        else {}
-                    ),
-                )
-                if derived_counts is not None:
-                    derived_counts["completed"] += 1
-                    derived_counts["completed_groups"].append(
-                        (model_name, int(model_version_id), play_type)
-                    )
-            elif derived_counts is not None and model_version_id is not None:
-                if not any(
-                    item["play_type"] == str(play_type)
-                    and item["model_version_id"] == int(model_version_id)
-                    for item in derived_counts["skipped"]
-                ):
-                    derived_counts["skipped"].append(
-                        {
-                            "match_id": int(match_id),
-                            "model_version_id": int(model_version_id),
-                            "model_name": model_name,
-                            "play_type": str(play_type),
-                            "reason": "model_output_not_published",
-                        }
-                    )
-            stored += (
-                len(group_predictions) if prediction_run_id is not None else len(official_options)
-            )
+    for play, odds in official_odds.items():
+        prices = {opt: value[1] for opt, value in odds.items()}
+        market = normalize_probabilities(prices)
+        results: dict[str, Distribution] = {}
+        if "market_baseline" in writer.active_models:
+            results["market_baseline"] = market
+        options = set(odds)
+        for name, raw in writer.matrices.items():
+            if name in writer.active_models and supports_market(name, play):
+                results[name] = _derive_probabilities(play, raw, options)
+        stored += writer.publish(
+            play,
+            prices,
+            {k: v[0] for k, v in odds.items()},
+            {k: v[2] for k, v in odds.items()},
+            market,
+            results,
+            counts,
+        )
     return stored

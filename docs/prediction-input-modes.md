@@ -1,6 +1,6 @@
 # P105 输入模式选择
 
-`prematch_feature_dataset.load_prediction_input_mode` 是 P104 显式消费试点的后续内部入口。
+`prediction_input_policy.load_prediction_input_mode` 是 P104 显式消费试点的后续内部入口。
 调用者传入确切 batch ID、同场同玩法的 `PredictionContext` 和有界 `InputProfile` 清单；
 只从 P104 读取一次全部有解释字段，再比较每份模型输入条件。它不触发采集、训练、发布或默认调度。
 

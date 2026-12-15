@@ -1,6 +1,4 @@
-import type { AgentModelBinding } from '../../core/apiClient';
-import type { Prediction, PredictionModelRuntimeState } from '../../core/types';
-import { modelNameLabel, optionLabel, playTypeLabel } from '../../shared/constants';
+import type { Prediction } from '../../core/types';
 
 export function checkedResearchPredictions(value: { predictions: Prediction[] }) {
   const rows = value?.predictions;
@@ -127,64 +125,4 @@ export function groupPredictions(rows: Prediction[], foldMarket = true): Predict
   });
 }
 
-export function activeBinding(binding: AgentModelBinding) {
-  return binding.enabled && binding.providerEnabled;
-}
-
-export function groupBindings(bindings: AgentModelBinding[]) {
-  const models = new Map<string, AgentModelBinding[]>();
-  const unconfigured: AgentModelBinding[] = [];
-  for (const binding of bindings) {
-    if (!text(binding.providerCode) || !text(binding.model)) {
-      unconfigured.push(binding);
-      continue;
-    }
-    const key = JSON.stringify([binding.providerCode, binding.model]);
-    const agents = models.get(key);
-    if (agents) agents.push(binding);
-    else models.set(key, [binding]);
-  }
-  return { models, unconfigured };
-}
-export type ResearchNode = {key:string;kind:'prediction'|'version'|'feature'|'category'|'output'|'odds'|'policy'|'llm'|'agent';label:string;detail:string;position:[number,number,number]};
-export type ResearchGraph = {nodes:ResearchNode[];edges:{source:string;target:string;configured?:boolean}[]};
-export function predictionGraph(row: Prediction, state?: PredictionModelRuntimeState): ResearchGraph {
-  const e=row.research_evidence;
-  if (evidenceReason(row) || !e) return {nodes:[],edges:[]};
-  const version=`version:${e.model_version_id}`, feature=`feature:${e.feature_snapshot_id}`, output=`output:${row.id}`;
-  const nodes:ResearchNode[]=[
-    {key:`model:${row.model_name}`,kind:'prediction',label:modelNameLabel(row.model_name),detail:`数据库模型类型：${e.model_type}；预测记录 #${row.id}`,position:[-22,0,-32]},
-    {key:version,kind:'version',label:`版本 ${e.model_version}`,detail:`真实版本 #${e.model_version_id}；训练特征集版本 ${e.feature_set_version || '未记录'}；不使用当前版本覆盖历史`,position:[22,0,-32]},
-    {key:feature,kind:'feature',label:`特征快照 #${e.feature_snapshot_id}`,detail:`${e.feature_version} · ${e.feature_snapshot_time}；仅证明快照关联，不能证明全部字段被模型使用`,position:[-22,0,-10]},
-    {key:`odds:${e.odds_snapshot_id}`,kind:'odds',label:`赔率快照 #${e.odds_snapshot_id}`,detail:`${e.odds_snapshot_time}；同赛事、玩法、原始选项并且不晚于预测`,position:[22,0,-10]},
-    {key:output,kind:'output',label:`${playTypeLabel(row.play_type)} · ${optionLabel(row.play_type,row.option_code)}`,detail:`赛事 #${row.match_id} · 预测 #${row.id} · ${row.predict_time}；概率与EV见二维表`,position:[0,0,30]},
-  ];
-  const edges:ResearchGraph['edges']=[{source:nodes[0].key,target:version},{source:version,target:output},{source:feature,target:output},{source:nodes[3].key,target:output}];
-  const categories=Object.keys(CATEGORY_LABELS).filter(key=>e.feature_categories.includes(key));
-  categories.forEach((key,i)=>{const id=`category:${e.feature_snapshot_id}:${key}`;nodes.push({key:id,kind:'category',label:CATEGORY_LABELS[key],detail:`快照 #${e.feature_snapshot_id} 的该类字段至少一个非空（包括0或false）；不是权重或重要性`,position:[(i-(categories.length-1)/2)*8,0,10]});edges.push({source:feature,target:id});});
-  if (state?.code===row.model_name && text(state.metadata?.role?.['zh-CN'])) {
-    nodes.push({key:`policy:${state.code}`,kind:'policy',label:'目录角色说明',detail:`当前目录配置：${state.metadata.role['zh-CN']}；未提供实际推荐/彩票策略关联，不能证明历史执行`,position:[28,0,30]});
-    edges.push({source:nodes[0].key,target:nodes[nodes.length-1].key,configured:true});
-  }
-  return {nodes,edges};
-}
-export function bindingGraph(bindings: AgentModelBinding[]): ResearchGraph {
-  const binding = bindings[0];
-  if (!binding || !text(binding.providerCode) || !text(binding.model)) return { nodes: [], edges: [] };
-  const model: ResearchNode = {
-    key: `llm:${binding.providerCode}:${binding.model}`,
-    kind: 'llm',
-    label: `${binding.providerName || binding.providerCode} · ${binding.model}`,
-    detail: `语言模型配置 · ${binding.providerEnabled ? '供应商启用' : '供应商停用'} · 测试状态 ${binding.providerTestStatus || '未知'} · 不参与统计预测排名`,
-    position: [18, 0, 0],
-  };
-  const agents = bindings.map<ResearchNode>((row, index) => ({
-    key: `agent:${row.agentCode}`,
-    kind: 'agent',
-    label: row.agentName || row.agentCode,
-    detail: `当前 Agent 配置 · ${row.enabled ? '绑定启用' : '绑定停用'} · 实际调用情况见调用审计`,
-    position: [-18, 0, (index / Math.max(1, bindings.length - 1) - 0.5) * (bindings.length === 1 ? 0 : 48)],
-  }));
-  return { nodes: [...agents, model], edges: agents.map(agent => ({ source: agent.key, target: model.key, configured: true })) };
-}
 export function metric(value: unknown, percent=false) { return typeof value==='number'&&Number.isFinite(value) && (!percent || (value>=0&&value<=1)) ? percent ? `${(value*100).toFixed(1)}%` : value.toFixed(4) : '—'; }

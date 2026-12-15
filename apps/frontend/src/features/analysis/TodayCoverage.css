@@ -1,0 +1,47 @@
+.today-coverage {
+  margin-bottom: 16px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.today-coverage p, .today-coverage small {
+  color: var(--fqp-text-muted);
+}
+.today-coverage p a {
+  color: inherit;
+  text-decoration: underline;
+}
+.coverage-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.coverage-summary label {
+  cursor: pointer;
+  padding: 10px 0;
+}
+.today-coverage article {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 0;
+  border-top: 1px solid var(--fqp-border-light);
+  font-size: 14px;
+}
+.today-coverage article strong, .today-coverage small {
+  display: block;
+}
+.coverage-check {
+  color: var(--fqp-warning);
+}
+@media (max-width: 760px) {
+  .today-coverage article {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .today-coverage .fqp-card-heading {
+    flex-wrap: wrap;
+  }
+}

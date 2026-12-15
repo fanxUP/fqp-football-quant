@@ -1,9 +1,3 @@
-"""Plan startup recovery from the last durable health boundary.
-
-Phase 2 persists a bounded, idempotent plan. Execution is intentionally gated
-behind a later production drill and is not performed by this coordinator.
-"""
-
 from __future__ import annotations
 
 import os
@@ -12,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from apps.backend.src.db import get_db
-from scripts.jobs.recovery_plan import DEFAULT_POLICIES, build_recovery_plan
+from scripts.jobs.recovery_plan import build_recovery_plan
 from scripts.jobs.recovery_storage import (
     create_recovery_session,
     insert_recovery_task_plan,
@@ -21,13 +15,11 @@ from scripts.jobs.recovery_storage import (
 )
 
 TASK_JOB_CODES = {
-    "official_schedule": ("crawl_official_schedule",),
-    "current_odds": ("crawl_official_odds", "run_official_odds_snapshot"),
-    "build_feature_snapshots": ("build_feature_snapshots",),
-    "run_model_prediction": ("run_model_prediction",),
-    "run_recommendation_candidate": ("run_recommendation_candidate",),
-    "daily_review": ("generate_daily_review",),
-    "settle_tickets": ("settle_tickets",),
+    "official_schedule": ("official_schedule", "crawl_official_schedule"),
+    "current_odds": ("official_odds_snapshot", "crawl_official_odds", "run_official_odds_snapshot"),
+    "build_feature_snapshots": ("feature_snapshot_build", "build_feature_snapshots"),
+    "run_model_prediction": ("model_prediction", "run_model_prediction"),
+    "daily_review": ("daily_review", "generate_daily_review"),
 }
 
 
@@ -60,18 +52,28 @@ def _last_health_snapshot(conn: Any) -> datetime | None:
 
 
 def _last_success_by_task(conn: Any) -> dict[str, datetime | None]:
-    result: dict[str, datetime | None] = {}
     with conn.cursor() as cur:
-        for task_code, job_codes in TASK_JOB_CODES.items():
-            cur.execute(
-                """SELECT MAX(finished_at) FROM ai_job_runs
-                   WHERE status IN ('completed', 'ok', 'success')
-                     AND job_code = ANY(%s)""",
-                (list(job_codes),),
-            )
-            row = cur.fetchone()
-            result[task_code] = _aware(row[0]) if row and row[0] else None
-    return result
+        cur.execute(
+            """SELECT job_code, MAX(finished_at) FROM ai_job_runs
+                       WHERE status IN ('completed','ok','success')
+                         AND job_code = ANY(%s) AND finished_at IS NOT NULL
+                         AND input_snapshot_refs->>'match_id' IS NULL
+                         AND (input_snapshot_refs->>'dry_run') IS DISTINCT FROM 'true'
+                         AND (job_code <> 'daily_review' OR (
+                             output_refs #>> '{result,status}' = 'ok'
+                             AND input_snapshot_refs->>'review_date' IS NULL))
+                       GROUP BY job_code""",
+            ([job for jobs in TASK_JOB_CODES.values() for job in jobs],),
+        )
+        latest = {
+            code: timestamp
+            for code, value in cur.fetchall()
+            if (timestamp := _aware(value)) is not None
+        }
+    return {
+        task: max((latest[job] for job in jobs if job in latest), default=None)
+        for task, jobs in TASK_JOB_CODES.items()
+    }
 
 
 def _window_value(value: Any) -> str:
@@ -112,12 +114,6 @@ def run_startup_recovery_plan(
         boundary = _last_health_snapshot(conn)
         if boundary is None:
             return {"status": "blocked", "reason": "no_health_boundary", "mode": selected_mode}
-        if current <= boundary:
-            return {
-                "status": "no_gap",
-                "mode": selected_mode,
-                "last_health_snapshot": boundary.isoformat(),
-            }
         if current - boundary < timedelta(minutes=30):
             return {
                 "status": "no_gap",
@@ -132,7 +128,7 @@ def run_startup_recovery_plan(
             outage_end=current,
             mode=selected_mode,
         )
-        plan = build_recovery_plan(boundary, current, _last_success_by_task(conn), DEFAULT_POLICIES)
+        plan = build_recovery_plan(boundary, current, _last_success_by_task(conn))
         rows = _task_rows(session["id"], plan, current)
         inserted = sum(insert_recovery_task_plan(conn, session["id"], row) for row in rows)
         summary = {

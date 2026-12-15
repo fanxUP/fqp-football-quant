@@ -133,7 +133,7 @@ def populate_all() -> dict[str, Any]:
             # -----------------------------------------------------------
             cur.execute(
                 """
-                SELECT DISTINCT home_team_name, away_team_name, league_name, kickoff_time
+                SELECT DISTINCT NULLIF(BTRIM(home_team_name), ''), NULLIF(BTRIM(away_team_name), ''), league_name, kickoff_time
                 FROM official_matches
                 """
             )
@@ -161,17 +161,21 @@ def populate_all() -> dict[str, Any]:
             # -----------------------------------------------------------
             # 2. Insert teams
             # -----------------------------------------------------------
-            for team_name in seen_teams:
-                country = _infer_country(team_name, team_league_map.get(team_name, ""))
-
-                cur.execute(
-                    "SELECT id, false FROM teams WHERE team_name_cn = %s ORDER BY id LIMIT 1",
-                    (team_name,),
-                )
-                row = cur.fetchone()
-                if row:
-                    team_id, is_new = row
-                else:
+            cur.execute("SELECT alias_name FROM team_aliases WHERE source_name='sporttery'")
+            mapped = {row[0] for row in cur.fetchall()}
+            cur.execute(
+                "SELECT BTRIM(team_name_cn), min(id), count(*) FROM teams GROUP BY BTRIM(team_name_cn)"
+            )
+            known = {name: (tid, count) for name, tid, count in cur.fetchall()}
+            result["ambiguous_teams"] = 0
+            for team_name in sorted(seen_teams - mapped):
+                team_id, count = known.get(team_name, (None, 0))
+                if count > 1:
+                    result["ambiguous_teams"] += 1
+                    continue
+                is_new = False
+                if team_id is None:
+                    country = _infer_country(team_name, team_league_map.get(team_name, ""))
                     cur.execute(
                         """
                         INSERT INTO teams (

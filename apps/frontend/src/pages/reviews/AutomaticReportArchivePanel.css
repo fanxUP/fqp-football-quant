@@ -32,13 +32,17 @@
 .automatic-report-subheading p { color: var(--fqp-text-muted); font-size: .75rem; }
 .automatic-report-evidence-summary { display: flex; flex-wrap: wrap; gap: .5rem 1rem; margin-top: 1rem; padding: .75rem; border: 1px solid var(--fqp-border); border-radius: var(--fqp-radius-sm); background: var(--fqp-bg); color: var(--fqp-text-muted); font-size: .75rem; }
 .automatic-report-evidence-summary strong { color: var(--fqp-text); }
-.automatic-report-review-list { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--fqp-border); }
-.automatic-report-review-list h4 { margin: 0 0 .5rem; color: var(--fqp-text); font-size: .8125rem; }
-.automatic-report-review-list ul { display: grid; gap: .375rem; margin: 0; padding-left: 1.125rem; color: var(--fqp-text-muted); font-size: .75rem; line-height: 1.6; }
-.automatic-report-review-list li span { display: block; }
-.automatic-report-safety-notice { margin: .75rem 0 0; color: var(--fqp-accent, var(--fqp-red)); font-size: .75rem; }
 .automatic-report-revision-note { margin: 0 0 .75rem; padding: .625rem .75rem; border-left: 3px solid var(--fqp-warning); background: var(--fqp-bg); color: var(--fqp-text-muted); font-size: .75rem; line-height: 1.6; }
 @media (max-width: 640px) { .automatic-report-subheading { align-items: flex-start; flex-direction: column; gap: .25rem; } }
 
 .automatic-report-archive, .automatic-report-research { min-width: 0; overflow-wrap: anywhere; }
 .automatic-report-breakdowns { grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); }
+
+.archive-reading { margin-top: 1rem; }
+.archive-reading section { padding: 1rem; background: var(--fqp-bg); margin-bottom: .75rem; border-radius: var(--fqp-radius-sm); }
+.archive-reading h4 { font-size: .9375rem; margin: 0; }
+.archive-reading details { border-top: 1px solid var(--fqp-border); }
+.archive-reading summary { cursor: pointer; padding: .75rem 0; min-height: 44px; line-height: 1.5; font-size: .875rem; }
+.archive-reading summary:focus-visible { outline: 2px solid var(--fqp-accent-strong); }
+.archive-reading pre { margin: .5rem 0; font-size: .875rem; }
+.automatic-report-archive .archive-note { margin: .75rem 0; font-size: .875rem; line-height: 1.6; border-left: 3px solid var(--fqp-warning); padding-left: .75rem; white-space: pre-wrap; }

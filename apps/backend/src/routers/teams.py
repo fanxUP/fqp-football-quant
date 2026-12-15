@@ -93,12 +93,9 @@ def list_teams(count_only: bool = False):
                 SELECT
                     t.id, t.team_code, t.team_name_cn, t.team_name_en,
                     t.country, t.short_name,
-                    COUNT(ta.id) AS alias_count,
-                    COUNT(tsp.id) AS profile_count
+                    (SELECT count(*) FROM team_aliases ta WHERE ta.team_id=t.id) AS alias_count,
+                    (SELECT count(*) FROM team_season_profiles tsp WHERE tsp.team_id=t.id) AS profile_count
                 FROM teams t
-                LEFT JOIN team_aliases ta ON ta.team_id = t.id
-                LEFT JOIN team_season_profiles tsp ON tsp.team_id = t.id
-                GROUP BY t.id
                 ORDER BY t.team_name_cn
                 """
             )
@@ -134,13 +131,20 @@ def list_today_matches():
                 SELECT m.id, m.league_name, m.home_team_name, m.away_team_name,
                        m.kickoff_time, {MATCH_STATUS_SQL},
                        COALESCE(m.raw_json->>'matchNumStr', m.official_match_code::text) AS match_num_str,
-                       (SELECT data_completeness_score FROM match_feature_snapshots fs
-                        WHERE fs.match_id = m.id ORDER BY fs.snapshot_time DESC LIMIT 1) AS completeness,
+                       latest.data_completeness_score AS completeness,
                        (SELECT COUNT(*) FROM official_odds_snapshots os
                         WHERE os.match_id = m.id) AS odds_count,
-                       {SALE_STATUS_SQL}, {RESULT_STATUS_SQL}, {MATCH_STATUS_NOTE_SQL}
+                       {SALE_STATUS_SQL}, {RESULT_STATUS_SQL}, {MATCH_STATUS_NOTE_SQL},
+                       latest.snapshot_time, latest.dimension_status
                 FROM official_matches m
                 LEFT JOIN official_results r ON r.match_id = m.id
+                LEFT JOIN LATERAL (
+                    SELECT fs.data_completeness_score, fs.snapshot_time,
+                           fs.raw_feature_refs->'dimension_status' AS dimension_status
+                    FROM match_feature_snapshots fs
+                    WHERE fs.match_id = m.id
+                    ORDER BY fs.snapshot_time DESC, fs.id DESC LIMIT 1
+                ) latest ON TRUE
                 WHERE m.kickoff_time::date = timezone('Asia/Shanghai', NOW())::date
                   AND m.sport_type = 'football'
                   AND m.raw_json->>'source' IS DISTINCT FROM '500.com'
@@ -164,6 +168,8 @@ def list_today_matches():
                 "sale_status": r[9],
                 "result_status": r[10],
                 "status_note": r[11],
+                "snapshot_time": r[12].isoformat() if r[12] else None,
+                "dimension_status": r[13] if isinstance(r[13], dict) else None,
             }
             for r in rows
         ],
@@ -229,11 +235,12 @@ def list_feature_snapshots(
                            fs.home_rest_days, fs.away_rest_days, fs.rest_days_diff,
                            m.home_team_name, m.away_team_name, m.league_name,
                            m.official_match_code, m.kickoff_time,
-                           COALESCE(m.raw_json->>'matchNumStr', m.official_match_code::text) AS match_num_str
+                           COALESCE(m.raw_json->>'matchNumStr', m.official_match_code::text) AS match_num_str,
+                           fs.raw_feature_refs->'dimension_status' AS dimension_status
                     FROM match_feature_snapshots fs
                     JOIN official_matches m ON m.id = fs.match_id
                     WHERE fs.match_id = %s
-                    ORDER BY fs.snapshot_time DESC LIMIT %s
+                    ORDER BY fs.snapshot_time DESC, fs.id DESC LIMIT %s
                     """,
                     (match_id, limit),
                 )
@@ -246,10 +253,11 @@ def list_feature_snapshots(
                            fs.home_rest_days, fs.away_rest_days, fs.rest_days_diff,
                            m.home_team_name, m.away_team_name, m.league_name,
                            m.official_match_code, m.kickoff_time,
-                           COALESCE(m.raw_json->>'matchNumStr', m.official_match_code::text) AS match_num_str
+                           COALESCE(m.raw_json->>'matchNumStr', m.official_match_code::text) AS match_num_str,
+                           fs.raw_feature_refs->'dimension_status' AS dimension_status
                     FROM match_feature_snapshots fs
                     JOIN official_matches m ON m.id = fs.match_id
-                    ORDER BY fs.snapshot_time DESC LIMIT %s
+                    ORDER BY fs.snapshot_time DESC, fs.id DESC LIMIT %s
                     """,
                     (limit,),
                 )
@@ -315,6 +323,7 @@ def list_feature_snapshots(
                 if r[15]
                 else None,
                 "match_num_str": r[16],
+                "dimension_status": r[17] if isinstance(r[17], dict) else None,
             }
             for r in rows
         ],

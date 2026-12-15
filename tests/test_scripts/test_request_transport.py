@@ -18,9 +18,6 @@ from scripts.request_transport import GovernedJsonClient, ProviderRequestError
 
 URLS = {
     "api_football": "https://v3.football.api-sports.io/fixtures",
-    "newsapi": "https://newsapi.org/v2/everything",
-    "gnews": "https://gnews.io/api/v4/search",
-    "guardian": "https://content.guardianapis.com/search",
 }
 
 
@@ -151,16 +148,6 @@ def test_permanent_http_failures_do_not_retry(status, reason, denied):
         ("api_football", {"errors": {"token": "Invalid key"}}, "authentication_denied"),
         ("api_football", {"errors": {"subscription": "Plan required"}}, "plan_denied"),
         ("api_football", {"errors": {"fixture": "Invalid fixture"}}, "provider_rejected"),
-        ("newsapi", {"status": "error", "code": "apiKeyExhausted"}, "daily_exhausted"),
-        ("newsapi", {"status": "error", "code": "apiKeyInvalid"}, "authentication_denied"),
-        ("newsapi", {"status": "error", "code": "rateLimited"}, "rate_limited"),
-        ("newsapi", {"status": "error", "code": "parameterInvalid"}, "provider_rejected"),
-        ("gnews", {"errors": ["Invalid query"]}, "provider_rejected"),
-        (
-            "guardian",
-            {"response": {"status": "error", "message": "Invalid query"}},
-            "provider_rejected",
-        ),
     ],
 )
 def test_error_envelope_never_becomes_empty_success(provider, payload, reason):
@@ -172,21 +159,6 @@ def test_error_envelope_never_becomes_empty_success(provider, payload, reason):
     assert caught.value.reason == reason
     assert len(calls) == 1
     assert gate.last_request_meta["outcome"] == "failed"
-
-
-def test_gnews_daily_403_is_window_exhaustion_not_permanent_plan_block():
-    body = {
-        "errors": [
-            "You have reached your request limit for today, the next reset will be tomorrow at midnight UTC."
-        ]
-    }
-    gate, ledger, calls = make("gnews", replies=[httpx.Response(403, json=body)])
-    with pytest.raises(ProviderRequestError) as caught:
-        gate.get(URLS["gnews"])
-    assert caught.value.reason == "daily_exhausted"
-    assert ledger.feedback[0]["daily_remaining"] == 0
-    assert ledger.feedback[0]["denied"] is None
-    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -257,10 +229,10 @@ def test_url_cannot_move_credentials_to_other_origin(url):
 
 def test_terminal_timeout_exception_and_metadata_are_secret_free(capsys):
     gate, ledger, calls = make(
-        "gnews", replies=[httpx.ReadTimeout("https://gnews.io/?apikey=test-secret")]
+        "api_football", replies=[httpx.ReadTimeout("https://example.invalid/?apikey=test-secret")]
     )
     with pytest.raises(ProviderRequestError) as caught:
-        gate.get(URLS["gnews"])
+        gate.get(URLS["api_football"])
     assert (
         "test-secret"
         not in str(caught.value) + json.dumps(gate.last_request_meta) + capsys.readouterr().out
@@ -272,8 +244,8 @@ def test_httpx_info_logging_redacts_query_credentials(caplog):
     import logging
 
     caplog.set_level(logging.INFO, logger="httpx")
-    gate, _ledger, _calls = make("gnews")
-    gate.get(URLS["gnews"], params={"q": "Team", "apikey": "test-secret"})
+    gate, _ledger, _calls = make("api_football")
+    gate.get(URLS["api_football"], params={"q": "Team", "apikey": "test-secret"})
     assert "HTTP Request" in caplog.text
     assert "test-secret" not in caplog.text
 
@@ -282,8 +254,8 @@ def test_httpx_debug_headers_do_not_expose_api_keys(caplog):
     import logging
 
     caplog.set_level(logging.DEBUG)
-    gate, _ledger, _calls = make("newsapi")
-    gate.get(URLS["newsapi"], headers={"X-Api-Key": "test-secret"})
+    gate, _ledger, _calls = make("api_football")
+    gate.get(URLS["api_football"], headers={"X-Api-Key": "test-secret"})
     assert "test-secret" not in caplog.text
 
 
@@ -307,13 +279,13 @@ def test_retry_count_is_bounded(max_attempts):
 
 def test_mismatched_injected_account_provider_rejected():
     with pytest.raises(ValueError):
-        make("gnews", ledger=Ledger("newsapi"))
+        make("api_football", ledger=Ledger("newsapi"))
 
 
 @pytest.mark.parametrize("key", ["", " ", None])
 def test_missing_credential_is_rejected(key):
     with pytest.raises(ValueError):
-        GovernedJsonClient("gnews", key, client=object(), ledger=Ledger("gnews"))
+        GovernedJsonClient("api_football", key, client=object(), ledger=Ledger("api_football"))
 
 
 def test_redirects_are_disabled_even_when_http_client_defaults_to_follow():
@@ -324,41 +296,13 @@ def test_redirects_are_disabled_even_when_http_client_defaults_to_follow():
         return httpx.Response(302, headers={"Location": "https://evil.test/"}, json={})
 
     client = httpx.Client(transport=httpx.MockTransport(handle), follow_redirects=True)
-    gate = GovernedJsonClient("guardian", "test-secret", client=client, ledger=Ledger("guardian"))
+    gate = GovernedJsonClient(
+        "api_football", "test-secret", client=client, ledger=Ledger("api_football")
+    )
     with pytest.raises(ProviderRequestError, match="redirect_denied"):
-        gate.get(URLS["guardian"], params={"api-key": "test-secret"})
+        gate.get(URLS["api_football"], params={"api-key": "test-secret"})
     assert len(calls) == 1
     client.close()
-
-
-@pytest.mark.parametrize(
-    "client_name,provider,payload",
-    [
-        ("NewsApiClient", "newsapi", {"articles": []}),
-        ("GNewsClient", "gnews", {"articles": []}),
-        ("GuardianClient", "guardian", {"response": {"results": []}}),
-    ],
-)
-def test_news_adapter_retry_metadata_counts_real_attempts(client_name, provider, payload):
-    from scripts import news_intelligence_clients as news
-
-    ledger = Ledger(provider)
-    replies = iter([httpx.ReadTimeout("test-secret"), httpx.Response(200, json=payload)])
-
-    def handle(_request):
-        reply = next(replies)
-        if isinstance(reply, Exception):
-            raise reply
-        return reply
-
-    http = httpx.Client(transport=httpx.MockTransport(handle))
-    client = getattr(news, client_name)("test-secret", client=http, ledger=ledger, max_attempts=2)
-    client._transport._wait = lambda _: None
-    assert client.search("Team") == []
-    assert client.total_sends == client.last_request_meta["attempts_sent"] == 2
-    assert ledger.events == ["reserve", "sent:1", "reserve", "sent:3"]
-    client.close()
-    http.close()
 
 
 @pytest.fixture

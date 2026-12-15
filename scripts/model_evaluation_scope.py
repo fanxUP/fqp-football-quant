@@ -179,6 +179,8 @@ MARKET_BASELINE_BRIER_CTES = (
         SELECT DISTINCT ON (source_mp.match_id, source_mp.option_code)
             source_mp.match_id,
             source_mp.option_code,
+            source_mp.predict_time,
+            source_mp.model_version_id,
             source_mp.model_probability
         FROM (
             -- Only these matches can be paired with an evaluated model.
@@ -201,6 +203,11 @@ MARKET_BASELINE_BRIER_CTES = (
     ), market_baseline_scores AS (
         SELECT
             source_mp.match_id,
+            MAX(source_result.spf_result) AS actual_spf,
+            CASE WHEN COUNT(DISTINCT source_mp.predict_time) = 1
+                   AND COUNT(DISTINCT source_mp.model_version_id) = 1
+                 THEN JSON_OBJECT_AGG(source_mp.option_code, source_mp.model_probability)
+            END AS market_vector,
             SUM(POWER(
                 source_mp.model_probability - CASE
                     WHEN source_mp.option_code = source_result.spf_result THEN 1

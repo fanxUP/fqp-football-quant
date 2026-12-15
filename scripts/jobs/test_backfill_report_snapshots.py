@@ -56,6 +56,7 @@ def test_daily_backfill_builds_v4_snapshot_and_marks_interpretation_for_refresh(
     )
 
     assert upgraded["schemaVersion"] == 4
+    assert upgraded["upsetReport"]["metrics"]["upsets"]["count"] == 1
     assert upgraded["dailyReview"]["actualStake"] == 100
     assert upgraded["performanceMetrics"]["sampleCount"] == 1
     assert upgraded["backfill"] == {

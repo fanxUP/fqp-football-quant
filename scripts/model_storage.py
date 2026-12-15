@@ -2,7 +2,6 @@
 
 CRUD for Stage 4 tables:
   - model_predictions
-  - model_committee_votes
   - simulation_tickets + simulation_ticket_items
 
 Same psycopg2 pattern as official_storage.py and feature_storage.py.
@@ -15,7 +14,6 @@ import math
 from collections.abc import Mapping
 from typing import Any
 
-from scripts.agents.human_review_gate import assert_recommendation_publishable
 from scripts.business_time import business_now
 
 MAX_SINGLE_TICKET_MULTIPLE = 50
@@ -173,45 +171,6 @@ def store_model_prediction(
 
 
 # ---------------------------------------------------------------------------
-# model_committee_votes
-# ---------------------------------------------------------------------------
-
-
-def store_committee_vote(conn: Any, vote: dict) -> int | None:
-    """Insert a committee vote row. Returns the new id."""
-    sql = """
-        INSERT INTO model_committee_votes (
-            match_id, play_type, option_code, prediction_time,
-            model_version_id, model_name,
-            model_probability, vote_direction, vote_weight, created_at
-        ) VALUES (
-            %(match_id)s, %(play_type)s, %(option_code)s, %(prediction_time)s,
-            %(model_version_id)s, %(model_name)s,
-            %(model_probability)s, %(vote_direction)s, %(vote_weight)s, now()
-        )
-        RETURNING id
-    """
-    with conn.cursor() as cur:
-        cur.execute(
-            sql,
-            {
-                "match_id": vote["match_id"],
-                "play_type": vote["play_type"],
-                "option_code": vote["option_code"],
-                "prediction_time": vote.get("prediction_time", _now()),
-                "model_version_id": vote.get("model_version_id"),
-                "model_name": vote["model_name"],
-                "model_probability": vote.get("model_probability"),
-                "vote_direction": vote.get("vote_direction"),
-                "vote_weight": vote.get("vote_weight", 1.0),
-            },
-        )
-        row = cur.fetchone()
-    conn.commit()
-    return row[0] if row else None
-
-
-# ---------------------------------------------------------------------------
 # simulation_tickets + simulation_ticket_items
 # ---------------------------------------------------------------------------
 
@@ -221,37 +180,22 @@ def store_simulation_ticket(
     ticket: dict,
     items: list[dict],
     *,
-    budget_plan_id: int | None = None,
-    commit: bool = True,
-) -> int | None:
-    """Insert a ticket and its items, optionally inside a caller-owned transaction."""
-    if not items:
-        if commit:
-            conn.rollback()
-        return None
-    try:
-        multiple = int(ticket.get("multiple", 1))
-    except TypeError, ValueError:
-        if commit:
-            conn.rollback()
-        return None
-    if not 1 <= multiple <= MAX_SINGLE_TICKET_MULTIPLE:
-        if commit:
-            conn.rollback()
-        return None
-
+    budget_plan_id: int,
+) -> int:
+    """Write only official virtual picks inside the locked daily transaction."""
+    multiple = ticket["multiple"]
+    if not isinstance(multiple, int) or not 1 <= multiple <= MAX_SINGLE_TICKET_MULTIPLE:
+        raise ValueError("推荐票倍数无效")
+    if (
+        not budget_plan_id
+        or not items
+        or any(
+            not item.get("odds_snapshot_id") or item.get("odds_source") != "official"
+            for item in items
+        )
+    ):
+        raise ValueError("缺少预算或官方赔率证据")
     with conn.cursor() as cur:
-        # 1. Get today's budget plan
-        if budget_plan_id is None:
-            cur.execute(
-                """SELECT id FROM daily_budget_plans
-                   WHERE plan_date = timezone('Asia/Shanghai', NOW())::date
-                   LIMIT 1"""
-            )
-            plan_row = cur.fetchone()
-            budget_plan_id = plan_row[0] if plan_row else None
-
-        # 2. Insert ticket
         cur.execute(
             """
             INSERT INTO simulation_tickets (
@@ -266,29 +210,15 @@ def store_simulation_ticket(
             RETURNING id
             """,
             {
+                **ticket,
                 "budget_plan_id": budget_plan_id,
-                "strategy_pool": ticket.get("strategy_pool", "main"),
-                "ticket_type": ticket.get("ticket_type", "single"),
-                "pass_type": ticket.get("pass_type", "single"),
-                "suggested_stake": ticket["suggested_stake"],
-                "multiple": multiple,
-                "estimated_return": ticket.get("estimated_return"),
-                "max_return": ticket.get("max_return"),
-                "expected_value": ticket.get("expected_value"),
-                "risk_level": ticket.get("risk_level", "medium"),
-                "ticket_status": ticket.get("ticket_status", "generated"),
-                "bet_count": ticket.get("bet_count", 1),
-                "rule_metadata": json.dumps(ticket.get("rule_metadata", {}), ensure_ascii=False),
+                "rule_metadata": json.dumps(ticket["rule_metadata"], ensure_ascii=False),
             },
         )
         row = cur.fetchone()
         if not row:
-            if commit:
-                conn.rollback()
-            return None
+            raise RuntimeError("Agent 虚拟推荐票写入失败")
         ticket_id = row[0]
-
-        # 3. Insert ticket items
         for item in items:
             cur.execute(
                 """
@@ -304,44 +234,6 @@ def store_simulation_ticket(
                     %(ev)s, %(confidence_score)s, %(risk_score)s, %(odds_source)s, now()
                 )
                 """,
-                {
-                    "ticket_id": ticket_id,
-                    "match_id": item["match_id"],
-                    "odds_snapshot_id": item.get("odds_snapshot_id"),
-                    "model_prediction_id": item.get("model_prediction_id"),
-                    "feature_snapshot_id": item.get("feature_snapshot_id"),
-                    "play_type": item["play_type"],
-                    "option_code": item["option_code"],
-                    "option_name": item.get("option_name", item["option_code"]),
-                    "sp_value": item["sp_value"],
-                    "model_probability": item.get("model_probability"),
-                    "market_probability": item.get("market_probability"),
-                    "ev": item.get("ev"),
-                    "confidence_score": item.get("confidence_score"),
-                    "risk_score": item.get("risk_score"),
-                    "odds_source": item.get(
-                        "odds_source",
-                        "official" if item.get("odds_snapshot_id") else "synthetic_model",
-                    ),
-                },
+                {**item, "ticket_id": ticket_id},
             )
-
-    if commit:
-        conn.commit()
     return ticket_id
-
-
-def activate_simulation_ticket(conn: Any, ticket_id: int, review_status: str | None) -> bool:
-    """Activate a generated ticket only after Risk/human approval."""
-    assert_recommendation_publishable(review_status)
-    with conn.cursor() as cur:
-        cur.execute(
-            """UPDATE simulation_tickets
-               SET ticket_status = 'activated'
-               WHERE id = %s AND ticket_status = 'generated'
-               RETURNING id""",
-            (ticket_id,),
-        )
-        row = cur.fetchone()
-    conn.commit()
-    return bool(row)

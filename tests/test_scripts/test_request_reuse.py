@@ -501,13 +501,6 @@ def test_invalid_reuse_configuration_never_silently_sends(redis, monkeypatch, ch
     "provider,url,payload",
     [
         ("api_football", URL, {"errors": [], "response": []}),
-        ("newsapi", "https://newsapi.org/v2/everything", {"status": "ok", "articles": []}),
-        ("gnews", "https://gnews.io/api/v4/search", {"articles": []}),
-        (
-            "guardian",
-            "https://content.guardianapis.com/search",
-            {"response": {"status": "ok", "results": []}},
-        ),
     ],
 )
 def test_all_provider_success_envelopes_reuse_empty_results_without_reclassification(
@@ -605,14 +598,13 @@ def test_failed_publish_never_falls_back_to_another_http(redis):
     assert redis.pttl(reuse.key(URL)) == -1
 
 
-@pytest.mark.parametrize("provider", ["api_football", "newsapi", "gnews", "guardian"])
+@pytest.mark.parametrize("provider", ["api_football"])
 def test_existing_adapter_factories_share_cache_without_parser_rewrite(
     redis, monkeypatch, provider
 ):
     from dataclasses import asdict
 
     from scripts.api_football_client import ApiFootballClient
-    from scripts.news_intelligence_clients import GNewsClient, GuardianClient, NewsApiClient
 
     ledger = ledger_for(redis, provider=provider)
     config = {
@@ -629,27 +621,16 @@ def test_existing_adapter_factories_share_cache_without_parser_rewrite(
     monkeypatch.setenv("REDIS_URL", os.environ["FQP_QUOTA_TEST_REDIS_URL"])
     payloads = {
         "api_football": {"errors": [], "response": []},
-        "newsapi": {"status": "ok", "articles": []},
-        "gnews": {"articles": []},
-        "guardian": {"response": {"status": "ok", "results": []}},
     }
     with httpx.Client(
         transport=httpx.MockTransport(lambda req: httpx.Response(200, json=payloads[provider]))
     ) as http:
         classes = {
             "api_football": ApiFootballClient,
-            "newsapi": NewsApiClient,
-            "gnews": GNewsClient,
-            "guardian": GuardianClient,
         }
         client = classes[provider](SECRET, client=http)
         try:
-            request = (
-                (lambda: client.get_fixtures(fixture_id=10))
-                if provider == "api_football"
-                else (lambda: client.search("Team"))
-            )
-            assert request() == request() == []
+            assert client.get_fixtures(fixture_id=10) == client.get_fixtures(fixture_id=10) == []
             assert client._transport.total_sends == 1
             assert client._transport.last_request_meta["reuse_status"] == "cache_hit"
         finally:

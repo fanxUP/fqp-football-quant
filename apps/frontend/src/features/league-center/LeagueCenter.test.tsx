@@ -111,6 +111,27 @@ describe('LeagueCenter integration (isolated fixed samples only)', () => {
     await waitFor(() => expect(s.fixtures).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'postponed', offset: 0 })));
     expect(window.location.hash).toContain('status=postponed');
   });
+  it.each([
+    ['test-batch-1', 5, '主场胜率比客场高 40.0 个百分点'],
+    ['older', 5, '无法确认来自当前同一批次'],
+    ['test-batch-1', 4, '不足 5 场'],
+  ] as const)('checks venue batches and sample sizes (%s, %i)', async (batchId, played, message) => {
+    const s = source();
+    const data = structuredClone(season);
+    const row = data.standings.all!.rows[1];
+    row.form = ['W', 'D', 'L', 'L', 'L'];
+    data.standings.home = { evidence, rows: [{ ...row, played: 5, won: 3, drawn: 1, lost: 1 }] };
+    data.standings.away = { evidence: { ...evidence, batchId }, rows: [{ ...row, played, won: 1, drawn: 1, lost: played - 2 }] };
+    vi.mocked(s.season).mockResolvedValue(data);
+    vi.mocked(s.fixtures).mockResolvedValue({ ...fixtures, rows: [{ ...fixtures.rows[1], homeGoals: 2 }] });
+    render(<Harness dataSource={s} />);
+    fireEvent.click(await screen.findByRole('button', { name: '查看球队 测试客队' }));
+    expect(await screen.findByText('客场 · 负')).toBeVisible();
+    expect(screen.getByText(/连续 3 场失利/)).toBeVisible();
+    expect(screen.getByText(new RegExp(message))).toBeVisible();
+    if (batchId === 'older' || played < 5) expect(screen.queryByText(/个百分点/)).toBeNull();
+  });
+
   it('opens the same-season team subview and scopes the fixture request', async () => {
     const s = source(); render(<Harness dataSource={s} />);
     await screen.findByRole('button', { name: '查看球队 测试主队' });
@@ -118,6 +139,9 @@ describe('LeagueCenter integration (isolated fixed samples only)', () => {
     expect(await screen.findByText('教练待接入')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '测试主队' })).toBeInTheDocument();
     await waitFor(() => expect(s.fixtures).toHaveBeenLastCalledWith(expect.objectContaining({ teamId: 1 })));
+    expect(await screen.findByText('主场 · 平')).toBeVisible();
+    expect(screen.getByText('近 1 场 · 0 胜 1 平 0 负')).toBeVisible();
+    expect(screen.getByText(/主场或客场战绩不完整/)).toBeVisible();
     expect(window.location.hash).toContain('team_id=1');
     fireEvent.click(screen.getByRole('button', { name: '返回球队列表' }));
     expect(screen.getByRole('button', { name: '查看球队 测试客队' })).toBeInTheDocument();

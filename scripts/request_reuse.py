@@ -234,17 +234,6 @@ class RedisRequestReuse:
         provider = self._ledger.policy.provider
         if provider == "api_football":
             valid = not payload.get("errors") and isinstance(payload.get("response"), (list, dict))
-        elif provider == "newsapi":
-            valid = payload.get("status") == "ok" and isinstance(payload.get("articles"), list)
-        elif provider == "gnews":
-            valid = not payload.get("errors") and isinstance(payload.get("articles"), list)
-        elif provider == "guardian":
-            body = payload.get("response")
-            valid = (
-                isinstance(body, dict)
-                and body.get("status") == "ok"
-                and isinstance(body.get("results"), list)
-            )
         else:
             valid = False
         if not valid:

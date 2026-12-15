@@ -1,7 +1,7 @@
 import type { BetSlipItem, BettingMatch, BettingOddsOption } from '../../core/types';
 import type { SportteryPlayType } from '../../core/bettingRules';
-import { optionLabel, playTypeLabel } from '../../shared/constants';
-import { displayOption, formatPassTypes, optionAriaLabel, PLAY_LABELS, PLAY_TYPES, selectionKey } from './model';
+import { playTypeLabel } from '../../shared/constants';
+import { displayOption, formatPassTypes, optionAriaLabel, PLAY_LABELS, PLAY_TYPES, slipOption, selectionKey } from './model';
 import ScoreOddsGrid from './ScoreOddsGrid';
 import { useLanguage } from '../../app/LanguageContext';
 
@@ -132,6 +132,7 @@ export function FilterDialog({ leagues, league, singleOnly, onLeague, onSingleOn
 }
 
 interface ConfirmationDialogProps {
+  real: boolean;
   selections: BetSlipItem[];
   passTypes: string[];
   multiple: number;
@@ -146,15 +147,16 @@ export function ConfirmationDialog(props: ConfirmationDialogProps) {
   const { translate } = useLanguage();
   return (
     <div className="sporttery-dialog-backdrop" role="presentation" onClick={props.onClose}>
-      <section className="sporttery-dialog" role="dialog" aria-modal="true" aria-label={translate('模拟投注明细')} onClick={(event) => event.stopPropagation()}>
-        <header><h2>{translate('模拟投注明细')}</h2><button type="button" onClick={props.onClose} aria-label={translate('关闭')}>×</button></header>
+      <section className="sporttery-dialog" role="dialog" aria-modal="true" aria-label={translate(props.real ? '实票记录明细' : '模拟投注明细')} onClick={(event) => event.stopPropagation()}>
+        <header><h2>{translate(props.real ? '实票记录明细' : '模拟投注明细')}</h2><button type="button" onClick={props.onClose} aria-label={translate('关闭')}>×</button></header>
         <div className="sporttery-confirm-body">
-          <p className="sporttery-saved">{translate('已保存到我的彩票')} · {props.ticketUid}</p>
+          <p className="sporttery-saved">{translate(props.real ? '已记录实票，计入实票盈亏' : '已保存模拟票，仅扣除虚拟余额')} · {props.ticketUid}</p>
           <p><strong>{new Set(props.selections.map((item) => item.match_id)).size} {translate('场')} / {props.selections.length} {translate('项')}</strong></p>
-          <ol>{props.selections.map((item) => <li key={selectionKey(item.match_id, item.play_type, item.option_code)}>{item.home_team} VS {item.away_team} {playTypeLabel(item.play_type)} {optionLabel(item.play_type, item.option_code)} @{item.sp_value.toFixed(2)}</li>)}</ol>
-          <p>{translate('过关方式')}：{formatPassTypes(props.passTypes)}<br />{translate('倍数')}：{props.multiple}{translate('倍')}<br />{translate('注数')}：{props.betCount}{translate('注')}<br />{translate('模拟金额')}：{props.stake.toFixed(2)}{translate('元')}<br />{translate('理论最高奖金')}：{props.prize.toFixed(2)}{translate('元')}</p>
+          <ol>{props.selections.map((item) => <li key={selectionKey(item.match_id, item.play_type, item.option_code)}>{item.home_team} VS {item.away_team} {playTypeLabel(item.play_type)} {slipOption(item)} @{item.sp_value.toFixed(2)}</li>)}</ol>
+          <p>{translate('过关方式')}：{formatPassTypes(props.passTypes)}<br />{translate('倍数')}：{props.multiple}{translate('倍')}<br />{translate('注数')}：{props.betCount}{translate('注')}<br />{translate(props.real ? '实票金额' : '模拟金额')}：{props.stake.toFixed(2)}{translate('元')}<br />{translate('理论最高奖金')}：{props.prize.toFixed(2)}{translate('元')}</p>
+          <a href="#/betting?tab=tickets" onClick={props.onClose}>查看票单记录</a>
         </div>
-        <button type="button" className="sporttery-dialog-close" onClick={props.onClose}>{translate('完成')}</button>
+        <button autoFocus type="button" className="sporttery-dialog-close" onClick={props.onClose}>{translate('完成')}</button>
       </section>
     </div>
   );

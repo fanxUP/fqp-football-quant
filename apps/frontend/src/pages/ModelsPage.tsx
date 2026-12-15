@@ -4,14 +4,8 @@ import { api } from '../core/apiClient';
 import type { EvalModelSummary, ModelPerformanceHistory, Prediction, PredictionSummary, PredictionSummaryMeta } from '../core/types';
 import { ApiError } from '../core/types';
 import PageHeader from '../shared/components/PageHeader';
-import Card from '../shared/components/Card';
-import DataTable, { type Column } from '../shared/components/DataTable';
-import ErrorState from '../shared/components/ErrorState';
-import { modelNameLabel, optionLabel, playTypeLabel } from '../shared/constants';
-import TeamName from '../shared/components/TeamName';
 import ModelPerformanceCharts from '../visualization/ModelPerformanceCharts';
 import PredictionModelOverviewPanel from './PredictionModelOverviewPanel';
-import ModelPredictionGroups from './ModelPredictionGroups';
 import ModelDiagnosticsPanel from './models/ModelDiagnosticsPanel';
 import ModelEvaluationPanel from './models/ModelEvaluationPanel';
 import ModelPerformanceToolbar from './models/ModelPerformanceToolbar';
@@ -47,7 +41,6 @@ function summaryStatusText(meta: PredictionSummaryMeta | null, summary: Predicti
 
 export default function ModelsPage() {
   const { translate } = useLanguage();
-  const [predictions, setPredictions] = useState<Prediction[]>([]);
   const [summary, setSummary] = useState<PredictionSummary | null>(null);
   const [summaryMeta, setSummaryMeta] = useState<PredictionSummaryMeta | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
@@ -57,23 +50,13 @@ export default function ModelsPage() {
   const [performanceHistory, setPerformanceHistory] = useState<ModelPerformanceHistory>(EMPTY_HISTORY);
   const [days, setDays] = useState(365);
   const [playType, setPlayType] = useState<PerformancePlayType>('spf');
-  const [selectedModels, setSelectedModels] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [manualSelection, setSelectedModels] = useState<string[]>([]);
   const [evalLoading, setEvalLoading] = useState(true);
   const [historyLoading, setHistoryLoading] = useState(true);
-  const predictionPending = useRef(false);
   const research = useManualEvidence(async () => checkedResearchPredictions(await api.researchPredictions()));
-  const [error, setError] = useState<string | null>(null);
   const [evalError, setEvalError] = useState<string | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
 
-  const loadPredictions = useCallback(() => {
-    if (predictionPending.current) return;
-    predictionPending.current = true;
-    setLoading(true); setError(null);
-    api.predictions({ limit: 200, include_summary: false }).then((response) => { if (!Array.isArray(response.predictions) || response.predictions.length > 200 || new Set(response.predictions.map(row => row?.id)).size !== response.predictions.length || response.predictions.some(row => !row || !Number.isSafeInteger(row.id) || row.id <= 0 || !Number.isSafeInteger(row.match_id) || row.match_id <= 0 || [row.model_name, row.play_type, row.option_code, row.predict_time, row.home_team, row.away_team].some(value => typeof value !== 'string') || [row.raw_model_probability, row.model_probability, row.market_probability, row.fair_odds, row.ev, row.confidence].some(value => value !== null && (typeof value !== 'number' || !Number.isFinite(value))))) throw new ApiError(502, '预测记录身份、范围或指标格式不正确');
-      setPredictions(response.predictions); }).catch((reason) => setError(reason instanceof ApiError ? reason.message : '预测数据加载失败')).finally(() => { predictionPending.current = false; setLoading(false); });
-  }, []);
   const loadSummary = useCallback(() => {
     if (summaryPending.current) return;
     summaryPending.current = true;
@@ -112,61 +95,70 @@ export default function ModelsPage() {
     setEvalLoading(true); setEvalError(null);
     api.analysis.evaluationSummary().then((response) => setEvalModels(response.status === 'ok' ? response.models : [])).catch(() => setEvalError('评估指标加载失败，请稍后重试')).finally(() => setEvalLoading(false));
   }, []);
+  const historyRequest = useRef(0);
   const loadHistory = useCallback(() => {
+    const request = ++historyRequest.current;
     setHistoryLoading(true); setHistoryError(null);
-    api.analysis.performanceHistory({ window: 20, days }).then(setPerformanceHistory).catch((reason) => setHistoryError(reason instanceof ApiError ? reason.message : '模型曲线加载失败')).finally(() => setHistoryLoading(false));
+    api.analysis.performanceHistory({ window: 20, days }).then((history) => {
+      if (request === historyRequest.current) setPerformanceHistory(history);
+    }).catch((reason) => {
+      if (request === historyRequest.current) setHistoryError(reason instanceof ApiError ? reason.message : '模型曲线加载失败');
+    }).finally(() => {
+      if (request === historyRequest.current) setHistoryLoading(false);
+    });
   }, [days]);
 
-  useEffect(() => { loadPredictions(); loadEvaluation(); }, [loadEvaluation, loadPredictions]);
+  useEffect(() => { loadEvaluation(); }, [loadEvaluation]);
   useEffect(() => { loadHistory(); }, [loadHistory]);
 
+  const predictions = research.data ?? EMPTY_RESEARCH;
   const modelNames = useMemo(() => [...new Set([
     ...evalModels.map((model) => model.model_name),
     ...performanceHistory.samples.map((sample) => sample.model_name),
     ...predictions.map((prediction) => prediction.model_name),
   ])], [evalModels, performanceHistory.samples, predictions]);
 
-  useEffect(() => {
-    if (selectedModels.length > 0 || modelNames.length === 0) return;
-    const ranked = performanceHistory.samples.filter((sample) => sample.play_type === 'spf').sort((left, right) => right.total_samples - left.total_samples).map((sample) => sample.model_name);
-    const defaults = [...new Set(['market_baseline', ...ranked])].filter((model) => modelNames.includes(model)).slice(0, 5);
-    setSelectedModels(defaults.length > 0 ? defaults : modelNames.slice(0, 5));
-  }, [modelNames, performanceHistory.samples, selectedModels.length]);
-
-  const columns: Column<Prediction>[] = [
-    { key: 'model_name', title: translate('模型'), render: (value) => modelNameLabel(String(value)) },
-    { key: 'home_team', title: translate('主队'), width: '120px', render: (value) => <TeamName name={String(value)} /> },
-    { key: 'away_team', title: translate('客队'), width: '120px', render: (value) => <TeamName name={String(value)} /> },
-    { key: 'play_type', title: translate('玩法'), width: '80px', render: (value) => playTypeLabel(String(value)) },
-    { key: 'option_code', title: translate('选项'), width: '60px', render: (value, row) => optionLabel(row.play_type, String(value)) },
-    { key: 'raw_model_probability', title: translate('原始概率'), render: (value) => value == null ? '—' : `${(Number(value) * 100).toFixed(1)}%` },
-    { key: 'model_probability', title: translate('最终概率'), render: (value, row) => value == null ? '—' : <span>{(Number(value) * 100).toFixed(1)}%{row.feature_adjusted && <small className="model-feature-adjusted">{translate('特征已修正')}</small>}</span> },
-    { key: 'market_probability', title: translate('市场概率'), render: (value) => value == null ? '—' : `${(Number(value) * 100).toFixed(1)}%` },
-    { key: 'ev', title: 'EV', render: (value) => value == null ? '—' : <span className={`fqp-mono model-ev ${Number(value) >= 0 ? 'is-positive' : 'is-negative'}`}>{Number(value) >= 0 ? '+' : ''}{Number(value).toFixed(4)}</span> },
-    { key: 'confidence', title: translate('置信度'), render: (value) => value == null ? '—' : `${(Number(value) * 100).toFixed(0)}%` },
-    { key: 'predict_time', title: translate('预测时间'), render: (value) => String(value).replace('T', ' ').slice(0, 19) },
-  ];
+  const selectedModels = useMemo(() => {
+    if (manualSelection.length) return manualSelection;
+    const ranked = performanceHistory.samples
+      .filter(sample => sample.play_type === playType)
+      .sort((left, right) => right.total_samples - left.total_samples)
+      .map(sample => sample.model_name);
+    const candidates = ranked.length ? ranked : modelNames;
+    return [...new Set(['market_baseline', ...candidates])]
+      .filter(model => candidates.includes(model)).slice(0, 5);
+  }, [manualSelection, modelNames, performanceHistory.samples, playType]);
 
   return (
     <div className="models-page">
-      <PageHeader title="模型表现" subtitle="按独立比赛评估模型，正式结论与小样本观察严格分区" />
-      <ModelResearchPanel predictions={research.data ?? EMPTY_RESEARCH} loading={research.loading} error={research.error} receivedAt={research.receivedAt} onRefresh={research.refresh} />
+      <PageHeader title="模型表现" subtitle="先看胜平负预测与市场相比谁的误差更小，再按玩法查看近期命中率。" />
+      <details className="metric-guide">
+        <summary>命中率、概率误差和回报率有什么区别？</summary>
+        <p>命中率看猜对了多少。Brier 和 Log Loss 衡量概率预测的误差，同一批比赛中数值越低越好。Log Loss 对过于自信的错误惩罚更大。</p>
+        <p>回报率（ROI）是净收益占投入的比例。命中率高也可能亏损。要看收益和资金从高点跌了多少，请查看历史回测。</p>
+      </details>
+      <ModelEvaluationPanel models={evalModels} loading={evalLoading} error={evalError} onRetry={loadEvaluation}
+        history={!historyLoading && !historyError && performanceHistory.days === days ? performanceHistory : undefined}
+        days={days} historyLoading={historyLoading} />
+      <section aria-label={translate('近期命中率')}>
+      <h2 className="models-page-section-title">{translate('近期命中率')}</h2>
+      <ModelPerformanceToolbar days={days} modelNames={modelNames} selectedModels={selectedModels} onDaysChange={setDays} onSelectedModelsChange={setSelectedModels} />
+      {!historyLoading && !historyError && performanceHistory.stale && <p role="status">模型曲线显示上次完成的数据，正在等待更新。{performanceHistory.refreshedAt ? `摘要更新时间：${new Date(performanceHistory.refreshedAt).toLocaleString('zh-CN', { hour12: false })}` : ''}</p>}
+      <ModelPerformanceCharts points={performanceHistory.points} samples={performanceHistory.samples} days={performanceHistory.days} modelNames={modelNames} selectedModels={selectedModels} playType={playType} window={performanceHistory.window} loading={historyLoading} error={historyError} onRetry={loadHistory} onPlayTypeChange={setPlayType} />
+      </section>
+      <ModelDiagnosticsPanel modelNames={modelNames} source={{
+        history: !historyLoading && performanceHistory.days === days ? performanceHistory : undefined,
+        error: historyError !== null || (!historyLoading && performanceHistory.days !== days),
+        retry: loadHistory,
+      }} />
+      <PredictionModelOverviewPanel />
       <section aria-label="全量预测统计">
         <button type="button" className="fqp-btn fqp-btn-secondary" onClick={loadSummary} disabled={summaryLoading}>加载全量预测统计</button>
         <p role="status" aria-atomic="true">{summaryStatusText(summaryMeta, summary)} 刷新最近研究记录不会更新此统计。</p>
         {summaryError && <p role="alert">{summaryError}{summary ? '；保留上次成功的全量统计。' : '；尚无成功统计，指标显示未知。'}</p>}
         <ModelStats summary={summary} loading={summaryLoading && summary === null} />
       </section>
-      <ModelPerformanceToolbar days={days} modelNames={modelNames} selectedModels={selectedModels} onDaysChange={setDays} onSelectedModelsChange={setSelectedModels} />
-      <ModelEvaluationPanel models={evalModels} loading={evalLoading} error={evalError} onRetry={loadEvaluation} />
-      {performanceHistory.stale && <p role="status">模型曲线显示上次完成的数据，正在等待更新。{performanceHistory.refreshedAt ? `摘要更新时间：${new Date(performanceHistory.refreshedAt).toLocaleString('zh-CN', { hour12: false })}` : ''}</p>}
-      <ModelPerformanceCharts points={performanceHistory.points} samples={performanceHistory.samples} days={performanceHistory.days} modelNames={modelNames} selectedModels={selectedModels} playType={playType} window={performanceHistory.window} loading={historyLoading} error={historyError} onRetry={loadHistory} onPlayTypeChange={setPlayType} />
-      <ModelDiagnosticsPanel modelNames={modelNames} />
-      <PredictionModelOverviewPanel />
-      <section aria-labelledby="model-prediction-details-title">
-        <h2 id="model-prediction-details-title" className="models-page-section-title">{translate('预测明细')}</h2>
-        {error ? <ErrorState message={error} onRetry={loadPredictions} /> : <Card className="model-prediction-table-card">{loading ? <DataTable columns={columns} rows={[]} loading /> : <ModelPredictionGroups columns={columns} predictions={predictions} />}</Card>}
-      </section>
+      <ModelResearchPanel predictions={predictions} loading={research.loading} error={research.error} receivedAt={research.receivedAt} onRefresh={research.refresh} />
     </div>
   );
 }

@@ -1,11 +1,11 @@
 from contextlib import contextmanager
-from pathlib import Path
-from unittest.mock import MagicMock
 
 from scripts.jobs.generate_periodic_reviews import (
     _aggregate_review_rows,
     _load_completed_daily_snapshots,
+    _settled_stake,
 )
+from scripts.review_generator import monthly_summary
 
 
 def test_periodic_review_loads_only_completed_daily_snapshots() -> None:
@@ -43,7 +43,7 @@ def test_periodic_review_loads_only_completed_daily_snapshots() -> None:
     assert snapshots == [{"periodKey": "2026-08-09", "researchMetrics": {"matchCount": 2}}]
 
 
-def test_periodic_review_uses_weighted_roi_and_true_drawdown():
+def test_periodic_review_uses_true_drawdown():
     aggregate = _aggregate_review_rows(
         [
             ("2026-07-04", 100, 140, 40),
@@ -55,7 +55,7 @@ def test_periodic_review_uses_weighted_roi_and_true_drawdown():
 
     assert aggregate["total_stake"] == 220.0
     assert aggregate["profit_loss"] == 50.0
-    assert aggregate["roi"] == 0.2273
+    assert "roi" not in aggregate
     assert aggregate["max_drawdown"] == 20.0
     assert aggregate["losing_days_count"] == 2
     assert aggregate["longest_losing_streak"] == 2
@@ -64,22 +64,14 @@ def test_periodic_review_uses_weighted_roi_and_true_drawdown():
 def test_periodic_review_handles_no_stake_without_fake_roi():
     aggregate = _aggregate_review_rows([])
 
-    assert aggregate["roi"] == 0.0
+    assert "roi" not in aggregate
     assert aggregate["max_drawdown"] == 0.0
 
 
-def test_periodic_reviews_generate_weekly_and_monthly_upset_reports():
-    source = Path("scripts/jobs/generate_periodic_reviews.py").read_text()
-
-    assert 'report_type="weekly"' in source
-    assert 'report_type="monthly"' in source
-
-
-def test_periodic_reviews_request_one_automatic_interpretation_per_completed_period():
-    source = Path("scripts/jobs/generate_periodic_reviews.py").read_text()
-
-    assert 'source_type="post_weekly"' in source
-    assert 'source_type="post_monthly"' in source
+def test_monthly_summary_displays_an_evaluated_zero_calibration_error():
+    assert "模型校准分 0.000" in monthly_summary(
+        {"model_calibration_score": 0.0, "profit_loss": 0, "max_drawdown": 0}
+    )
 
 
 def test_weekly_review_defers_without_writing_business_review(monkeypatch) -> None:
@@ -155,8 +147,6 @@ def test_monthly_review_does_not_overwrite_completed_snapshot(monkeypatch) -> No
         "has_completed_report_generation_run",
         lambda *_args, **_kwargs: True,
     )
-    retry = MagicMock(return_value={"status": "skipped", "reason": "retry_cooldown"})
-    monkeypatch.setattr(generate_periodic_reviews, "retry_completed_report_interpretation", retry)
     monkeypatch.setattr(
         generate_periodic_reviews,
         "upsert_monthly_review",
@@ -172,4 +162,13 @@ def test_monthly_review_does_not_overwrite_completed_snapshot(monkeypatch) -> No
         "month": "2026-07",
         "reason": "already_completed",
     }
-    retry.assert_called_once()
+
+
+def test_periodic_stake_requires_complete_matching_frozen_dates():
+    rows = [("2026-10-01", 100, 15, 5)]
+    day = {"periodKey": "2026-10-01"}
+    assert _settled_stake(rows, [day]) is None
+    day["dailyReview"] = {"settledStake": 10}
+    assert _settled_stake(rows, [day]) == 10
+    assert _settled_stake(rows, [day, day]) is None
+    assert _settled_stake(rows, [dict(day, periodKey="2026-10-02")]) is None

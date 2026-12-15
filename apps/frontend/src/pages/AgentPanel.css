@@ -1,0 +1,17 @@
+.agent-summary, .agent-run { margin: 12px 0; line-height: 1.65; overflow-wrap: anywhere; }
+.agent-summary small, .agent-run small { display: block; color: var(--fqp-text-muted); font-size: 13px; }
+.agent-links { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.agent-links button { flex: 1 1 155px; padding: 10px; text-align: left; background: transparent; border: 1px solid var(--fqp-border-light); border-radius: 8px; font: inherit; color: inherit; cursor: pointer; }
+.agent-links button:hover { border-color: currentColor; }
+.agent-links b { display: block; font-size: 20px; }
+.agent-tabs.fqp-tabs { flex-wrap: wrap; }
+.agent-run > div:first-child, .agent-result ul { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.agent-run button { margin-left: auto; min-height: 40px; }
+.agent-run p { margin: 8px 0; }
+.agent-run a { color: inherit; text-decoration: underline; }
+.agent-result ul { list-style: none; padding: 0; }
+.agent-result li { border: 1px solid var(--fqp-border-light); padding: 6px 12px; border-radius: 6px; }
+
+@media (max-width: 600px) {
+  .agent-links button { flex-basis: 100%; display: flex; align-items: center; justify-content: space-between; }
+}

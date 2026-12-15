@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TypedDict
 
-CATALOG_VERSION = "2026-12-11"
+CATALOG_VERSION = "2026-12-15"
 
 
 class LocalizedText(TypedDict):
@@ -113,7 +113,7 @@ MODEL_CATALOG: dict[str, ModelMetadata] = {
             "Estimates team strength, rating deviation and volatility.",
         ),
         BASE_OUTPUT,
-        ("每日更新。", "Updates daily."),
+        ("已退役，仅供历史查询。", "Retired. Historical records only."),
         ("双方各至少 8 场历史。", "Requires at least eight matches per team."),
         SHADOW_ROLE,
         "shadow",
@@ -125,7 +125,7 @@ MODEL_CATALOG: dict[str, ModelMetadata] = {
             "Adds a shared-goal component to model score correlation.",
         ),
         BASE_OUTPUT,
-        ("每周重估。", "Refitted weekly."),
+        ("已退役，仅供历史查询。", "Retired. Historical records only."),
         ("依赖已收敛的 Poisson 参数。", "Requires converged Poisson parameters."),
         SHADOW_ROLE,
         "shadow",
@@ -137,7 +137,7 @@ MODEL_CATALOG: dict[str, ModelMetadata] = {
             "Shrinks recent results to reduce small-sample extremes.",
         ),
         BASE_OUTPUT,
-        ("每次赛前读取最新已结算赛果。", "Reads the latest settled results before each match."),
+        ("已退役，仅供历史查询。", "Retired. Historical records only."),
         ("双方各至少 6 场历史。", "Requires at least six matches per team."),
         SHADOW_ROLE,
         "shadow",
@@ -152,7 +152,7 @@ MODEL_CATALOG: dict[str, ModelMetadata] = {
             "胜平负、比分、总进球和半全场概率。",
             "1X2, score, total-goals and half/full-time probabilities.",
         ),
-        ("每日重估。", "Refitted daily."),
+        ("已退役，仅供历史查询。", "Retired. Historical records only."),
         ("至少 100 场已结算比赛。", "Requires at least 100 settled matches."),
         SHADOW_ROLE,
         "shadow",

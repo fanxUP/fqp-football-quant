@@ -157,7 +157,8 @@ def test_simulator_matches_filters_to_future_sellable_statuses(client):
     assert "sale_status = 'selling'" in sql
     assert "LOWER(COALESCE(m.match_status, '')) IN ('scheduled', 'selling', 'not_started')" in sql
     assert "m.kickoff_time > %(now)s" in sql
-    assert "(m.sale_stop_time IS NULL OR m.sale_stop_time > %(now)s)" in sql
+    assert "m.sale_stop_time > %(now)s" in sql
+    assert "m.sale_stop_time IS NULL" in sql
     assert "m.updated_at BETWEEN %(status_since)s AND %(utc_now)s" in sql
     assert "m.raw_json->>'sellStatus' = '1'" in sql
     params = cursor.execute.call_args_list[0].args[1]
@@ -187,10 +188,10 @@ def test_simulator_matches_without_cutoff_require_fresh_official_status_and_odds
     assert [match["match_num_str"] for match in response.json()["matches"]] == ["周日001"]
     assert response.json()["matches"][0]["odds"]["spf"]["is_single_allowed"] is True
     odds_sql, params = cursor.execute.call_args_list[1].args
-    assert "s.snapshot_time BETWEEN %(odds_since)s AND %(now)s" in odds_sql
+    assert "odds.snapshot_time BETWEEN %(now)s - interval '2100 seconds' AND %(now)s" in odds_sql
     assert "pool->>'poolStatus' = 'Selling'" in odds_sql
     assert "jsonb_path_exists" in odds_sql
-    assert params["odds_since"] == datetime(2026, 7, 18, 11, 25)
+    assert params["now"] == datetime(2026, 7, 18, 12, 0)
 
 
 def test_pool_capabilities_support_current_sporttery_field_names():

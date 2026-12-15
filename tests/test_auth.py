@@ -87,7 +87,7 @@ class TestAuthEndpoints:
         with patch.dict(os.environ, {"FQP_AUTH_MODE": "session"}, clear=False):
             transport = ASGITransport(app=app)
             async with AsyncClient(transport=transport, base_url="http://test") as ac:
-                resp = await ac.get("/api/modules")
+                resp = await ac.get("/api/agent-summary")
                 assert resp.status_code == 401
                 assert resp.json()["detail"] == "未登录"
 
@@ -205,7 +205,7 @@ class TestAuthEndpoints:
                 base_url="http://test",
                 cookies={auth.COOKIE_NAME: "stale-session"},
             ) as ac:
-                response = await ac.get("/api/modules")
+                response = await ac.get("/api/agent-summary")
 
         assert response.status_code == 401
         redis.expire.assert_not_awaited()

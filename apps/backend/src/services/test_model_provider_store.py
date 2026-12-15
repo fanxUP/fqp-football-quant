@@ -166,10 +166,9 @@ def test_agent_binding_exposes_provider_test_status() -> None:
     assert review_binding["providerTestStatus"] == "passed"
 
 
-def test_interpretation_agents_are_independently_bindable() -> None:
-    assert AGENT_MODEL_OPTIONS["pre_match_interpretation_agent"] == "赛前解读 Agent"
-    assert AGENT_MODEL_OPTIONS["post_match_report_agent"] == "自动赛后报告 Agent"
-    assert AGENT_MODEL_OPTIONS["news_extraction_agent"] == "新闻事件提取 Agent"
+def test_retired_interpretation_agents_are_not_bindable() -> None:
+    assert "pre_match_interpretation_agent" not in AGENT_MODEL_OPTIONS
+    assert "post_match_report_agent" not in AGENT_MODEL_OPTIONS
     assert "post_match_review_agent" not in AGENT_MODEL_OPTIONS
 
 

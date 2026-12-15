@@ -8,29 +8,16 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from scripts.feature_adjustment import GoalRateAdjustment
 from scripts.jobs.run_model_prediction import (
-    _load_adaboost_shadow_probabilities,
-    _load_bayesian_form_probabilities,
-    _load_extra_trees_shadow_probabilities,
-    _load_hist_gradient_boosting_shadow_probabilities,
-    _load_knn_shadow_probabilities,
-    _load_lda_shadow_probabilities,
-    _load_logistic_shadow_probabilities,
-    _load_mlp_shadow_probabilities,
-    _load_trained_bivariate_shared_component,
     _load_trained_elo_probabilities,
-    _load_trained_glicko2_probabilities,
     _load_trained_goal_rates,
-    _load_trained_negative_binomial_dispersion,
-    _load_xgboost_shadow_probabilities,
     _now,
     _predict_match_play_type,
     _run_feature_inputs,
     _run_impl,
-    _safe_fair_odds,
     run,
 )
+from scripts.model_storage import safe_fair_odds as _safe_fair_odds
 from scripts.prediction_input_fence import PredictionInputFence
 
 
@@ -120,16 +107,6 @@ def legacy_input_fence():
         yield capture
 
 
-def test_xgboost_shadow_requires_a_verified_profile_before_predicting() -> None:
-    assert (
-        _load_xgboost_shadow_probabilities(
-            {"xgboost_shadow": {"rollout_mode": "shadow"}},
-            {"data_completeness_score": 0.9},
-        )
-        is None
-    )
-
-
 def test_fair_odds_omits_values_outside_database_precision() -> None:
     """A near-zero probability must not abort the whole scheduled batch."""
     assert _safe_fair_odds(0.5) == 2.0
@@ -157,165 +134,7 @@ def test_fair_odds_preserves_database_boundary_and_omits_nonfinite_values(
     assert _safe_fair_odds(probability) == expected
 
 
-def test_logistic_shadow_requires_a_verified_profile_before_predicting() -> None:
-    assert (
-        _load_logistic_shadow_probabilities(
-            {"logistic_shadow": {"rollout_mode": "shadow"}},
-            {"data_completeness_score": 0.9},
-        )
-        is None
-    )
-
-
-def test_extra_trees_shadow_requires_a_verified_profile_before_predicting() -> None:
-    assert (
-        _load_extra_trees_shadow_probabilities(
-            {"extra_trees_shadow": {"rollout_mode": "shadow"}},
-            {"data_completeness_score": 0.9},
-        )
-        is None
-    )
-
-
-def test_hist_gradient_boosting_shadow_requires_a_verified_profile_before_predicting() -> None:
-    assert (
-        _load_hist_gradient_boosting_shadow_probabilities(
-            {"hist_gradient_boosting_shadow": {"rollout_mode": "shadow"}},
-            {"data_completeness_score": 0.9},
-        )
-        is None
-    )
-
-
-def test_adaboost_shadow_requires_a_verified_profile_before_predicting() -> None:
-    assert (
-        _load_adaboost_shadow_probabilities(
-            {"adaboost_shadow": {"rollout_mode": "shadow"}},
-            {"data_completeness_score": 0.9},
-        )
-        is None
-    )
-
-
-def test_lda_shadow_requires_a_verified_profile_before_predicting() -> None:
-    assert (
-        _load_lda_shadow_probabilities(
-            {"lda_shadow": {"rollout_mode": "shadow"}},
-            {"data_completeness_score": 0.9},
-        )
-        is None
-    )
-
-
-def test_knn_shadow_requires_a_verified_profile_before_predicting() -> None:
-    assert (
-        _load_knn_shadow_probabilities(
-            {"knn_shadow": {"rollout_mode": "shadow"}},
-            {"data_completeness_score": 0.9},
-        )
-        is None
-    )
-
-
-def test_mlp_shadow_requires_a_verified_profile_before_predicting() -> None:
-    assert (
-        _load_mlp_shadow_probabilities(
-            {"mlp_shadow": {"rollout_mode": "shadow"}}, {"data_completeness_score": 0.9}
-        )
-        is None
-    )
-
-
-def test_bayesian_form_requires_both_teams_to_have_settled_history() -> None:
-    conn = MagicMock()
-    cursor = conn.cursor.return_value.__enter__.return_value
-    cursor.fetchall.return_value = [(1, "3")] * 6 + [(2, "0")] * 5
-
-    assert (
-        _load_bayesian_form_probabilities(conn, 101, {"home_team_id": 10, "away_team_id": 20})
-        is None
-    )
-    query = cursor.execute.call_args.args[0]
-    assert "m.kickoff_time < current_match.kickoff_time" in query
-    assert "r.result_status IN ('final', 'confirmed')" in query
-
-
-def test_xgboost_shadow_prediction_never_enters_committee_votes() -> None:
-    conn = MagicMock()
-    cursor = conn.cursor.return_value.__enter__.return_value
-    cursor.fetchall.side_effect = [
-        [
-            (11, "h", 2.1, "2026-08-09T13:00:00"),
-            (12, "d", 3.2, "2026-08-09T13:00:00"),
-            (13, "a", 3.6, "2026-08-09T13:00:00"),
-        ],
-        [],
-    ]
-
-    with (
-        patch(
-            "scripts.jobs.run_model_prediction._latest_feature_snapshot",
-            return_value={"id": 88, "home_team_id": 10, "away_team_id": 20},
-        ),
-        patch("scripts.jobs.run_model_prediction.store_derived_play_predictions", return_value=0),
-        patch(
-            "scripts.jobs.run_model_prediction._load_xgboost_shadow_probabilities",
-            return_value={"3": 0.52, "1": 0.28, "0": 0.20},
-        ),
-        patch("scripts.jobs.run_model_prediction.store_model_prediction") as store_prediction,
-        patch("scripts.jobs.run_model_prediction.store_committee_vote") as store_vote,
-    ):
-        _predict_match_play_type(
-            conn=conn,
-            mid=101,
-            home_team_name="主队",
-            away_team_name="客队",
-            play_type="spf",
-            active_models={"xgboost_shadow": 7},
-            rho=-0.08,
-            mle_rho=None,
-            predict_time="2026-08-09T14:00:00",
-            model_parameters={"xgboost_shadow": {"rollout_mode": "shadow"}},
-        )
-
-    stored = [call.args[1] for call in store_prediction.call_args_list]
-    assert len(stored) == 3
-    assert all(item["uncertainty_reason"]["xgboost_shadow_based"] is True for item in stored)
-    assert all(item["uncertainty_reason"]["model_independent"] is True for item in stored)
-    store_vote.assert_not_called()
-
-
-def test_bivariate_component_requires_converged_history_and_valid_goal_rates() -> None:
-    params = {
-        "bivariate_poisson": {
-            "shared_goal_component": 0.14,
-            "n_matches": 300,
-            "converged": True,
-        }
-    }
-    goal_rates = type("GoalRates", (), {"home_lambda": 1.4, "away_lambda": 1.0})()
-
-    assert _load_trained_bivariate_shared_component(params, goal_rates) == 0.14
-    params["bivariate_poisson"]["converged"] = False
-    assert _load_trained_bivariate_shared_component(params, goal_rates) is None
-
-
-def test_negative_binomial_shadow_requires_converged_history_and_goal_rates() -> None:
-    params = {
-        "negative_binomial_shadow": {
-            "dispersion": 0.7,
-            "n_matches": 240,
-            "converged": True,
-            "rollout_mode": "shadow",
-        }
-    }
-
-    assert _load_trained_negative_binomial_dispersion(params, object()) == 0.7
-    params["negative_binomial_shadow"]["converged"] = False
-    assert _load_trained_negative_binomial_dispersion(params, object()) is None
-
-
-def test_bivariate_shadow_prediction_never_enters_committee_votes() -> None:
+def test_retired_bivariate_with_stale_active_version_creates_no_predictions() -> None:
     conn = MagicMock()
     cursor = conn.cursor.return_value.__enter__.return_value
     cursor.fetchall.side_effect = [
@@ -350,8 +169,7 @@ def test_bivariate_shadow_prediction_never_enters_committee_votes() -> None:
             return_value={"id": 88, "home_team_id": 10, "away_team_id": 20},
         ),
         patch("scripts.jobs.run_model_prediction.store_derived_play_predictions", return_value=0),
-        patch("scripts.jobs.run_model_prediction.store_model_prediction") as store_prediction,
-        patch("scripts.jobs.run_model_prediction.store_committee_vote") as store_vote,
+        patch("scripts.derived_play_predictions.store_prediction_group") as store_prediction,
     ):
         _predict_match_play_type(
             conn=conn,
@@ -364,13 +182,10 @@ def test_bivariate_shadow_prediction_never_enters_committee_votes() -> None:
             mle_rho=None,
             predict_time="2026-08-09T14:00:00",
             model_parameters=parameters,
+            prediction_run_id="test-run",
         )
 
-    stored = [call.args[1] for call in store_prediction.call_args_list]
-    assert len(stored) == 3
-    assert all(item["uncertainty_reason"]["bivariate_poisson_based"] is True for item in stored)
-    assert all(item["uncertainty_reason"]["model_independent"] is True for item in stored)
-    store_vote.assert_not_called()
+    store_prediction.assert_not_called()
 
 
 def test_trained_maher_parameters_produce_independent_team_goal_rates() -> None:
@@ -453,21 +268,6 @@ def test_trained_elo_uses_snapshot_home_and_away_team_order() -> None:
     assert cursor.execute.call_args.args[1] == (10, 20)
 
 
-def test_glicko2_requires_sufficient_history_and_low_rating_deviation() -> None:
-    conn = MagicMock()
-    cursor = conn.cursor.return_value.__enter__.return_value
-    cursor.fetchall.return_value = [(1650, 80, 0.06, 12), (1500, 90, 0.06, 14)]
-
-    probabilities = _load_trained_glicko2_probabilities(
-        conn,
-        {"home_team_id": 10, "away_team_id": 20},
-    )
-
-    assert probabilities is not None
-    assert probabilities["3"] > probabilities["0"]
-    assert cursor.execute.call_args.args[1] == (10, 20)
-
-
 def _run_with_odds(
     odds_rows,
     output_group_counts=None,
@@ -481,8 +281,7 @@ def _run_with_odds(
     cursor.fetchone.return_value = None  # No eligible feature snapshot in this fixture.
 
     with (
-        patch("scripts.jobs.run_model_prediction.store_model_prediction") as store_prediction,
-        patch("scripts.jobs.run_model_prediction.store_committee_vote") as store_vote,
+        patch("scripts.derived_play_predictions.store_prediction_group") as store_prediction,
     ):
         result = _predict_match_play_type(
             conn=conn,
@@ -494,21 +293,18 @@ def _run_with_odds(
             rho=-0.08,
             mle_rho=None,
             predict_time="2026-07-13T14:00:00",
-            prediction_run_id="00000000-0000-0000-0000-000000000001"
-            if output_group_counts is not None
-            else None,
+            prediction_run_id="00000000-0000-0000-0000-000000000001",
             output_group_counts=output_group_counts,
         )
 
-    return result, store_prediction, store_vote
+    return result, store_prediction
 
 
 def test_prediction_skips_match_without_official_odds():
-    result, store_prediction, store_vote = _run_with_odds([])
+    result, store_prediction = _run_with_odds([])
 
-    assert result == (0, 0)
+    assert result == 0
     store_prediction.assert_not_called()
-    store_vote.assert_not_called()
 
 
 def test_prediction_odds_query_is_bounded_by_fixed_run_cutoff():
@@ -528,6 +324,7 @@ def test_prediction_odds_query_is_bounded_by_fixed_run_cutoff():
             -0.08,
             None,
             cutoff,
+            prediction_run_id="test-run",
         )
 
     odds_query = next(
@@ -561,6 +358,7 @@ def test_rqspf_handicap_query_uses_the_same_fixed_run_cutoff():
             -0.08,
             None,
             cutoff,
+            prediction_run_id="test-run",
         )
 
     handicap_query = next(
@@ -576,23 +374,23 @@ def test_rqspf_handicap_query_uses_the_same_fixed_run_cutoff():
 def test_prediction_counts_missing_odds_as_skipped_expected_group():
     output_group_counts = {}
 
-    result, _store_prediction, _store_vote = _run_with_odds([], output_group_counts)
+    result, _store_prediction = _run_with_odds([], output_group_counts)
 
-    assert result == (0, 0)
+    assert result == 0
     assert output_group_counts["expected"] == 1
     assert output_group_counts["completed"] == 0
     assert output_group_counts["expected_models"] == [("market_baseline", 1)]
     assert output_group_counts["skipped"][0]["reason"] == "official_odds_missing"
 
 
-def test_missing_rqspf_odds_count_models_that_need_a_handicap():
+def test_missing_rqspf_odds_count_handicap_models_but_not_retired_versions():
     output_group_counts = {}
 
     _run_with_odds(
         [],
         output_group_counts,
         play_type="rqspf",
-        active_models={"maher_poisson": 1},
+        active_models={"maher_poisson": 1, "bivariate_poisson": 6},
     )
 
     assert output_group_counts["expected"] == 1
@@ -602,13 +400,12 @@ def test_missing_rqspf_odds_count_models_that_need_a_handicap():
 
 
 def test_prediction_skips_incomplete_spf_market_instead_of_inventing_odds():
-    result, store_prediction, store_vote = _run_with_odds(
+    result, store_prediction = _run_with_odds(
         [(11, "h", 2.1, "2026-08-09T13:00:00"), (12, "d", 3.2, "2026-08-09T13:00:00")]
     )
 
-    assert result == (0, 0)
+    assert result == 0
     store_prediction.assert_not_called()
-    store_vote.assert_not_called()
 
 
 def test_market_validation_failure_is_recorded_as_a_missing_output_group():
@@ -617,12 +414,12 @@ def test_market_validation_failure_is_recorded_as_a_missing_output_group():
     counts = {}
     with (
         patch(
-            "scripts.jobs.run_model_prediction.validate_market",
+            "scripts.derived_play_predictions.validate_market",
             side_effect=MarketMetricValidationError("invalid market fixture"),
         ),
         patch("scripts.jobs.run_model_prediction.store_derived_play_predictions", return_value=0),
     ):
-        result, _store_prediction, _store_vote = _run_with_odds(
+        result, _store_prediction = _run_with_odds(
             [
                 (11, "h", 2.1, "2026-08-09T13:00:00"),
                 (12, "d", 3.2, "2026-08-09T13:00:00"),
@@ -631,7 +428,7 @@ def test_market_validation_failure_is_recorded_as_a_missing_output_group():
             counts,
         )
 
-    assert result == (0, 0)
+    assert result == 0
     assert counts["expected"] == 1
     assert counts["completed"] == 0
     assert counts["skipped"] == [
@@ -645,6 +442,7 @@ def test_market_validation_failure_is_recorded_as_a_missing_output_group():
     ]
 
 
+@patch("scripts.jobs.run_model_prediction.update_prediction_run_manifest", new=MagicMock())
 def test_prediction_job_does_not_fallback_to_spf_when_no_market_is_open():
     conn = MagicMock()
     cursor = conn.cursor.return_value.__enter__.return_value
@@ -655,18 +453,14 @@ def test_prediction_job_does_not_fallback_to_spf_when_no_market_is_open():
     ]
     cursor.fetchone.return_value = None
 
-    db_context = MagicMock()
-    db_context.__enter__.return_value = conn
     with (
-        patch("scripts.jobs.run_model_prediction.get_db", return_value=db_context),
         patch("scripts.jobs.run_model_prediction._predict_match_play_type") as predict,
     ):
-        result = _run_impl()
+        result = _run_impl(execution_conn=conn, prediction_run_id="test-run")
 
     assert result == {
         "status": "ok",
         "predictions": 0,
-        "votes": 0,
         "matches_processed": 0,
         "note": "no matches with open official markets",
         "completion_reason": "no_open_markets",
@@ -678,6 +472,7 @@ def test_prediction_job_does_not_fallback_to_spf_when_no_market_is_open():
     predict.assert_not_called()
 
 
+@patch("scripts.jobs.run_model_prediction.update_prediction_run_manifest", new=MagicMock())
 def test_run_impl_aggregates_missing_prediction_group_counts():
     conn = MagicMock()
     cursor = conn.cursor.return_value.__enter__.return_value
@@ -687,8 +482,6 @@ def test_run_impl_aggregates_missing_prediction_group_counts():
         [(101, "spf")],
     ]
     cursor.fetchone.return_value = None
-    db_context = MagicMock()
-    db_context.__enter__.return_value = conn
 
     def skip_groups(*_args, output_group_counts, **_kwargs):
         output_group_counts.update(
@@ -711,16 +504,15 @@ def test_run_impl_aggregates_missing_prediction_group_counts():
                 },
             ],
         )
-        return 0, 0
+        return 0
 
     with (
-        patch("scripts.jobs.run_model_prediction.get_db", return_value=db_context),
         patch(
             "scripts.jobs.run_model_prediction._predict_match_play_type",
             side_effect=skip_groups,
         ),
     ):
-        result = _run_impl()
+        result = _run_impl(execution_conn=conn, prediction_run_id="test-run")
 
     assert result["output_groups_expected"] == 2
     assert result["output_groups_completed"] == 0
@@ -732,6 +524,7 @@ def test_run_impl_aggregates_missing_prediction_group_counts():
     ]
 
 
+@patch("scripts.jobs.run_model_prediction.update_prediction_run_manifest", new=MagicMock())
 def test_run_impl_aggregates_primary_and_derived_prediction_groups():
     conn = MagicMock()
     cursor = conn.cursor.return_value.__enter__.return_value
@@ -741,8 +534,6 @@ def test_run_impl_aggregates_primary_and_derived_prediction_groups():
         [(101, "spf")],
     ]
     cursor.fetchone.return_value = None
-    db_context = MagicMock()
-    db_context.__enter__.return_value = conn
 
     def record_groups(*_args, output_group_counts, **_kwargs):
         output_group_counts.update(
@@ -751,16 +542,15 @@ def test_run_impl_aggregates_primary_and_derived_prediction_groups():
             skipped=[],
             derived={"expected": 7, "completed": 7, "skipped": []},
         )
-        return 14, 0
+        return 14
 
     with (
-        patch("scripts.jobs.run_model_prediction.get_db", return_value=db_context),
         patch(
             "scripts.jobs.run_model_prediction._predict_match_play_type",
             side_effect=record_groups,
         ),
     ):
-        result = _run_impl()
+        result = _run_impl(execution_conn=conn, prediction_run_id="test-run")
 
     assert result["output_groups_expected"] == 9
     assert result["output_groups_completed"] == 9
@@ -774,19 +564,22 @@ def test_prediction_without_odds_records_each_expected_group_as_skipped():
     counts = {}
 
     with patch("scripts.jobs.run_model_prediction._latest_feature_snapshot", return_value=None):
-        assert _predict_match_play_type(
-            conn,
-            101,
-            "主队",
-            "客队",
-            "spf",
-            {"market_baseline": 7},
-            -0.08,
-            None,
-            "2026-10-23T10:00:00",
-            prediction_run_id="test-run",
-            output_group_counts=counts,
-        ) == (0, 0)
+        assert (
+            _predict_match_play_type(
+                conn,
+                101,
+                "主队",
+                "客队",
+                "spf",
+                {"market_baseline": 7},
+                -0.08,
+                None,
+                "2026-10-23T10:00:00",
+                prediction_run_id="test-run",
+                output_group_counts=counts,
+            )
+            == 0
+        )
 
     assert counts["expected"] == 1
     assert counts["completed"] == 0
@@ -801,16 +594,14 @@ def test_prediction_without_odds_records_each_expected_group_as_skipped():
     ]
 
 
+@patch("scripts.jobs.run_model_prediction.update_prediction_run_manifest", new=MagicMock())
 def test_match_specific_prediction_still_requires_a_sellable_future_match():
     conn = MagicMock()
     cursor = conn.cursor.return_value.__enter__.return_value
     cursor.fetchall.side_effect = [[(1, "market_baseline")], []]
     cursor.fetchone.return_value = None
-    db_context = MagicMock()
-    db_context.__enter__.return_value = conn
 
-    with patch("scripts.jobs.run_model_prediction.get_db", return_value=db_context):
-        result = _run_impl(match_id=101)
+    result = _run_impl(match_id=101, execution_conn=conn, prediction_run_id="test-run")
 
     assert result == {
         "status": "ok",
@@ -823,13 +614,13 @@ def test_match_specific_prediction_still_requires_a_sellable_future_match():
         "output_group_skips": [],
     }
     queries = [" ".join(call.args[0].split()) for call in cursor.execute.call_args_list]
-    match_query = next(q for q in queries if "FROM official_matches WHERE id = %s" in q)
+    match_query = next(q for q in queries if "FROM official_matches" in q and "id = %s" in q)
     assert "sale_status = 'selling'" in match_query
     assert "kickoff_time > timezone('Asia/Shanghai', NOW())" in match_query
     assert "sale_stop_time" in match_query
 
 
-def test_poisson_prediction_persists_raw_and_feature_adjusted_probabilities():
+def test_poisson_prediction_ignores_unvalidated_snapshot_adjustments():
     conn = MagicMock()
     cursor = conn.cursor.return_value.__enter__.return_value
     cursor.fetchall.side_effect = [
@@ -840,24 +631,20 @@ def test_poisson_prediction_persists_raw_and_feature_adjusted_probabilities():
         ],
         [],
     ]
-    adjustment = GoalRateAdjustment(
-        home_lambda=2.0,
-        away_lambda=0.5,
-        applied=True,
-        home_log_shift=0.12,
-        total_goal_multiplier=1.0,
-        reasons=[{"feature": "motivation_diff", "value": 20.0, "log_shift": 0.016}],
-    )
-
     with (
         patch(
             "scripts.jobs.run_model_prediction._latest_feature_snapshot",
-            return_value={"id": 88, "data_completeness_score": 70},
+            return_value={
+                "id": 88,
+                "data_completeness_score": 70,
+                "motivation_diff": 100,
+                "goal_expectation_weather_adjustment": -0.12,
+                "lineup_strength_diff": 95,
+                "absence_impact_diff": -80,
+            },
         ),
-        patch("scripts.jobs.run_model_prediction.adjust_goal_rates", return_value=adjustment),
         patch("scripts.jobs.run_model_prediction.store_derived_play_predictions", return_value=0),
-        patch("scripts.jobs.run_model_prediction.store_model_prediction") as store_prediction,
-        patch("scripts.jobs.run_model_prediction.store_committee_vote"),
+        patch("scripts.derived_play_predictions.store_prediction_group") as store_prediction,
     ):
         _predict_match_play_type(
             conn=conn,
@@ -869,14 +656,15 @@ def test_poisson_prediction_persists_raw_and_feature_adjusted_probabilities():
             rho=-0.08,
             mle_rho=None,
             predict_time="2026-07-13T14:00:00",
+            prediction_run_id="test-run",
         )
 
-    stored = [call.args[1] for call in store_prediction.call_args_list]
+    stored = [row for call in store_prediction.call_args_list for row in call.kwargs["predictions"]]
     assert len(stored) == 3
-    assert any(item["raw_model_probability"] != item["model_probability"] for item in stored)
+    assert all(item["raw_model_probability"] == item["model_probability"] for item in stored)
     assert all(item["feature_snapshot_id"] == 88 for item in stored)
     assert all(item["input_fence"] == PredictionInputFence(101, None) for item in stored)
-    assert all(item["uncertainty_reason"]["feature_adjustment"]["applied"] for item in stored)
+    assert all("feature_adjustment" not in item["uncertainty_reason"] for item in stored)
 
 
 def test_converged_historical_maher_model_is_persisted_as_independent() -> None:
@@ -908,8 +696,7 @@ def test_converged_historical_maher_model_is_persisted_as_independent() -> None:
             return_value={"id": 88, "home_team_id": 10, "away_team_id": 20},
         ),
         patch("scripts.jobs.run_model_prediction.store_derived_play_predictions", return_value=0),
-        patch("scripts.jobs.run_model_prediction.store_model_prediction") as store_prediction,
-        patch("scripts.jobs.run_model_prediction.store_committee_vote"),
+        patch("scripts.derived_play_predictions.store_prediction_group") as store_prediction,
     ):
         _predict_match_play_type(
             conn=conn,
@@ -922,9 +709,10 @@ def test_converged_historical_maher_model_is_persisted_as_independent() -> None:
             mle_rho=-0.05,
             predict_time="2026-07-16T14:00:00",
             model_parameters=parameters,
+            prediction_run_id="test-run",
         )
 
-    stored = [call.args[1] for call in store_prediction.call_args_list]
+    stored = [row for call in store_prediction.call_args_list for row in call.kwargs["predictions"]]
     assert len(stored) == 3
     assert all(item["uncertainty_reason"]["model_independent"] is True for item in stored)
     assert all(item["uncertainty_reason"]["goal_rate_source"] == "trained_maher" for item in stored)
@@ -946,14 +734,20 @@ def test_spf_prediction_includes_complete_derived_history_in_count():
     with (
         patch(
             "scripts.jobs.run_model_prediction._latest_feature_snapshot",
-            return_value={"id": 88, "data_completeness_score": 70},
+            return_value={
+                "id": 88,
+                "data_completeness_score": 70,
+                "motivation_diff": 100,
+                "goal_expectation_weather_adjustment": -0.12,
+                "lineup_strength_diff": 95,
+                "absence_impact_diff": -80,
+            },
         ),
         patch(
             "scripts.jobs.run_model_prediction.store_derived_play_predictions",
             return_value=18,
         ),
-        patch("scripts.jobs.run_model_prediction.store_model_prediction"),
-        patch("scripts.jobs.run_model_prediction.store_committee_vote") as store_vote,
+        patch("scripts.derived_play_predictions.store_prediction_group"),
     ):
         result = _predict_match_play_type(
             conn=conn,
@@ -965,10 +759,10 @@ def test_spf_prediction_includes_complete_derived_history_in_count():
             rho=-0.08,
             mle_rho=None,
             predict_time="2026-07-16T14:00:00",
+            prediction_run_id="test-run",
         )
 
-    assert result == (21, 0)
-    store_vote.assert_not_called()
+    assert result == 21
 
 
 def test_each_prediction_binds_its_matching_official_option_snapshot():
@@ -986,11 +780,17 @@ def test_each_prediction_binds_its_matching_official_option_snapshot():
     with (
         patch(
             "scripts.jobs.run_model_prediction._latest_feature_snapshot",
-            return_value={"id": 88, "data_completeness_score": 70},
+            return_value={
+                "id": 88,
+                "data_completeness_score": 70,
+                "motivation_diff": 100,
+                "goal_expectation_weather_adjustment": -0.12,
+                "lineup_strength_diff": 95,
+                "absence_impact_diff": -80,
+            },
         ),
         patch("scripts.jobs.run_model_prediction.store_derived_play_predictions", return_value=0),
-        patch("scripts.jobs.run_model_prediction.store_model_prediction") as store_prediction,
-        patch("scripts.jobs.run_model_prediction.store_committee_vote"),
+        patch("scripts.derived_play_predictions.store_prediction_group") as store_prediction,
     ):
         _predict_match_play_type(
             conn=conn,
@@ -1002,9 +802,14 @@ def test_each_prediction_binds_its_matching_official_option_snapshot():
             rho=-0.08,
             mle_rho=None,
             predict_time="2026-07-16T14:00:00",
+            prediction_run_id="test-run",
         )
 
-    stored = {call.args[1]["option_code"]: call.args[1] for call in store_prediction.call_args_list}
+    stored = {
+        row["option_code"]: row
+        for call in store_prediction.call_args_list
+        for row in call.kwargs["predictions"]
+    }
     assert stored["3"]["odds_snapshot_id"] == 11
     assert stored["1"]["odds_snapshot_id"] == 12
     assert stored["0"]["odds_snapshot_id"] == 13
@@ -1022,7 +827,6 @@ def test_prediction_job_requires_odds_and_feature_snapshot_jobs(prediction_owner
     with (
         patch("scripts.jobs.run_model_prediction.start_tracked_job", return_value=9) as start,
         patch("scripts.jobs.run_model_prediction.finish_tracked_job"),
-        patch("scripts.jobs.run_model_prediction.get_db"),
         patch(
             "scripts.jobs.run_model_prediction.fingerprint_runtime_sources",
             return_value={"files": {}, "sha256": "a" * 64},
@@ -1046,7 +850,6 @@ def test_prediction_job_records_run_identity_and_preserves_partial_status(predic
     with (
         patch("scripts.jobs.run_model_prediction.start_tracked_job", return_value=9),
         patch("scripts.jobs.run_model_prediction.finish_tracked_job"),
-        patch("scripts.jobs.run_model_prediction.get_db"),
         patch(
             "scripts.jobs.run_model_prediction.fingerprint_runtime_sources",
             return_value={"files": {}, "sha256": "a" * 64},
@@ -1118,7 +921,6 @@ def test_prediction_job_marks_missing_output_groups_partial(prediction_owner) ->
     with (
         patch("scripts.jobs.run_model_prediction.start_tracked_job", return_value=9),
         patch("scripts.jobs.run_model_prediction.finish_tracked_job"),
-        patch("scripts.jobs.run_model_prediction.get_db"),
         patch(
             "scripts.jobs.run_model_prediction.fingerprint_runtime_sources",
             return_value={"files": {}, "sha256": "a" * 64},
@@ -1155,7 +957,6 @@ def test_prediction_job_persists_no_input_completion_reason(prediction_owner) ->
     with (
         patch("scripts.jobs.run_model_prediction.start_tracked_job", return_value=9),
         patch("scripts.jobs.run_model_prediction.finish_tracked_job"),
-        patch("scripts.jobs.run_model_prediction.get_db"),
         patch(
             "scripts.jobs.run_model_prediction.fingerprint_runtime_sources",
             return_value={"files": {}, "sha256": "a" * 64},
@@ -1211,12 +1012,14 @@ def test_input_fence_is_captured_before_feature_or_odds_reads(legacy_input_fence
             -0.08,
             None,
             "2026-10-20T12:00:00",
+            prediction_run_id="test-run",
         )
     assert events == ["capture", "features", "odds"]
 
 
+@patch("scripts.jobs.run_model_prediction.update_prediction_run_manifest", new=MagicMock())
 def test_superseded_match_does_not_abort_other_match_predictions():
-    from scripts.prediction_input_updates import InputUpdateSuperseded
+    from scripts.prediction_input_fence import InputUpdateSuperseded
 
     conn = MagicMock()
     cursor = conn.cursor.return_value.__enter__.return_value
@@ -1227,18 +1030,17 @@ def test_superseded_match_does_not_abort_other_match_predictions():
     ]
     cursor.fetchone.return_value = None
     with (
-        patch("scripts.jobs.run_model_prediction.get_db") as db,
         patch(
             "scripts.jobs.run_model_prediction._predict_match_play_type",
-            side_effect=[InputUpdateSuperseded("changed"), (3, 0)],
+            side_effect=[InputUpdateSuperseded("changed"), 3],
         ) as predict,
     ):
-        db.return_value.__enter__.return_value = conn
-        result = _run_impl()
+        result = _run_impl(execution_conn=conn, prediction_run_id="test-run")
     assert result["predictions"] == 3 and predict.call_count == 2
     conn.rollback.assert_called_once()
 
 
+@patch("scripts.jobs.run_model_prediction.update_prediction_run_manifest", new=MagicMock())
 def test_input_lock_contention_does_not_abort_other_match_predictions():
     from psycopg2.errors import LockNotAvailable
 
@@ -1251,20 +1053,18 @@ def test_input_lock_contention_does_not_abort_other_match_predictions():
     ]
     cursor.fetchone.return_value = None
     with (
-        patch("scripts.jobs.run_model_prediction.get_db") as db,
         patch(
             "scripts.jobs.run_model_prediction._predict_match_play_type",
-            side_effect=[LockNotAvailable("locked"), (3, 0)],
+            side_effect=[LockNotAvailable("locked"), 3],
         ) as predict,
     ):
-        db.return_value.__enter__.return_value = conn
-        result = _run_impl()
+        result = _run_impl(execution_conn=conn, prediction_run_id="test-run")
     assert result["predictions"] == 3 and predict.call_count == 2
     conn.rollback.assert_called_once()
 
 
 def test_superseded_rqspf_without_handicap_uses_recorded_expected_models():
-    from scripts.prediction_input_updates import InputUpdateSuperseded
+    from scripts.prediction_input_fence import InputUpdateSuperseded
 
     conn = MagicMock()
     cursor = conn.cursor.return_value.__enter__.return_value
@@ -1290,7 +1090,6 @@ def test_superseded_rqspf_without_handicap_uses_recorded_expected_models():
         raise InputUpdateSuperseded("changed")
 
     with (
-        patch("scripts.jobs.run_model_prediction.get_db") as db,
         patch(
             "scripts.jobs.run_model_prediction.build_model_artifact_identity",
             return_value={"provenance_status": "incomplete"},
@@ -1301,8 +1100,9 @@ def test_superseded_rqspf_without_handicap_uses_recorded_expected_models():
             side_effect=supersede_after_eligibility,
         ),
     ):
-        db.return_value.__enter__.return_value = conn
-        result = _run_impl(prediction_run_id="00000000-0000-0000-0000-000000000001")
+        result = _run_impl(
+            execution_conn=conn, prediction_run_id="00000000-0000-0000-0000-000000000001"
+        )
 
     assert result["output_groups_expected"] == 1
     assert result["output_groups_skipped"] == 1
@@ -1318,10 +1118,10 @@ def test_superseded_rqspf_without_handicap_uses_recorded_expected_models():
 
 
 def test_superseded_spf_counts_later_derived_markets_after_first_write_fails():
-    from scripts.derived_play_predictions import store_derived_play_predictions
+    from scripts.derived_play_predictions import PredictionWriter, store_derived_play_predictions
     from scripts.market_metric_validation import OptionMetrics
     from scripts.poisson_model import score_matrix
-    from scripts.prediction_input_updates import InputUpdateSuperseded
+    from scripts.prediction_input_fence import InputUpdateSuperseded
 
     conn = MagicMock()
     cursor = conn.cursor.return_value.__enter__.return_value
@@ -1348,24 +1148,20 @@ def test_superseded_spf_counts_later_derived_markets_after_first_write_fails():
 
     def interrupt_first_derived_group(*args, output_group_counts, **kwargs):
         return store_derived_play_predictions(
-            conn=args[0],
-            match_id=args[1],
-            active_models=args[5],
-            raw_poisson_matrix=matrix,
-            poisson_matrix=matrix,
-            raw_dc_matrix=matrix,
-            dc_matrix=matrix,
-            raw_lambdas=(1.3, 1.1),
-            adjusted_lambdas=(1.3, 1.1),
-            feature_snapshot_id=88,
-            predict_time=args[8],
-            prediction_run_id=kwargs["prediction_run_id"],
-            model_artifact_identities=kwargs["model_artifact_identities"],
-            output_group_counts=output_group_counts,
+            PredictionWriter(
+                conn=args[0],
+                match_id=args[1],
+                active_models=args[5],
+                feature_snapshot_id=88,
+                predict_time=args[8],
+                prediction_run_id=kwargs["prediction_run_id"],
+                model_artifact_identities=kwargs["model_artifact_identities"],
+                matrices={"maher_poisson": matrix, "dixon_coles": matrix},
+            ),
+            output_group_counts,
         )
 
     with (
-        patch("scripts.jobs.run_model_prediction.get_db") as db,
         patch(
             "scripts.jobs.run_model_prediction.build_model_artifact_identity",
             return_value={"provenance_status": "incomplete"},
@@ -1386,8 +1182,9 @@ def test_superseded_spf_counts_later_derived_markets_after_first_write_fails():
             side_effect=InputUpdateSuperseded("changed"),
         ) as store_group,
     ):
-        db.return_value.__enter__.return_value = conn
-        result = _run_impl(prediction_run_id="00000000-0000-0000-0000-000000000001")
+        result = _run_impl(
+            execution_conn=conn, prediction_run_id="00000000-0000-0000-0000-000000000001"
+        )
 
     assert store_group.call_count == 1
     assert result["output_groups_expected"] == 10
@@ -1407,12 +1204,9 @@ def test_prediction_run_loads_training_manifest_for_maher_provenance():
     parameters = {"home_advantage": 0.2, "_artifact_identity": {"schema_version": 1}}
     cursor.fetchall.side_effect = [[(73, "maher_poisson", parameters)], []]
     cursor.fetchone.return_value = None
-    db_context = MagicMock()
-    db_context.__enter__.return_value = conn
     manifest = {"sha256": "a" * 64}
 
     with (
-        patch("scripts.jobs.run_model_prediction.get_db", return_value=db_context),
         patch(
             "scripts.model_training_manifest_storage.load_training_manifest",
             return_value=manifest,
@@ -1423,7 +1217,9 @@ def test_prediction_run_loads_training_manifest_for_maher_provenance():
         ) as build_identity,
         patch("scripts.jobs.run_model_prediction.update_prediction_run_manifest"),
     ):
-        result = _run_impl(prediction_run_id="00000000-0000-0000-0000-000000000001")
+        result = _run_impl(
+            execution_conn=conn, prediction_run_id="00000000-0000-0000-0000-000000000001"
+        )
 
     load_manifest.assert_called_once_with(conn, 73)
     assert build_identity.call_args.kwargs["training_manifest"] == manifest
@@ -1436,7 +1232,6 @@ def test_prediction_owner_busy_skips_without_creating_or_finishing_records():
         patch("scripts.jobs.run_model_prediction.start_tracked_job") as start,
         patch("scripts.jobs.run_model_prediction.finish_tracked_job") as finish,
         patch("scripts.jobs.run_model_prediction._run_impl") as predict,
-        patch("scripts.jobs.run_model_prediction.get_db"),
         patch("scripts.jobs.run_model_prediction.create_prediction_run"),
         patch("scripts.jobs.run_model_prediction.finalize_prediction_run"),
     ):
@@ -1454,7 +1249,6 @@ def test_prediction_execution_uses_owning_connection_for_all_run_writes():
         patch("scripts.jobs.run_model_prediction.prediction_execution", create=True) as owner,
         patch("scripts.jobs.run_model_prediction.start_tracked_job", return_value=9) as start,
         patch("scripts.jobs.run_model_prediction.finish_tracked_job"),
-        patch("scripts.jobs.run_model_prediction.get_db"),
         patch("scripts.jobs.run_model_prediction.fingerprint_runtime_sources", return_value={}),
         patch("scripts.jobs.run_model_prediction.create_prediction_run") as create,
         patch("scripts.jobs.run_model_prediction.finalize_prediction_run") as finalize,
@@ -1523,6 +1317,36 @@ def test_prediction_impl_reuses_owner_instead_of_getting_an_unfenced_connection(
     conn = MagicMock()
     conn.cursor.return_value.__enter__.return_value.fetchall.return_value = []
     conn.cursor.return_value.__enter__.return_value.fetchone.return_value = None
-    with patch("scripts.jobs.run_model_prediction.get_db") as get_db:
-        assert _run_impl(execution_conn=conn)["status"] == "error"
+    with patch("apps.backend.src.db.get_db") as get_db:
+        assert _run_impl(execution_conn=conn, prediction_run_id="test-run")["status"] == "error"
     get_db.assert_not_called()
+
+
+def test_prediction_cannot_reactivate_disabled_models():
+    conn = MagicMock()
+    cur = conn.cursor.return_value.__enter__.return_value
+    cur.fetchall.return_value = [(8, "glicko2_rating", {})]
+    cur.fetchone.return_value = None
+    assert _run_impl(execution_conn=conn, prediction_run_id="test-run")["status"] == "error"
+    assert all(call.args[0].strip().startswith("SELECT") for call in cur.execute.call_args_list)
+    conn.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("params, expected", [({"rho": 0.01}, 0.01), ({"rho": 0}, 0), ({}, None)])
+def test_prediction_binds_rho_to_active_version_and_writes_one_manifest(params, expected):
+    conn = MagicMock()
+    cur = conn.cursor.return_value.__enter__.return_value
+    cur.fetchall.side_effect = [[(71, "dixon_coles", params)], [(101, "H", "A")], [(101, "spf")]]
+    cur.fetchone.return_value = ({"rho": -0.13},)
+    with (
+        patch("scripts.jobs.run_model_prediction._run_feature_inputs", return_value=(None, {})),
+        patch(
+            "scripts.jobs.run_model_prediction._predict_match_play_type", return_value=0
+        ) as predict,
+        patch("scripts.jobs.run_model_prediction.update_prediction_run_manifest") as update,
+    ):
+        _run_impl(execution_conn=conn, prediction_run_id="00000000-0000-0000-0000-000000000001")
+    assert predict.call_args.args[6:8] == (-0.08 if expected is None else expected, expected)
+    update.assert_called_once()
+    assert update.call_args.kwargs["model_manifest"][0]["model_version_id"] == 71
+    assert update.call_args.kwargs["input_manifest"]["markets"] == [(101, "spf")]

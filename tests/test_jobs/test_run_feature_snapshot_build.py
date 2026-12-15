@@ -1,10 +1,10 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from scripts.jobs.run_feature_snapshot_build import (
     _business_now_naive,
-    _load_collected_weather,
-    _load_latest_open_odds,
     _resolve_competition_season_id,
     _resolve_team_id,
     _snapshot_job_result,
@@ -22,47 +22,8 @@ def test_feature_job_uses_shared_alias_contract_and_rejects_ambiguity(mock_conn)
     assert params["source_name"] == "sporttery"
 
 
-def test_feature_snapshot_reads_only_latest_open_odds(mock_conn):
-    conn, cur = mock_conn
-    cur.fetchall.return_value = [
-        ("had", "h", 1.58),
-        ("had", "d", 3.70),
-        ("had", "a", 4.45),
-    ]
-
-    odds = _load_latest_open_odds(conn, 30021)
-
-    query = " ".join(cur.execute.call_args.args[0].split())
-    assert "DISTINCT ON (play_type, option_code)" in query
-    assert "WHERE match_id = %s AND is_open = true" in query
-    assert "ORDER BY play_type, option_code, snapshot_time DESC" in query
-    assert odds[0] == {"play_type": "had", "option_code": "h", "sp_value": 1.58}
-
-
-def test_feature_snapshot_reuses_collected_weather_without_external_fetch(mock_conn):
-    conn, cur = mock_conn
-    cur.fetchone.return_value = (
-        22550,
-        50,
-        datetime(2026, 7, 18, 15, 0),
-        datetime(2026, 7, 19, 0, 0),
-        14.33,
-        0.0,
-        21.0,
-        18.5,
-        -0.0185,
-        "open-meteo",
-        0.85,
-    )
-
-    weather, has_weather = _load_collected_weather(conn, 22550)
-
-    assert has_weather is True
-    assert weather["temperature_2m"] == 14.33
-    assert weather["goal_expectation_weather_adjustment"] == -0.0185
-
-
 def test_team_enrichment_requires_both_internal_team_ids():
+    assert not can_build_team_dependent_features(1, 1)
     assert can_build_team_dependent_features(1, 2) is True
     assert can_build_team_dependent_features(None, 2) is False
     assert can_build_team_dependent_features(1, None) is False
@@ -117,7 +78,7 @@ def test_snapshot_job_reports_degraded_quality_without_hiding_successful_writes(
     assert result["quality_status"] == "degraded"
     assert result["dimension_rates"]["odds"] == 1.0
     assert result["dimension_rates"]["injury"] == 0.25
-    assert result["dimension_rates"]["weather"] == 0.0
+    assert "weather" not in result["dimension_rates"]
     assert result["average_completeness"] == 32.5
 
 
@@ -142,14 +103,13 @@ def test_completeness_only_counts_real_usable_dimensions():
             "odds": True,
             "team_mapping": True,
             "injury": False,
-            "motivation": False,
         }
     )
 
     assert result["data_completeness_score"] == 30.0
-    assert result["source_confidence_score"] == 0.285
+    assert "source_confidence_score" not in result
     assert "injury" in result["missing_dimensions"]
-    assert "motivation" in result["missing_dimensions"]
+    assert "motivation" not in result["missing_dimensions"]
 
 
 def test_core_official_evidence_reaches_quality_gate_without_optional_enrichment():
@@ -174,60 +134,28 @@ def test_feature_snapshot_clock_uses_shanghai_business_time(monkeypatch):
     assert abs((now - expected).total_seconds()) < 2
 
 
-def test_default_feature_task_consumes_input_updates_even_without_legacy_matches(monkeypatch):
-    from contextlib import contextmanager
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_feature_task_tracks_only_snapshot_result(monkeypatch, dry_run):
     from unittest.mock import MagicMock
 
     from scripts.jobs import run_feature_snapshot_build as job
 
-    conn = MagicMock()
-
-    @contextmanager
-    def database():
-        yield conn
-
-    consume = MagicMock(return_value={"status": "ok", "completed": 2})
-    monkeypatch.setattr(job, "get_db", database)
-    monkeypatch.setattr(job, "drain_prediction_input_updates", consume)
-    monkeypatch.setattr(job, "start_tracked_job", lambda *a, **kw: 1)
-    monkeypatch.setattr(job, "finish_tracked_job", MagicMock())
-    monkeypatch.setattr(job, "_run_impl", lambda **kw: {"status": "ok", "snapshots_built": 0})
-    result = job.run(match_id=123)
-    consume.assert_called_once_with(conn, match_id=123)
-    assert result["input_updates"]["completed"] == 2
-    conn.rollback.assert_called_once()
-
-
-def test_default_feature_task_dry_run_never_consumes_inputs(monkeypatch):
-    from unittest.mock import MagicMock
-
-    from scripts.jobs import run_feature_snapshot_build as job
-
-    consume = MagicMock()
-    monkeypatch.setattr(job, "drain_prediction_input_updates", consume)
-    monkeypatch.setattr(job, "start_tracked_job", lambda *a, **kw: 1)
-    monkeypatch.setattr(job, "finish_tracked_job", MagicMock())
-    assert job.run(dry_run=True)["status"] == "dry_run"
-    consume.assert_not_called()
-
-
-def test_default_feature_task_exposes_consumer_failure(monkeypatch):
-    from contextlib import contextmanager
-    from unittest.mock import MagicMock
-
-    from scripts.jobs import run_feature_snapshot_build as job
-
-    @contextmanager
-    def database():
-        yield MagicMock()
-
-    monkeypatch.setattr(job, "get_db", database)
-    monkeypatch.setattr(
-        job, "drain_prediction_input_updates", lambda *a, **kw: {"status": "failed", "failed": 1}
-    )
+    monkeypatch.setattr(job, "get_db", lambda: pytest.fail("unexpected extra transaction"))
     monkeypatch.setattr(job, "start_tracked_job", lambda *a, **kw: 1)
     finish = MagicMock()
     monkeypatch.setattr(job, "finish_tracked_job", finish)
-    monkeypatch.setattr(job, "_run_impl", lambda **kw: {"status": "ok", "snapshots_built": 2})
-    assert job.run()["status"] == "failed"
-    assert finish.call_args.args[1] == "failed"
+    result = {"status": "dry_run" if dry_run else "ok", "snapshots_built": 0}
+    build = MagicMock(return_value=result)
+    monkeypatch.setattr(job, "_run_impl", build)
+    assert job.run(match_id=123, dry_run=dry_run) == result
+    build.assert_called_once_with(match_id=123, dry_run=dry_run)
+    finish.assert_called_once_with(1, result["status"], {"result": result})
+
+
+def test_player_coverage_cannot_replace_official_price_or_identity():
+    evidence = dict(odds=True, team_mapping=True, team_profile=True, lineup=True, injury=True)
+    assert compute_full_completeness(evidence)["data_completeness_score"] == 100
+    for missing in ("odds", "team_mapping"):
+        assert (
+            compute_full_completeness({**evidence, missing: False})["data_completeness_score"] < 30
+        )

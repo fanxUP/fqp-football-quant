@@ -6,6 +6,7 @@ from scripts.jobs import seed_official_team_aliases
 def test_official_and_sporttery_aliases_share_exact_team_identity():
     connection = MagicMock()
     cursor = MagicMock()
+    cursor.fetchall.return_value = [(77, True)]
     cursor.fetchone.return_value = (77, False)
     connection.cursor.return_value.__enter__.return_value = cursor
     context = MagicMock()
@@ -32,8 +33,6 @@ def test_official_and_sporttery_aliases_share_exact_team_identity():
     assert "t.team_name_cn = %s" in identity_query
     assert "ta.source_name = 'sporttery'" in identity_query
     assert alias_sources == {"official_standings", "sporttery"}
-    assert (
-        "ON CONFLICT (source_name, alias_name) DO UPDATE SET team_id = EXCLUDED.team_id"
-    ) in insert_query
+    assert ("WHERE team_aliases.team_id = EXCLUDED.team_id") in insert_query
     assert result["aliases_inserted"] == 0
     assert result["aliases_updated"] > 0

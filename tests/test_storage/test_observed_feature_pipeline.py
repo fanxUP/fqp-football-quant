@@ -68,24 +68,6 @@ def test_model_column_guards_run_before_database(columns, required):
     conn.cursor.assert_not_called()
 
 
-def test_shared_dataset_entry_delegates_exact_batch_and_order():
-    from scripts.prematch_feature_dataset import load_observed_feature_input
-
-    args = dict(
-        batch_id=3,
-        match_id=4,
-        as_of=datetime.now(UTC),
-        feature_columns=("away_lineup_confirmed", "temperature_2m"),
-        required_fields=(),
-    )
-    conn = MagicMock()
-    with patch.object(
-        pipeline, "load_observed_feature_input", return_value={"status": "ready"}
-    ) as read:
-        assert load_observed_feature_input(conn, **args) == {"status": "ready"}
-        read.assert_called_once_with(conn, **args)
-
-
 def test_existing_builder_entry_uses_explicit_cutoff_and_caller_transaction():
     from scripts.jobs.run_feature_snapshot_build import build_observed_feature_batch
 

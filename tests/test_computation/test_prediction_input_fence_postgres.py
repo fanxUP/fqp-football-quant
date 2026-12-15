@@ -18,20 +18,20 @@ from scripts.business_time import business_now
 from scripts.jobs import run_recommendation_candidate as recommendation
 from scripts.model_storage import store_model_prediction
 from scripts.prediction_input_fence import (
+    InputUpdateSuperseded,
     PredictionInputFence,
     capture_prediction_input_fence,
 )
-from scripts.prediction_input_updates import InputUpdateSuperseded
 from scripts.recommendation_prediction_loader import load_actionable_predictions
 from scripts.sporttery_sales import get_sporttery_sales_window
 from tests.test_computation import test_observed_pipeline_postgres as pipeline
-from tests.test_computation import test_prediction_input_revisions_postgres as revisions
+from tests.test_computation import test_prediction_input_updates_postgres as updates
 
 connect = pipeline.connect
 pg = pipeline.pg
 match_id = pipeline.match_id
 match = pipeline.match
-query = revisions.query
+query = updates.query
 
 
 @pytest.fixture
@@ -347,6 +347,7 @@ def test_evening_and_late_addition_update_candidates_with_one_atomic_daily_budge
 
     clock = clock.replace(hour=20, minute=30)
     observed(pg, match)
+    prediction.update(model_probability=0.6, market_edge=0.1, breakeven_edge=0.1, ev=0.2)
     first_prediction, _ = write(pg, prediction)
     assert first_prediction
     assert {row["match_id"] for row in candidates()["candidates"]} == {match["id"]}
@@ -375,20 +376,15 @@ def test_evening_and_late_addition_update_candidates_with_one_atomic_daily_budge
     assert ledger() == [("insufficient_conditions", 0, 500, 0, 0)]
 
     write_ticket = recommendation.store_simulation_ticket
-    writes = 0
 
-    def fail_second_ticket(*args, **kwargs):
-        nonlocal writes
-        writes += 1
-        if writes == 2:
-            raise RuntimeError("fixture ticket insert interrupted")
-        return write_ticket(*args, **kwargs)
+    def interrupt_after_insert(*args, **kwargs):
+        write_ticket(*args, **kwargs)
+        raise RuntimeError("fixture ticket insert interrupted")
 
     with monkeypatch.context() as patcher:
-        patcher.setattr(recommendation, "store_simulation_ticket", fail_second_ticket)
+        patcher.setattr(recommendation, "store_simulation_ticket", interrupt_after_insert)
         with pytest.raises(RuntimeError, match="fixture ticket insert interrupted"):
             recommendation.run()
-    assert writes == 2
     assert ledger() == [("failed", 0, 500, 0, 0)]
 
     start = Barrier(2, timeout=3)
@@ -400,9 +396,9 @@ def test_evening_and_late_addition_update_candidates_with_one_atomic_daily_budge
     with ThreadPoolExecutor(max_workers=2) as workers:
         futures = [workers.submit(run_concurrently) for _ in range(2)]
         results = [future.result(timeout=10) for future in futures]
-    assert all(item["total_stake"] == 500 and item["tickets"] == 5 for item in results)
+    assert all(item["total_stake"] == 2 and item["tickets"] == 1 for item in results)
     assert sum(bool(item.get("reused")) for item in results) == 1
-    assert ledger() == [("purchased", 500, 0, 5, 500)]
+    assert ledger() == [("purchased", 2, 498, 1, 2)]
 
     clock = clock.replace(minute=40)
     late_code = f"周一{match['id'] % 1000:03d}"
@@ -419,10 +415,11 @@ def test_evening_and_late_addition_update_candidates_with_one_atomic_daily_budge
     open_market(late_id)
     assert late_id not in {row["match_id"] for row in candidates()["candidates"]}
     observed(pg, late)
+    late_prediction.update(model_probability=0.6, market_edge=0.1, breakeven_edge=0.1, ev=0.2)
     write(pg, late_prediction)
     assert {row["match_id"] for row in candidates()["candidates"]} == {match["id"], late_id}
     assert recommendation.run()["reused"] is True
-    assert ledger() == [("purchased", 500, 0, 5, 500)]
+    assert ledger() == [("purchased", 2, 498, 1, 2)]
 
     notice = str(uuid4())
     query(
@@ -440,7 +437,7 @@ def test_evening_and_late_addition_update_candidates_with_one_atomic_daily_budge
     clock = get_sporttery_sales_window(clock).closes_at
     assert candidates()["status"] == "not_due"
     assert candidates()["candidates"] == []
-    assert ledger() == [("purchased", 500, 0, 5, 500)]
+    assert ledger() == [("purchased", 2, 498, 1, 2)]
     query(
         pg,
         "UPDATE official_markets SET is_open=false WHERE match_id=ANY(%s)",
@@ -568,3 +565,17 @@ def test_publication_lock_wait_is_bounded_even_with_larger_caller_timeout(
         other.rollback()
     assert elapsed < 1.2
     assert store_model_prediction(pg, {**prediction, "input_fence": token}) is not None
+
+
+def test_official_change_invalidates_only_when_committed(pg, match, prediction):
+    observed(pg, match)
+    identifier, token = write(pg, prediction)
+    pg.commit()
+    sql = "UPDATE official_matches SET kickoff_time=kickoff_time+interval '1 minute' WHERE id=%s"
+    query(pg, sql, (match["id"],))
+    assert capture_prediction_input_fence(pg, match["id"]) != token
+    pg.rollback()
+    assert capture_prediction_input_fence(pg, match["id"]) == token
+    query(pg, sql, (match["id"],))
+    pg.commit()
+    assert identifier not in [r[0] for r in load_actionable_predictions(pg, ["maher_poisson"])]

@@ -4,10 +4,11 @@ import RecommendationsPage, {
   buildRecommendationInsightSummary,
   formatRecommendationOptionDisplay,
 } from './RecommendationsPage';
-import type { LiveRecommendation, SimulationTicket } from '../core/types';
+import RecommendationReasons from './RecommendationReasons';
+import type { LiveRecommendation } from '../core/types';
 
-const { tickets, liveRecommendations, recommendationCandidates } = vi.hoisted(() => ({
-  tickets: vi.fn(async () => ({ tickets: [] as SimulationTicket[], total: 0 })),
+const { calibration, liveRecommendations, recommendationCandidates } = vi.hoisted(() => ({
+  calibration: vi.fn(),
   liveRecommendations: vi.fn(),
   recommendationCandidates: vi.fn(),
 }));
@@ -58,14 +59,10 @@ const recommendation: LiveRecommendation = {
 
 vi.mock('../core/apiClient', () => ({
   api: {
-    tickets,
+    analysis: { calibration },
     liveRecommendations,
     recommendationCandidates,
   },
-}));
-
-vi.mock('../shared/components/ChartCard', () => ({
-  default: ({ title }: { title: string }) => <div>{title}</div>,
 }));
 
 vi.mock('../shared/components/TeamLogo', () => ({
@@ -77,7 +74,7 @@ vi.mock('../shared/components/TeamLogo', () => ({
 describe('RecommendationsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    tickets.mockResolvedValue({ tickets: [], total: 0 });
+
     recommendationCandidates.mockResolvedValue({ candidates: [], total: 0, note: '等待可用赛前预测' });
     liveRecommendations.mockResolvedValue({
       status: 'ok',
@@ -85,6 +82,65 @@ describe('RecommendationsPage', () => {
       total: 1,
       sales_window: { is_open: true },
     });
+  });
+
+  it('先显示命中、保本和风险，切换指标后仍能返回原来的预测', async () => {
+    liveRecommendations.mockResolvedValue({ recommendations: [{ ...recommendation, model_probability: .4, sp_value: 3, data_completeness: 71 }] });
+    render(<RecommendationsPage embedded />);
+    expect(await screen.findByText(/模型估计命中 40.0%，按这份赔率需约 33.3%/)).toBeVisible();
+    expect(screen.getByText('未命中可能性 60.0%')).toBeVisible();
+    expect(screen.getByText(/低于 80 分要求/)).toHaveTextContent('未命中的可能性也更大');
+    expect(screen.queryByText('置信度')).toBeNull();
+    fireEvent.click(screen.getByText('查看专业指标'));
+    expect(screen.getByText('置信度')).toBeVisible();
+    fireEvent.click(screen.getByText('返回简明列表'));
+    expect(screen.getByText('未命中可能性 60.0%')).toBeVisible();
+  });
+
+  it('按比赛编号精确查看全部玩法，排除编号相似的比赛', async () => {
+    liveRecommendations.mockResolvedValue({ recommendations: [
+      { ...recommendation, match_id: 9010, home_team: '其他球队' },
+      { ...recommendation, play_type: 'zjq', play_type_name: '总进球数', option_name: '3球' },
+    ] });
+    const select = vi.fn();
+    render(<RecommendationsPage embedded focusId={901} onMatchSelect={select} />);
+    fireEvent.click(await screen.findByRole('button', { name: '查看推荐理由' }));
+    expect(select).toHaveBeenCalledWith(expect.objectContaining({ matchId: 901, playType: 'zjq', alternatives: [] }));
+    expect(screen.queryByText(/其他球队/)).toBeNull();
+
+    expect(recommendationCandidates).toHaveBeenCalledWith(901);
+  });
+
+  it('按票单确认入选，当前条件变化不覆盖当天记录', async () => {
+    recommendationCandidates.mockResolvedValue({ match_check: {
+      match_id: 90, date: '2026-12-13', total: 4, included: 2, current: '当前休市',
+    } });
+    render(<RecommendationsPage embedded focusId={90} />);
+    expect(await screen.findByText('今天有 2 张 AI 模拟推荐票选了本场')).toBeInTheDocument();
+    expect(screen.getByText(/当前休市/)).toBeInTheDocument();
+    expect(screen.getByText(/当时的原因以存档为准/)).toBeInTheDocument();
+  });
+
+  it('当前能入选不等于过去入选，换场时不显示上一场结果', async () => {
+    recommendationCandidates.mockResolvedValue({ match_check: {
+      match_id: 90, date: '2026-12-13', total: 4, included: 0, current: '会选中本场',
+    } });
+    const view = render(<RecommendationsPage embedded focusId={90} />);
+    expect(await screen.findByText('今天的 4 张 AI 模拟推荐票都没选本场')).toBeInTheDocument();
+    view.rerender(<RecommendationsPage embedded focusId={901} />);
+    expect(await screen.findByText(/暂时无法核对/)).toBeInTheDocument();
+    expect(screen.queryByText(/都没选本场/)).toBeNull();
+    view.rerender(<RecommendationsPage embedded />);
+    expect(await screen.findByLabelText('上海海港 VS 山东泰山')).toBeVisible();
+    expect(liveRecommendations).toHaveBeenCalledTimes(1);
+    expect(recommendationCandidates).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('本场未命中时说明读取范围，保留返回详情的入口', async () => {
+    render(<RecommendationsPage embedded focusId={90} />);
+    expect(await screen.findByText(/1 条记录中未找到本场推荐/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '查看比赛详情' })).toHaveAttribute('href', '#/matches/90');
+    expect(screen.queryByText(/上海海港/)).toBeNull();
   });
 
   it('shows a late fixture in the candidate list when its prediction becomes available', async () => {
@@ -103,16 +159,7 @@ describe('RecommendationsPage', () => {
     expect(screen.queryByText('等待可用赛前预测')).not.toBeInTheDocument();
   });
 
-  it('shows today’s zero-ticket reason independently of historical tickets and clears recovered alerts', async () => {
-    tickets.mockResolvedValue({
-      tickets: [{
-        id: 801, strategy_pool: 'agent_virtual_recommendation', pass_type: 'single',
-        suggested_stake: 100, estimated_return: 200, expected_value: 0.1,
-        risk_level: 'reference', status: 'settled', created_at: '2026-12-09T12:30:00Z',
-        item_count: 1,
-      }],
-      total: 1,
-    });
+  it('shows today’s zero-ticket reason and clears recovered alerts', async () => {
     const outage = '体彩赛程采集已连续 20 分钟未成功';
     recommendationCandidates.mockResolvedValue({
       candidates: [], total: 0, note: '暂无法确认推荐条件',
@@ -123,8 +170,7 @@ describe('RecommendationsPage', () => {
     expect(await screen.findByText('今日模拟票 0 张')).toBeInTheDocument();
     expect(screen.getByText('暂无法确认推荐条件')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent(outage);
-    expect(await screen.findByText('#801')).toBeInTheDocument();
-
+    expect(screen.getByRole('link', { name: '查看票单记录' })).toHaveAttribute('href', '#/tickets');
     recommendationCandidates.mockResolvedValue({
       candidates: [], total: 0, note: '等待可用赛前预测',
       ticket_state: { date: '2026-12-10', total: 0, status: 'waiting_prediction', reason: '等待可用赛前预测' },
@@ -140,16 +186,18 @@ describe('RecommendationsPage', () => {
     liveRecommendations.mockResolvedValue({ status: 'ok', recommendations: [unknown], total: 1, sales_window: { is_open: true } });
     expect(buildRecommendationInsightSummary([unknown]).strongSignals).toEqual([]);
     render(<RecommendationsPage />);
+    fireEvent.click(await screen.findByText('查看专业指标'));
     expect(await screen.findByText('未校准')).toBeInTheDocument();
     expect(screen.queryByText('预测数据格式不正确')).not.toBeInTheDocument();
     expect(screen.queryByText('0%')).not.toBeInTheDocument();
   });
 
-  it('休市时显示官方提示且不回退为模型基线推荐', async () => {
+  it.each([false, true])('休市时显示官方提示，已有推荐为 %s', async (hasPublished) => {
+    const recommendations = hasPublished ? [recommendation] : [];
     liveRecommendations.mockResolvedValue({
-      status: 'resting',
-      recommendations: [],
-      total: 0,
+      status: 'ok',
+      recommendations,
+      total: recommendations.length,
       sales_window: {
         is_open: false,
         message: '官方竞彩休市中，今日 11:00 恢复开售',
@@ -159,6 +207,9 @@ describe('RecommendationsPage', () => {
     render(<RecommendationsPage embedded />);
 
     expect(await screen.findByText('官方竞彩休市中，今日 11:00 恢复开售')).toBeInTheDocument();
+    if (hasPublished) {
+      expect(screen.getByText('休市期间展示最近一次可用赔率及对应 EV，仅供回看。')).toBeInTheDocument();
+    }
     expect(liveRecommendations).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(/模型基线分析/)).not.toBeInTheDocument();
   });
@@ -168,6 +219,18 @@ describe('RecommendationsPage', () => {
     expect(formatRecommendationOptionDisplay({ option_name: '让负(+1)', sp_value: 4.32 }, 'lose')).toBe('主负(+1)@4.32/失败');
     expect(formatRecommendationOptionDisplay({ option_name: '让平(+1)', sp_value: 3.9 }, null)).toBe('平(+1)@3.9');
     expect(formatRecommendationOptionDisplay({ play_type: 'bf', option_code: 'other_h', option_name: 'other_h', sp_value: 18 }, null)).toBe('胜其他@18');
+  });
+
+  it('只比较相同玩法和让球数，保留同场达标但回报率较低的选项', () => {
+    const other = { ...recommendation, prediction_id: 11, ev: 0.2, option_code: '0', confidence: null };
+    const mixed = buildRecommendationInsightSummary([recommendation,
+      { ...other, play_type: 'rqspf', option_name: '让负(-1)' },
+      { ...recommendation, prediction_id: 12, play_type: 'rqspf', option_name: '让胜(+1)' },
+    ]);
+    expect(mixed.conflictSignals).toHaveLength(0);
+    const same = buildRecommendationInsightSummary([recommendation, other]);
+    expect(same.strongSignals[0].options[0]).toBe(recommendation);
+    expect(same.conflictSignals[0].options[0]).toBe(other);
   });
 
   it('summarizes strong and conflicting match signals from live recommendations', () => {
@@ -221,7 +284,7 @@ describe('RecommendationsPage', () => {
       expect(screen.getByLabelText('上海海港 VS 山东泰山')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByLabelText('上海海港 VS 山东泰山'));
+    fireEvent.click(screen.getByText('查看理由与历史'));
 
     expect(onMatchSelect).toHaveBeenCalledWith(expect.objectContaining({
       matchId: 901,
@@ -239,6 +302,7 @@ describe('RecommendationsPage', () => {
       expect(screen.getByLabelText('上海海港 VS 山东泰山')).toBeInTheDocument();
     });
 
+    fireEvent.click(await screen.findByText('查看专业指标'));
     const table = container.querySelector('table.recommendation-table');
     expect(table).not.toBeNull();
     expect(table?.querySelectorAll('colgroup col')).toHaveLength(13);
@@ -261,18 +325,10 @@ describe('RecommendationsPage', () => {
 
 describe('预测独立资源与证据分组', () => {
   beforeEach(() => {
-    vi.clearAllMocks(); tickets.mockResolvedValue({ tickets: [], total: 0 });
+    vi.clearAllMocks();
     liveRecommendations.mockResolvedValue({ status: 'ok', recommendations: [recommendation], total: 1, sales_window: { is_open: true } });
   });
   afterEach(() => vi.useRealTimers());
-
-  it('票单失败仍展示预测', async () => {
-    tickets.mockRejectedValueOnce(new Error('票单故障'));
-    render(<RecommendationsPage embedded />);
-    expect(await screen.findByLabelText('上海海港 VS 山东泰山')).toBeInTheDocument();
-    expect(screen.getByText(/票单故障/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '刷新票单' })).toBeInTheDocument();
-  });
 
   it('推荐失败有独立重试且没有伪装空数据', async () => {
     liveRecommendations.mockRejectedValueOnce(new Error('预测故障'));
@@ -287,11 +343,12 @@ describe('预测独立资源与证据分组', () => {
     const onMatchSelect = vi.fn();
     render(<RecommendationsPage embedded onMatchSelect={onMatchSelect} />);
     await screen.findByLabelText('上海海港 VS 山东泰山');
+    fireEvent.click(screen.getByText('搜索球队、联赛或模型'));
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索预测赛事' }), { target: { value: '不存在' } });
     expect(screen.getByText('预测筛选无结果')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '清空预测筛选' }));
     fireEvent.change(screen.getByRole('combobox', { name: '预测联赛' }), { target: { value: '中超' } });
-    fireEvent.click(screen.getByLabelText('上海海港 VS 山东泰山'));
+    fireEvent.click(screen.getByText('查看理由与历史'));
     expect(onMatchSelect).toHaveBeenCalledWith(expect.objectContaining({ matchId: 901 }));
   });
 
@@ -301,16 +358,17 @@ describe('预测独立资源与证据分组', () => {
       { ...recommendation, prediction_id: 12, predict_time: '2026-07-08T10:00:00' },
       { ...recommendation, prediction_id: 13, odds_snapshot_time: '2026-07-08T10:00:00' }], sales_window: { is_open: true } });
     const { container } = render(<RecommendationsPage embedded />);
-    await waitFor(() => expect(container.querySelectorAll('table.recommendation-table tbody tr')).toHaveLength(4));
+    await waitFor(() => expect(container.querySelectorAll('.prediction-brief')).toHaveLength(4));
   });
 
   it('推荐分页每页25组，筛选后回第一页', async () => {
     liveRecommendations.mockResolvedValue({ status: 'ok', total: 26,
       recommendations: Array.from({ length: 26 }, (_, i) => ({ ...recommendation, prediction_id: 20 + i, match_id: 1000 + i, home_team: `界面测试主队${i}` })), sales_window: { is_open: true } });
     const { container } = render(<RecommendationsPage embedded />);
-    await waitFor(() => expect(container.querySelectorAll('table.recommendation-table tbody tr')).toHaveLength(25));
+    await waitFor(() => expect(container.querySelectorAll('.prediction-brief')).toHaveLength(25));
     fireEvent.click(screen.getByRole('button', { name: '下一页预测' }));
-    expect(container.querySelectorAll('table.recommendation-table tbody tr')).toHaveLength(1);
+    expect(container.querySelectorAll('.prediction-brief')).toHaveLength(1);
+    fireEvent.click(screen.getByText('搜索球队、联赛或模型'));
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索预测赛事' }), { target: { value: '主队0' } });
     expect(screen.getByText(/第 1 \/ 1 页/)).toBeInTheDocument();
   });
@@ -334,40 +392,152 @@ describe('预测独立资源与证据分组', () => {
   it('正EV为空时保留原基线回退查询并说明', async () => {
     liveRecommendations.mockResolvedValueOnce({ status: 'ok', recommendations: [], total: 0, sales_window: { is_open: true } });
     render(<RecommendationsPage embedded />);
-    expect(await screen.findByText(/当前无正 EV 投注推荐/)).toBeInTheDocument();
+    expect(await screen.findByText(/未查到符合默认筛选条件的推荐/)).toBeInTheDocument();
     expect(liveRecommendations).toHaveBeenLastCalledWith({ limit: 500, min_ev: -1, min_confidence: 0 });
   });
 
-  it('每30秒刷新预测和票单', async () => {
+  it('每30秒刷新预测，票单从独立入口查看', async () => {
     vi.useFakeTimers(); render(<RecommendationsPage embedded />);
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     await act(async () => { vi.advanceTimersByTime(30_000); await Promise.resolve(); });
-    expect(liveRecommendations).toHaveBeenCalledTimes(2); expect(tickets).toHaveBeenCalledTimes(2);
+    expect(liveRecommendations).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('link', { name: '查看票单记录' })).toHaveAttribute('href', '#/tickets');
   });
 });
 
 
 describe('预测数值与边界', () => {
-  beforeEach(() => { vi.clearAllMocks(); tickets.mockResolvedValue({ tickets: [], total: 0 }); });
+  beforeEach(() => { vi.clearAllMocks(); });
+  it('按北京时间显示来源时间，用百分点和百分比分别显示概率差与回报率', async () => {
+    liveRecommendations.mockResolvedValue({ status: 'ok', recommendations: [recommendation], total: 1 });
+    render(<RecommendationsPage embedded />);
+    fireEvent.click(await screen.findByText('查看专业指标'));
+    expect(await screen.findByText('预测 2026-07-08 09:00:00')).toBeInTheDocument();
+    expect(screen.getByText('赔率 2026-07-08 09:00:00')).toBeInTheDocument();
+    expect(screen.getByText('+13.0')).toBeInTheDocument();
+    expect(screen.getByText('+12.00%')).toBeInTheDocument();
+  });
   it('零概率和负EV准确显示', async () => {
     liveRecommendations.mockResolvedValue({ status: 'ok', recommendations: [{ ...recommendation, model_probability: 0, ev: -0.12 }], total: 1 });
     render(<RecommendationsPage embedded />);
-    expect(await screen.findByText('0.0%')).toBeInTheDocument(); expect(screen.getByText('-0.120')).toBeInTheDocument();
-    expect(screen.queryByText('+-0.120')).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByText('查看专业指标'));
+    expect(await screen.findByText('0.0%')).toBeInTheDocument(); expect(screen.getByText('-12.00%')).toBeInTheDocument();
+    expect(screen.queryByText('+-12.00%')).not.toBeInTheDocument();
   });
   it('非法概率拒绝而非NaN显示', async () => {
     liveRecommendations.mockResolvedValue({ status: 'ok', recommendations: [{ ...recommendation, model_probability: NaN }], total: 1 });
     render(<RecommendationsPage embedded />);
     expect(await screen.findByText(/预测数据格式不正确/)).toBeInTheDocument(); expect(screen.queryByText('NaN%')).not.toBeInTheDocument();
   });
+  it('搜索模型后仍保留同场相反结果，排除其他比赛', async () => {
+    const onMatchSelect = vi.fn();
+    const other = { ...recommendation, prediction_id: 11, model_name: '模型B', option_code: '0', option_name: '客胜' };
+    liveRecommendations.mockResolvedValue({ status: 'ok', recommendations: [recommendation, other, { ...other, match_id: 902 }], total: 3 });
+    render(<RecommendationsPage embedded onMatchSelect={onMatchSelect} />);
+    fireEvent.change(await screen.findByLabelText('搜索预测赛事'), { target: { value: 'xgb-main' } });
+    expect(await screen.findByText(/最多只能命中一种/)).toBeVisible();
+    fireEvent.click(screen.getByText('查看理由与历史'));
+    expect(onMatchSelect).toHaveBeenCalledWith(expect.objectContaining({ options: [recommendation], alternatives: [other] }));
+  });
   it('分组选择只返回该模型证据并支持键盘', async () => {
     const onMatchSelect = vi.fn();
     liveRecommendations.mockResolvedValue({ status: 'ok', recommendations: [recommendation, { ...recommendation, prediction_id: 11, model_name: '模型B' }], total: 2 });
     render(<RecommendationsPage embedded onMatchSelect={onMatchSelect} />);
+    fireEvent.click(await screen.findByText('查看专业指标'));
     const labels = await screen.findAllByLabelText('上海海港 VS 山东泰山');
     fireEvent.keyDown(labels[1].closest('tr')!, { key: 'Enter' });
     expect(onMatchSelect).toHaveBeenCalledWith(expect.objectContaining({ options: [expect.objectContaining({ model_name: '模型B' })] }));
     fireEvent.click(screen.getByLabelText('强信号队列').querySelector('button')!);
     expect(onMatchSelect).toHaveBeenLastCalledWith(expect.objectContaining({ options: [recommendation] }));
+  });
+});
+
+describe('单场推荐依据', () => {
+  beforeEach(() => { calibration.mockReset(); });
+  const result = (bins: unknown[]) => ({ status: 'ok', model_name: recommendation.model_name, bins });
+  it('按最接近的历史组解释概率，同一组多个选项只请求一次', async () => {
+    calibration.mockResolvedValue(result([
+      { pred_mean: 0.2, actual_freq: 0.1, count: 30 },
+      { pred_mean: 0.56, actual_freq: 0.5, count: 30 },
+    ]));
+    render(<RecommendationReasons options={[recommendation, { ...recommendation, option_code: '1', option_name: '平', model_probability: 0.2, ev: -0.1 }]} />);
+    expect(await screen.findByText(/56.0%，实际命中 50.0%/)).toBeInTheDocument();
+    expect(screen.getByText(/20.0%，实际命中 10.0%/)).toBeInTheDocument();
+    expect(screen.getByText(/高估了约 12.92 个百分点/)).toBeInTheDocument();
+    expect(screen.getByText(/有 39.0% 的可能猜错/)).toBeVisible();
+    expect(screen.getByText(/实际命中率比预测低 6.0 个百分点/)).toBeInTheDocument();
+    expect(screen.getByText(/赔率约为 1.639/)).toBeInTheDocument();
+    expect(screen.getByText(/已经没有预期收益/)).toBeInTheDocument();
+    expect(screen.getByText(/未超过保本线/)).toBeInTheDocument();
+    expect(calibration).toHaveBeenCalledExactlyOnceWith({ model_name: 'xgb-main', n_bins: 10 });
+  });
+  it('同一模型的不同选项分别说明冲突和赔率时间', async () => {
+    calibration.mockResolvedValue(result([]));
+    render(<RecommendationReasons options={[recommendation, { ...recommendation,
+      prediction_id: 12, option_code: '1', option_name: '平局', odds_snapshot_time: '2026-07-08T08:30:00' }]} />);
+    expect(screen.getByText(/同场还有预测选了平局/)).toBeVisible();
+    expect(screen.getAllByText('需要核实')).toHaveLength(2);
+    expect(screen.getByText(/赔率取自 2026-07-08 08:30:00/)).toBeVisible();
+    expect(screen.getByText(/赔率取自 2026-07-08 09:00:00/)).toBeVisible();
+    expect(await screen.findAllByText(/历史样本不足/)).toHaveLength(2);
+  });
+  it('正预期也可能更容易猜错', async () => {
+    calibration.mockResolvedValue(result([]));
+    render(<RecommendationReasons options={[{ ...recommendation, sp_value: 3, model_probability: 0.4, ev: 0.2 }]} />);
+    expect(screen.getByText(/未命中的可能性也更大/)).toBeInTheDocument();
+    expect(screen.getByText(/有 60.0% 的可能猜错/)).toBeVisible();
+    expect(await screen.findByText(/历史样本不足/)).toBeInTheDocument();
+  });
+  it('让球保留盘口，不套用胜平负历史', () => {
+    render(<RecommendationReasons options={[{ ...recommendation, play_type: 'rqspf', option_name: '让胜(-1)' }]} />);
+    expect(screen.getByText(/让胜\(-1\)/)).toBeInTheDocument();
+    expect(screen.getByText(/暂无同模型/)).toBeInTheDocument();
+    expect(calibration).not.toHaveBeenCalled();
+  });
+  it('区分历史加载失败、重试成功但没有接近的组', async () => {
+    calibration.mockRejectedValueOnce(new Error()).mockResolvedValueOnce(result([{ pred_mean: 0.55, actual_freq: 0.4, count: 10 }]));
+    render(<RecommendationReasons options={[recommendation]} />);
+    fireEvent.click(await screen.findByText('重试历史对照'));
+    expect(await screen.findByText(/没有平均概率相差/)).toBeInTheDocument();
+  });
+  it('休市详情保留其他模型的相反结果，不将概率相加', async () => {
+    calibration.mockResolvedValue(result([]));
+    render(<RecommendationReasons options={[recommendation]} reviewOnly="当前休市" alternatives={[
+      { ...recommendation, prediction_id: 11, model_name: '模型B', option_code: '0', option_name: '客胜' },
+    ]} />);
+    expect(screen.getByText(/客胜 · 模型B/)).toBeInTheDocument();
+    expect(screen.getByText(/先放弃沿用/)).toBeInTheDocument();
+    expect(await screen.findByText(/历史样本不足/)).toBeInTheDocument();
+  });
+  it.each([null, 79.9, 110])('资料分数为 %s 时提示核对，不列入达标摘要', async data_completeness => {
+    calibration.mockResolvedValue(result([]));
+    const option = { ...recommendation, data_completeness };
+    expect(buildRecommendationInsightSummary([option]).strongSignals).toEqual([]);
+    render(<RecommendationReasons options={[option]} />);
+    expect(screen.getByText('先核实赛前资料')).toBeVisible();
+    expect(screen.getByText(data_completeness === 79.9 ? /低于 80 分要求/ : /完整度未知/)).toBeVisible();
+    expect(screen.queryByText('去模拟选号核对赔率')).toBeNull();
+    expect(screen.getByText('核对本场资料和阵容')).toHaveAttribute('href', '#/matches/901');
+    expect(await screen.findByText(/历史样本不足/)).toBeVisible();
+  });
+
+  it('80 分只表示资料达标，仍需核对其他结果', async () => {
+    calibration.mockResolvedValue(result([]));
+    const option = { ...recommendation, data_completeness: 80 };
+    expect(buildRecommendationInsightSummary([option]).strongSignals).toHaveLength(1);
+    render(<RecommendationReasons options={[option]} alternatives={[
+      { ...option, prediction_id: 12, option_code: '0', option_name: '客胜', model_name: '乙模型' },
+    ]} />);
+    expect(screen.getByText('先看不同预测')).toBeVisible();
+    expect(screen.getByText(/同场还有预测选了客胜/)).toBeVisible();
+    expect(screen.getByText(/80 分。此分数不代表命中概率/)).toBeVisible();
+    expect(screen.getByText(/客胜 · 乙模型/)).toBeVisible();
+    expect(await screen.findByText(/历史样本不足/)).toBeVisible();
+  });
+
+  it('空历史不显示为零命中', async () => {
+    calibration.mockResolvedValue(result([]));
+    render(<RecommendationReasons options={[recommendation]} />);
+    expect(await screen.findByText(/历史样本不足/)).toBeInTheDocument();
   });
 });

@@ -50,3 +50,9 @@
 @media (max-width: 1000px) { .lc-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }.lc-team-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) { .lc-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }.lc-panel { padding: 12px; }.lc-team-grid, .lc-roadmap { grid-template-columns: 1fr; }.lc-metric { padding: 12px; }.lc-fixture-teams { font-size: 13px; gap: 8px; } }
 @media (max-width: 375px) { .lc-toolbar, .lc-fixture-filters { grid-template-columns: 1fr; } }
+.lc-reading { font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+.lc-reading h3 { font-size: 16px; margin: 18px 0 10px; }
+.lc-reading p { margin: 8px 0; }
+.lc-venues { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; }
+.lc-venues > div { display: grid; gap: 5px; background: var(--fqp-panel-2); border: 1px solid var(--fqp-border); padding: 12px; border-radius: 8px; font-variant-numeric: tabular-nums; }
+.lc-venues span { color: var(--fqp-text-muted); }

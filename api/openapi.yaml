@@ -633,44 +633,8 @@ paths:
           schema: { type: integer }
       responses:
         '201': { description: Created }
-  /api/v1/modules:
+  /api/v1/agent-summary:
     get:
-      summary: 查询运行时模块注册表
-      tags: [ui]
+      summary: 查询任务运行数、超时数、近一天失败次数和调度心跳
       responses:
-        '200': { description: 模块分层、依赖与面板映射 }
-  /api/v1/modules/{module_code}/status:
-    patch:
-      summary: 更新运行时模块启停状态
-      tags: [ui]
-      parameters:
-        - name: module_code
-          in: path
-          required: true
-          schema: { type: string }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [disabled]
-              properties:
-                disabled: { type: boolean }
-      responses:
-        '200': { description: 模块状态已更新 }
-        '404': { description: 模块不存在 }
-        '409': { description: 必需模块或依赖关系阻止更新 }
-  /api/v1/ui/panels:
-    get:
-      summary: 查询可见功能面板
-      tags: [ui]
-      parameters:
-        - name: disabledModules
-          in: query
-          required: false
-          schema:
-            type: array
-            items: { type: string }
-      responses:
-        '200': { description: 按功能顺序返回的面板注册表 }
+        '200': { description: 任务计数 summary 和调度状态 scheduler }

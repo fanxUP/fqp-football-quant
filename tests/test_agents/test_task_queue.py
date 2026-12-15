@@ -5,24 +5,12 @@ import pytest
 
 from scripts.agents.task_queue import (
     check_job_dependencies,
-    retry_tracked_job,
     start_tracked_job,
 )
 
 
 def test_empty_dependencies_are_allowed():
     check_job_dependencies([])
-
-
-def test_retry_hands_the_new_execution_id_to_the_caller():
-    conn = MagicMock()
-    with (
-        patch("scripts.agents.task_queue.get_db") as get_db,
-        patch("scripts.agents.task_queue.retry_job_run", return_value=43) as retry,
-    ):
-        get_db.return_value.__enter__.return_value = conn
-        assert retry_tracked_job(42, max_retries=1) == 43
-        retry.assert_called_once_with(conn, 42, max_retries=1)
 
 
 def test_latest_failed_dependency_blocks():

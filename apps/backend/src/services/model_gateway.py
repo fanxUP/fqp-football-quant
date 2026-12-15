@@ -65,16 +65,14 @@ def invoke_agent_model(conn: Any, agent_code: str, prompt: str) -> ModelReply:
     except ValueError as exc:
         raise ModelGatewayError(str(exc)) from exc
     try:
-        timeout = 60.0 if agent_code == "post_match_report_agent" else 30.0
-        max_tokens = 2_400 if agent_code == "post_match_report_agent" else 800
         with provider_connection(conn) as credential_conn:
             result = invoke_provider(
                 credential_conn,
                 provider_code,
                 prompt,
                 system_instruction,
-                max_tokens=max_tokens,
-                timeout=timeout,
+                max_tokens=800,
+                timeout=30.0,
                 agent_code=agent_code,
             )
         content = str(result["content"])

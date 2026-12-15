@@ -8,7 +8,7 @@ ticket, recommendation, or risk-control records.
 from __future__ import annotations
 
 import math
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -40,20 +40,6 @@ _DIRECTION_OPTIONS = {
     "客胜": "0",
     "主负": "0",
     "让球客胜": "0",
-}
-_ERROR_LABELS = {
-    "MODEL_OVERCONFIDENCE": "模型过度自信",
-    "DRAW_UNDERESTIMATED": "低估平局",
-    "FAVOURITE_DIRECTION_REVERSED": "胜负方向反转",
-    "POSITIVE_EV_MISSED": "正EV未兑现",
-    "PREDICTION_MISS": "一般预测偏差",
-}
-_ERROR_ACTIONS = {
-    "MODEL_OVERCONFIDENCE": "复核高概率区间的校准误差，降低未经充分证据支持的置信度。",
-    "DRAW_UNDERESTIMATED": "复核低比分和平局先验，并检查临场阵容与节奏证据。",
-    "FAVOURITE_DIRECTION_REVERSED": "复核球队强弱、主客场修正及临场赔率方向。",
-    "POSITIVE_EV_MISSED": "复核推荐时点与休市赔率之间的数据时效差异。",
-    "PREDICTION_MISS": "继续积累同类样本，避免根据单场结果调整模型。",
 }
 
 
@@ -343,51 +329,6 @@ def _breakdown_rows(samples: Sequence[Mapping[str, Any]], key: str) -> list[dict
     return sorted(rows, key=lambda row: (-row["sampleCount"], row["key"]))
 
 
-def _errors(samples: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    items = []
-    for row in samples:
-        if row.get("isCorrect"):
-            continue
-        probability = float(row.get("modelProbability") or 0)
-        predicted = str(row.get("predictedOption") or "")
-        actual = str(row.get("actualOption") or "")
-        code: str
-        if probability >= 0.60:
-            code = "MODEL_OVERCONFIDENCE"
-        elif actual == "1" and predicted != "1":
-            code = "DRAW_UNDERESTIMATED"
-        elif {predicted, actual} == {"3", "0"}:
-            code = "FAVOURITE_DIRECTION_REVERSED"
-        elif float(row.get("ev") or 0) > 0.03:
-            code = "POSITIVE_EV_MISSED"
-        else:
-            code = "PREDICTION_MISS"
-        items.append(
-            {
-                "code": code,
-                "label": _ERROR_LABELS[code],
-                "matchId": row.get("matchId"),
-                "modelName": row.get("modelName"),
-                "playType": row.get("playType"),
-                "predictedOption": predicted,
-                "actualOption": actual,
-                "modelProbability": probability,
-                "suggestedAction": _ERROR_ACTIONS[code],
-            }
-        )
-    counts: Counter[str] = Counter(str(item["code"]) for item in items)
-    by_type = [
-        {
-            "code": code,
-            "label": _ERROR_LABELS[code],
-            "count": count,
-            "suggestedAction": _ERROR_ACTIONS[code],
-        }
-        for code, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
-    ]
-    return {"errorCount": len(items), "byType": by_type, "items": items[:50]}
-
-
 def _evidence(cards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     rows = [
         evidence
@@ -416,40 +357,10 @@ def _evidence(cards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _strategy(
-    metrics: Mapping[str, Any], errors: Mapping[str, Any], evidence: Mapping[str, Any]
-) -> dict[str, Any]:
-    findings: list[str] = []
-    actions: list[str] = []
-    samples = int(metrics.get("sampleCount") or 0)
-    if samples < 30:
-        findings.append(f"当前仅有 {samples} 个可评估模型选择，结论仍受小样本影响。")
-    if metrics.get("calibrationError") is not None:
-        findings.append(f"概率校准误差 ECE 为 {float(metrics['calibrationError']):.2%}。")
-    if metrics.get("averageClv") is not None:
-        findings.append(f"平均 CLV 为 {float(metrics['averageClv']):+.2%}。")
-    if errors.get("byType"):
-        leading = errors["byType"][0]
-        findings.append(f"主要错因是{leading['label']}（{leading['count']}次）。")
-        actions.append(str(leading["suggestedAction"]))
-    if int(evidence.get("newsEvidenceCount") or 0) == 0:
-        actions.append("本期没有可靠新闻来源，涉及阵容、伤停和赛后事件的解释必须保持未核验。")
-    actions.append("仅在样本持续积累后复核模型，不根据单场输赢自动改动预测、投注或风控。")
-    return {
-        "status": "review_required"
-        if errors.get("errorCount") or evidence.get("missingMatchCount")
-        else "observed",
-        "findings": findings,
-        "actions": actions,
-        "safetyNotice": "该总结只用于人工研究复盘，不会自动修改模型、推荐、投注或风控。",
-    }
-
-
 def build_daily_performance(match_cards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Score one immutable day from confirmed results and pre-kickoff signals."""
     samples = [sample for card in match_cards for sample in _sample_groups(card)]
     metrics = _metrics(samples)
-    errors = _errors(samples)
     evidence = _evidence(match_cards)
     return {
         "performanceMetrics": metrics,
@@ -458,9 +369,7 @@ def build_daily_performance(match_cards: Sequence[Mapping[str, Any]]) -> dict[st
             "playTypes": _breakdown_rows(samples, "playType"),
             "leagues": _breakdown_rows(samples, "leagueName"),
         },
-        "errorAnalysis": errors,
         "evidenceSummary": evidence,
-        "strategySummary": _strategy(metrics, errors, evidence),
         "performanceSeries": samples,
     }
 
@@ -474,7 +383,6 @@ def build_periodic_performance(daily_snapshots: Sequence[Mapping[str, Any]]) -> 
         if isinstance(sample, Mapping)
     ]
     metrics = _metrics(samples)
-    errors = _errors(samples)
     evidence_fields = (
         "evidenceCount",
         "coveredMatchCount",
@@ -499,8 +407,6 @@ def build_periodic_performance(daily_snapshots: Sequence[Mapping[str, Any]]) -> 
             "playTypes": _breakdown_rows(samples, "playType"),
             "leagues": _breakdown_rows(samples, "leagueName"),
         },
-        "errorAnalysis": errors,
         "evidenceSummary": evidence,
-        "strategySummary": _strategy(metrics, errors, evidence),
         "performanceSeries": samples,
     }

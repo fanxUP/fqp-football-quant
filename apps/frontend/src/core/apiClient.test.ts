@@ -7,12 +7,12 @@ describe('api client GET request coalescing', () => {
     vi.useRealTimers();
   });
 
-  it('reads only the exact dashboard prediction count and coalesces concurrent reads', async () => {
+  it('coalesces concurrent today dashboard reads', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ total: 42 }) });
     vi.stubGlobal('fetch', fetchMock);
-    await expect(Promise.all([api.dashboard.predictionCount(), api.dashboard.predictionCount()])).resolves.toEqual([{ total: 42 }, { total: 42 }]);
+    await expect(Promise.all([api.dashboard.today(), api.dashboard.today()])).resolves.toEqual([{ total: 42 }, { total: 42 }]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/dashboard/prediction-count');
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/dashboard/today');
   });
 
   it('prediction summary requests use summary-only mode without fetching recent rows', async () => {
@@ -21,17 +21,6 @@ describe('api client GET request coalescing', () => {
     await api.predictions({ limit: 200, include_summary: false });
     await api.predictions({ summary_only: true });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['/api/predictions?limit=200&include_summary=false', '/api/predictions?summary_only=true']);
-  });
-
-  it('sends zero for a ticket count and preserves ticket page offsets', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ tickets: [], total: 83 }) });
-    vi.stubGlobal('fetch', fetchMock);
-    await api.tickets({ status: 'generated', limit: 0 });
-    await api.tickets({ limit: 20, offset: 40 });
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      '/api/tickets?status=generated&limit=0',
-      '/api/tickets?limit=20&offset=40',
-    ]);
   });
 
   it('shares an in-flight GET request and allows a fresh request after completion', async () => {
@@ -100,20 +89,6 @@ describe('api client GET request coalescing', () => {
     );
   });
 
-  it('keeps model interpretation calls open beyond the standard request timeout', async () => {
-    vi.useFakeTimers();
-    let signal: AbortSignal | undefined;
-    vi.stubGlobal('fetch', vi.fn((_path: string, init?: RequestInit) => {
-      signal = init?.signal as AbortSignal;
-      return new Promise(() => undefined);
-    }));
-
-    void api.agentInterpretations.preMatch(42);
-    await vi.advanceTimersByTimeAsync(15_000);
-
-    expect(signal?.aborted).toBe(false);
-  });
-
   it('reads an automatic report archive by its fixed business source', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
@@ -149,15 +124,15 @@ describe('api client GET request coalescing', () => {
       init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
     }));
     vi.stubGlobal('fetch', fetchMock);
-    const reads = Promise.allSettled([api.agentOperations.tasks('failed'), api.agentOperations.tasks('failed')]);
+    const reads = Promise.allSettled([api.agentOperations.jobs('failed'), api.agentOperations.jobs('failed')]);
     await vi.advanceTimersByTimeAsync(15_000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(await reads).toEqual([
       { status: 'rejected', reason: expect.objectContaining({ status: 0, message: expect.stringContaining('超时') }) },
       { status: 'rejected', reason: expect.objectContaining({ status: 0, message: expect.stringContaining('超时') }) },
     ]);
-    fetchMock.mockResolvedValueOnce(new Response('{"tasks":[]}'));
-    await expect(api.agentOperations.tasks('failed')).resolves.toEqual({ tasks: [] });
+    fetchMock.mockResolvedValueOnce(new Response('{"jobs":[]}'));
+    await expect(api.agentOperations.jobs('failed')).resolves.toEqual({ jobs: [] });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 

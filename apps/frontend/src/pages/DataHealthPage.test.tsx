@@ -1,8 +1,9 @@
-import { act, render, screen } from '@testing-library/react';
+import { fireEvent, act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DataHealthPage from './DataHealthPage';
 
-const { mockHealth, mockOpsHealth, mockPipeline, mockCollectionStatus } = vi.hoisted(() => ({
+const { mockToday, mockHealth, mockOpsHealth, mockPipeline, mockCollectionStatus } = vi.hoisted(() => ({
+  mockToday: vi.fn(),
   mockHealth: vi.fn(),
   mockOpsHealth: vi.fn(),
   mockPipeline: vi.fn(),
@@ -11,6 +12,7 @@ const { mockHealth, mockOpsHealth, mockPipeline, mockCollectionStatus } = vi.hoi
 
 vi.mock('../core/apiClient', () => ({
   api: {
+    matches: { today: mockToday },
     health: mockHealth,
     ops: {
       health: mockOpsHealth,
@@ -29,6 +31,7 @@ describe('DataHealthPage', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockToday.mockResolvedValue({ matches: [] });
     mockHealth.mockResolvedValue({ status: 'ok', service: 'fqp' });
     mockOpsHealth.mockResolvedValue({ status: 'no_data' });
     mockPipeline.mockResolvedValue({
@@ -76,10 +79,8 @@ describe('DataHealthPage', () => {
       status: 'degraded',
       snapshot_date: '2026-07-13',
       metrics: {
-        uptime_days: 1,
         official_collection_rate: 1,
         odds_missing_rate: 1,
-        review_generation_rate: 0.5,
         backup_success: true,
         evidence_chain_completeness: null,
         data_contamination_count: null,
@@ -191,5 +192,40 @@ describe('DataHealthPage', () => {
 
     expect(mockPipeline).toHaveBeenCalledTimes(2);
     expect(mockCollectionStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('刷新失败后不再把旧的成功记录显示为当前状态', async () => {
+    mockCollectionStatus.mockResolvedValueOnce({ items: [{ status: 'ok', records_inserted: 1, records_updated: 0 }] })
+      .mockRejectedValueOnce(new Error());
+    mockPipeline.mockRejectedValueOnce(new Error());
+    render(<DataHealthPage />);
+    expect(await screen.findByText('已导入')).toBeVisible();
+    expect(screen.getByText(/暂时无法读取数据源和任务/)).toBeVisible();
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(screen.queryByText('已导入')).toBeNull();
+    expect(screen.getByText(/历史采集记录读取失败/)).toBeVisible();
+  });
+
+  it('counts overlapping gaps once and separates them from job failures', async () => {
+    mockToday.mockResolvedValue({ matches: [{ odds_count: 0, snapshot_time: null }] });
+    mockPipeline.mockResolvedValue({ sources: [], jobs: [
+      { code: 'feature_snapshot_build', status: 'degraded', category: 'model' },
+      { code: 'model_prediction', status: 'not_due', category: 'model' },
+    ] });
+    render(<DataHealthPage />);
+    expect(await screen.findByText('今天开赛 1 场，1 场需核对')).toBeVisible();
+    expect(screen.getByText(/1 场没有官方赔率，1 场尚未生成资料/)).toBeVisible();
+    expect(screen.getByText('逐场核对资料')).toHaveAttribute('href', '#/analysis?section=features');
+    expect(screen.getByText('生成比赛预测')).toBeVisible();
+    fireEvent.click(screen.getByLabelText('只看需核对'));
+    expect(screen.queryByText('生成比赛预测')).toBeNull();
+    expect(screen.getByText('请逐场核对缺少的资料和生成时间。')).toBeVisible();
+  });
+
+  it('keeps task results when today cannot be read', async () => {
+    mockToday.mockRejectedValueOnce(new Error());
+    render(<DataHealthPage />);
+    expect(await screen.findByText('今日赛程读取失败，暂时无法判断。')).toBeVisible();
+    expect(screen.getByText('官方竞彩赛果 (sporttery.cn)')).toBeVisible();
   });
 });

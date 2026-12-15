@@ -117,10 +117,10 @@ def test_forecast_without_explicit_business_target_is_not_usable():
 
 @pytest.mark.parametrize("same_family", [False, True])
 def test_lower_rank_majority_and_reposts_do_not_overrule_field_authority(same_family):
-    items = [candidate(value=5), candidate("api_football", 15), candidate("newsapi", 15)]
+    items = [candidate(value=5), candidate("api_football", 15), candidate("titan007", 15)]
     if same_family:
         items[1][0]["source_family"] = items[2][0]["source_family"] = "repost_origin"
-    result = resolve(items, policy(sources={"open_meteo": 1, "api_football": 10, "newsapi": 10}))
+    result = resolve(items, policy(sources={"open_meteo": 1, "api_football": 10, "titan007": 10}))
     assert result["value"] == 5 and result["selected_indexes"] == [0]
     assert all(c["reason"] == "lower_authority" for c in result["candidates"][1:])
     assert result["disagreement_indexes"] == [1, 2]

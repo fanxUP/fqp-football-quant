@@ -5,6 +5,7 @@ import { calculateLedgerStats } from '../core/bettingTickets';
 
 const apiMocks = vi.hoisted(() => ({
   tickets: vi.fn(),
+  realTicketItems: vi.fn(),
   deleteTicket: vi.fn(),
   deleteSimulationTicket: vi.fn(),
 }));
@@ -46,6 +47,7 @@ describe('TicketsPage', () => {
       return { status: 'ok' };
     });
     apiMocks.deleteSimulationTicket.mockReset().mockResolvedValue({ status: 'ok', refunded: 2 });
+    apiMocks.realTicketItems.mockReset();
     vi.stubGlobal('confirm', vi.fn(() => true));
   });
 
@@ -74,8 +76,8 @@ describe('TicketsPage', () => {
 
   it('赢票使用红色、输票使用绿色，且卡片和大水印共用状态色', () => {
     const outcomeTickets = [
-        { ...realTicket, ticketUid: 'real:13', ticketNumber: '20260714003', legacyId: 13, title: '赢票', status: 'settled', isWon: true },
-        { ...realTicket, ticketUid: 'real:14', ticketNumber: '20260714004', legacyId: 14, title: '输票', status: 'settled', isWon: false },
+        { ...realTicket, ticketUid: 'real:13', ticketNumber: '20260714003', legacyId: 13, title: '赢票', status: 'settled', isWon: true, settledAmount: 3, profitLoss: 1 },
+        { ...realTicket, ticketUid: 'real:14', ticketNumber: '20260714004', legacyId: 14, title: '输票', status: 'settled', isWon: true, settledAmount: 1.75, profitLoss: -0.25 },
       ];
     apiMocks.tickets.mockResolvedValueOnce({ tickets: outcomeTickets, total: 2,
       summary: calculateLedgerStats(outcomeTickets), byOwner: { me: calculateLedgerStats(outcomeTickets) }, nextCursor: null });
@@ -87,9 +89,38 @@ describe('TicketsPage', () => {
 
       expect(wonCard?.style.getPropertyValue('--lottery-outcome-color')).toBe('var(--fqp-danger, #ef4444)');
       expect(lostCard?.style.getPropertyValue('--lottery-outcome-color')).toBe('var(--fqp-success, #16a34a)');
-      expect(wonCard?.querySelector('.lottery-ticket-watermark')).toHaveTextContent('赢');
-      expect(lostCard?.querySelector('.lottery-ticket-watermark')).toHaveTextContent('输');
+      expect(wonCard?.querySelector('.lottery-ticket-watermark')).toHaveTextContent('赚');
+      expect(lostCard?.querySelector('.lottery-ticket-watermark')).toHaveTextContent('亏');
     });
+  });
+
+  it('历史实票展示绑定的快照，并可读取缩略列表以外的票项', async () => {
+    const item = {
+      matchId: 87, matchCode: '周二001', homeTeam: '主队', awayTeam: '客队',
+      playType: 'spf', optionCode: '3', optionName: '胜', spValue: 1.8,
+      oddsSource: 'official_pre_close', oddsSnapshotId: 7001, oddsSnapshotTime: '2026-07-14T18:30:00',
+    };
+    const preview = Array.from({ length: 4 }, (_, index) => ({ ...item, matchId: 87 + index, oddsSnapshotId: 7001 + index }));
+    const historical = { ...realTicket, source: 'time_machine' as const, itemCount: 5, items: preview };
+    const summary = calculateLedgerStats([historical]);
+    apiMocks.tickets.mockResolvedValueOnce({
+      tickets: [historical], total: 1, summary, byOwner: { me: summary }, nextCursor: null,
+    });
+    apiMocks.realTicketItems.mockResolvedValueOnce([
+      ...preview,
+      {
+        ...item, matchId: 91, matchCode: '周二005', oddsSnapshotId: 7005,
+        oddsSource: 'official_pre_kickoff', oddsSnapshotTime: '2026-07-14T20:15:00',
+      },
+    ]);
+    render(<TicketsPage />);
+
+    fireEvent.click(await screen.findByText('彩票编号 20260714001'));
+    expect(await screen.findByText(/官方停售前 · 赔率快照 #7001 · 2026-07-14 18:30:00/)).toBeInTheDocument();
+    expect(apiMocks.realTicketItems).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '查看全部 5 个投注项' }));
+    expect(await screen.findByText(/官方开球前 · 赔率快照 #7005 · 2026-07-14 20:15:00/)).toBeInTheDocument();
+    expect(apiMocks.realTicketItems).toHaveBeenCalledWith(12);
   });
 
   it('页面保持打开时自动同步新增和结算的彩票', async () => {
@@ -128,10 +159,72 @@ describe('TicketsPage', () => {
     expect(screen.queryByRole('button', { name: '加载更多' })).not.toBeInTheDocument();
   });
 
+  it('分开统计模拟票，部分返还仍显示净亏并核对逐项赛果', async () => {
+    render(<TicketsPage />);
+    expect(await screen.findByText(/选择实票或模拟票后/)).toBeInTheDocument();
+    expect(screen.queryByText('已结算净盈亏')).toBeNull();
+    const ticket = { ...simulationTicket, status: 'settled', isWon: true, profitLoss: -0.25,
+      settledAmount: 1.75, notes: '示例模型 · 预测概率 54.0%', items: [
+        { matchId: 8, matchCode: '7001', playType: 'spf', optionCode: '3', optionName: '主胜', spValue: 2, actualResult: '1', hit: false, homeTeam: '甲', awayTeam: '乙' },
+        { matchId: 9, matchCode: '7002', playType: 'spf', optionCode: '1', optionName: '平', spValue: 3, actualResult: 'void', hit: null, homeTeam: '丙', awayTeam: '丁' },
+      ] };
+    const summary = calculateLedgerStats([ticket]);
+    apiMocks.tickets.mockResolvedValueOnce({ tickets: [ticket], summary, byOwner: { me: summary }, nextCursor: null });
+    fireEvent.change(screen.getByLabelText('票单类型'), { target: { value: 'simulation' } });
+    expect(await screen.findAllByText('-¥0.25')).toHaveLength(2);
+    expect(apiMocks.tickets).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'simulation' }));
+    expect(screen.getByText(/示例模型/)).toBeInTheDocument();
+    expect(screen.getByText(/赛果 平/)).toHaveTextContent('未命中');
+    expect(screen.getByText(/该场作废/)).toBeInTheDocument();
+    expect(screen.getByText(/有返还，但没收回投入，净亏 ¥0.25/)).toBeInTheDocument();
+    expect(screen.getByText(/未记录单独的退款金额/)).toBeInTheDocument();
+  });
+
+  it('退款已计入返还，同场多个选项分别统计，未命中项排在最前', async () => {
+    const item = { matchId: 8, matchCode: '7001', homeTeam: '甲', awayTeam: '乙', playType: 'spf', optionName: '', spValue: 3, actualResult: '1' };
+    const ticket = { ...simulationTicket, status: 'settled', stake: 6, settledAmount: 8, profitLoss: 2, refundedStake: 2,
+      itemCount: 3, items: [
+        { ...item, optionCode: '1', hit: true },
+        { ...item, optionCode: '3', hit: false },
+        { ...item, matchId: 9, optionCode: '0', actualResult: 'void', hit: null },
+      ] };
+    const summary = calculateLedgerStats([ticket]);
+    apiMocks.tickets.mockResolvedValueOnce({ tickets: [ticket], summary, byOwner: { me: summary }, nextCursor: null });
+    const { container } = render(<TicketsPage />);
+    expect(await screen.findByText('扣除投入后净赚 ¥2.00')).toBeInTheDocument();
+    expect(screen.getByText(/返还中已包含退款 ¥2.00/)).toBeInTheDocument();
+    expect(screen.getByText(/命中 1 项 · 未命中 1 项 · 作废 1 项/)).toBeInTheDocument();
+    expect(container.querySelector('.ticket-preview')).toHaveTextContent('命中 · 甲 对 乙 · 胜平负选了平，结果为平');
+    expect(container.querySelector('.lottery-match-row')).toHaveTextContent('未命中');
+  });
+
+  it('收起时说明只有退款，同时区别让球结果与普通胜平负', async () => {
+    const ticket = { ...simulationTicket, status: 'settled', stake: 4, settledAmount: 2, refundedStake: 2, profitLoss: -2,
+      items: [{ matchId: 8, matchCode: '7001', optionName: '主胜', spValue: 2, homeTeam: '甲', awayTeam: '乙', playType: 'rqspf', handicap: -1, optionCode: '3', actualResult: '1', hit: false }] };
+    const summary = calculateLedgerStats([ticket]);
+    apiMocks.tickets.mockResolvedValueOnce({ tickets: [ticket], summary, byOwner: { me: summary }, nextCursor: null });
+    render(<TicketsPage />);
+    const card = (await screen.findByText('返还全部来自退款')).closest('summary');
+    expect(card).toHaveTextContent('未命中 · 甲 对 乙');
+    expect(card).toHaveTextContent('主队 -1）选了主胜，结果为平');
+    expect(card).toHaveTextContent('-¥2.00');
+  });
+
+  it('旧票缺少逐项赛果且金额不一致时标明待核对', async () => {
+    const ticket = { ...simulationTicket, status: 'settled', settledAmount: 2, profitLoss: 3 };
+    const summary = calculateLedgerStats([ticket]);
+    apiMocks.tickets.mockResolvedValueOnce({ tickets: [ticket], summary, byOwner: { me: summary }, nextCursor: null });
+    render(<TicketsPage />);
+    expect(await screen.findByText(/请核对结算记录/)).toBeInTheDocument();
+    expect(screen.getByText(/结果未知 1 项/)).toBeInTheDocument();
+    expect(screen.getByText(/结算金额待核对/).closest('summary')).toHaveTextContent('待核对');
+    expect(screen.queryByText('+¥3.00')).toBeNull();
+  });
+
   it('切换状态将筛选传给后端并清除旧分页游标', async () => {
     render(<TicketsPage />);
-    fireEvent.change(await screen.findByRole('combobox', { name: '彩票状态' }), { target: { value: 'won' } });
-    await waitFor(() => expect(apiMocks.tickets).toHaveBeenLastCalledWith({ date: undefined, status: 'won', limit: 100 }));
+    fireEvent.change(await screen.findByRole('combobox', { name: '彩票状态' }), { target: { value: 'settled' } });
+    await waitFor(() => expect(apiMocks.tickets).toHaveBeenLastCalledWith({ date: undefined, status: 'settled', limit: 100 }));
   });
 
   it('历史彩票在后续页面时不会误报为没有彩票', async () => {
@@ -153,7 +246,7 @@ describe('TicketsPage query evidence', () => {
   it('新筛选失败不显示旧票或旧游标且不误报暂无彩票', async () => {
     apiMocks.tickets.mockResolvedValueOnce(response()).mockRejectedValue(new Error('筛选故障'));
     render(<TicketsPage />); await screen.findByRole('button', { name: '删除彩票 实票 #12' });
-    fireEvent.change(screen.getByRole('combobox', { name: '彩票状态' }), { target: { value: 'won' } });
+    fireEvent.change(screen.getByRole('combobox', { name: '彩票状态' }), { target: { value: 'settled' } });
     await screen.findByText(/筛选故障/);
     expect(screen.queryByRole('button', { name: '删除彩票 实票 #12' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '加载更多' })).not.toBeInTheDocument();

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { api } from '../core/apiClient';
 import { navigate } from '../core/router';
-import type { BettingTicket, BettingTicketSummary } from '../core/types';
+import type { BettingTicket, BettingTicketItemSummary, BettingTicketSummary } from '../core/types';
 import { ApiError } from '../core/types';
 import {
   calculateLedgerStats,
@@ -11,7 +11,6 @@ import {
   ticketOutcomeLabel,
   ticketOutcomeWatermark,
   ticketOwnerLabel,
-  ticketPrimaryMatchCode,
   ticketPrimaryMatchLabel,
   ticketSourceLabel,
 } from '../core/bettingTickets';
@@ -26,14 +25,28 @@ import { optionLabel, passTypeLabel, playTypeLabel, riskLabel, statusLabel, stra
 
 type DateFilter = 'all' | string;
 
+const ODDS_SOURCE_LABELS = new Map([
+  ['synthetic_model', '模型估算'],
+  ['official_pre_close', '官方停售前'],
+  ['official_pre_kickoff', '官方开球前'],
+]);
+
+function oddsEvidence(item: BettingTicketItemSummary): string {
+  return [
+    item.oddsSource && ODDS_SOURCE_LABELS.get(item.oddsSource),
+    item.oddsSnapshotId != null && `赔率快照 #${item.oddsSnapshotId}`,
+    item.oddsSnapshotTime && `${item.oddsSnapshotTime.replace('T', ' ')}（北京时间）`,
+  ].filter(Boolean).join(' · ');
+}
+
 function money(value: number | null | undefined): string {
-  return `¥${Number(value || 0).toFixed(0)}`;
+  return `¥${Number(value || 0).toFixed(2)}`;
 }
 
 function signedMoney(value: number | null | undefined): string {
   const amount = Number(value || 0);
   const sign = amount > 0 ? '+' : amount < 0 ? '-' : '';
-  return `${sign}¥${Math.abs(amount).toFixed(0)}`;
+  return `${sign}¥${Math.abs(amount).toFixed(2)}`;
 }
 
 function pct(value: number | null | undefined): string {
@@ -52,50 +65,136 @@ function ticketOutcomeColor(outcome: ReturnType<typeof ticketOutcome>): string {
   return 'var(--fqp-warning)';
 }
 
+function isMiss(item: BettingTicketItemSummary) {
+  return Boolean(item.actualResult && item.actualResult !== 'void' && item.hit === false);
+}
+
+function needsReview({ status, settledAmount, profitLoss, stake, refundedStake }: BettingTicket) {
+  return status === 'settled' && (settledAmount == null || profitLoss == null || settledAmount < 0
+    || Math.round(settledAmount * 100) - Math.round(stake * 100) !== Math.round(profitLoss * 100)
+    || (refundedStake != null && (!Number.isFinite(refundedStake) || refundedStake < 0 || refundedStake > settledAmount)));
+}
+
+function playLabel(item: BettingTicketItemSummary) {
+  const play = playTypeLabel(item.playType);
+  if (item.playType !== 'rqspf') return play;
+  return play + (item.handicap == null ? '（让球数未知）' : '（主队 ' + (item.handicap > 0 ? '+' : '') + item.handicap + '）');
+}
+
+function TicketPreview({ ticket, items }: { ticket: BettingTicket; items: BettingTicketItemSummary[] }) {
+  if (ticket.status !== 'settled') return null;
+  if (needsReview(ticket)) return <span className="ticket-preview">结算金额待核对，暂不判断盈亏</span>;
+  const resolved = items.filter(item => item.actualResult && item.actualResult !== 'void' && item.hit != null);
+  const profitable = (ticket.profitLoss ?? 0) > 0;
+  const first = resolved.find(item => item.hit === profitable) ?? resolved[0];
+  const voids = items.filter(item => item.actualResult === 'void').length;
+  const unknown = Math.max(ticket.itemCount, items.length) - resolved.length - voids;
+  const otherResults = [
+    resolved.length > 1 && '另有 ' + (resolved.length - 1) + ' 项已判定',
+    voids > 0 && voids + ' 项作废',
+    unknown > 0 && unknown + ' 项待核对',
+  ].filter(Boolean).join(' · ');
+  const refund = ticket.refundedStake;
+  return <span className="ticket-preview">
+    {refund != null && refund > 0 && <b>{refund === ticket.settledAmount ? '返还全部来自退款' : '返还含退款 ' + money(refund)}</b>}
+    {first && first.actualResult
+      ? <span>{first.hit ? '命中' : '未命中'} · {first.homeTeam} 对 {first.awayTeam} · {playLabel(first)}选了{optionLabel(first.playType, first.optionCode || first.optionName)}，结果为{optionLabel(first.playType, first.actualResult)}</span>
+      : voids > 0 && unknown === 0
+        ? '全部选项作废' : '缺少逐项结算结果，无法判断命中情况'}
+    {first && otherResults && <span>{otherResults}</span>}
+  </span>;
+}
+
+function SettlementReading({ ticket, items }: { ticket: BettingTicket; items: BettingTicketItemSummary[] }) {
+  const { settledAmount, profitLoss, refundedStake } = ticket;
+  const misses = items.filter(isMiss);
+  const hits = items.filter(item => item.actualResult && item.actualResult !== 'void' && item.hit === true).length;
+  const voids = items.filter(item => item.actualResult === 'void').length;
+  const unknown = Math.max(items.length, ticket.itemCount) - hits - misses.length - voids;
+  const consistent = !needsReview(ticket) && settledAmount != null && profitLoss != null;
+  return (
+    <section className="ticket-reading" aria-label="结算复盘">
+      <strong>{!consistent ? '金额缺失或不一致，请核对结算记录'
+        : profitLoss === 0 ? '返还与投入相同，净盈亏为零'
+        : profitLoss > 0 ? '扣除投入后净赚 ' + money(profitLoss)
+        : (settledAmount > 0 ? '有返还，但没收回投入，净亏 ' : '没有返还，净亏 ') + money(-profitLoss)}</strong>
+      {consistent && refundedStake != null && refundedStake > 0 && <p>返还中已包含退款 {money(refundedStake)}，无需再加一次。</p>}
+      {voids > 0 && refundedStake == null && <p>未记录单独的退款金额。串关中有比赛作废，不一定退回本金。</p>}
+      {voids > 0 && refundedStake === 0 && <p>作废场次按赔率 1 计算，本票没有单独退款。</p>}
+      {items.length || unknown ? <p>按选项统计 · 命中 {hits} 项 · 未命中 {misses.length} 项 · 作废 {voids} 项
+        {unknown > 0 && ' · 结果未知 ' + unknown + ' 项'}</p> : <p>缺少逐项赛果，无法判断哪些选项命中。</p>}
+      {items.length > 1 && ticket.passType !== 'single' && <p>每注串关里的有效选项都要命中，该注才有奖金。选项命中数不等于中奖注数。</p>}
+    </section>
+  );
+}
+
 function TicketCard({ ticket, deleting, onDelete }: {
   ticket: BettingTicket;
   deleting: boolean;
   onDelete: (ticket: BettingTicket) => void;
 }) {
-  const pl = ticket.profitLoss;
-  const outcome = ticketOutcome(ticket);
+  const [fullItems, setFullItems] = useState<BettingTicketItemSummary[] | null>(null);
+  const [loadingItems, setLoadingItems] = useState(false);
+  const [itemsError, setItemsError] = useState('');
+  const original = fullItems ?? ticket.items ?? [];
+  const items = ticket.status === 'settled'
+    ? [...original].sort((a, b) => Number(isMiss(b)) - Number(isMiss(a)))
+    : original;
+
+  const loadItems = async () => {
+    setLoadingItems(true);
+    setItemsError('');
+    try {
+      setFullItems(await api.betting.realTicketItems(ticket.legacyId));
+    } catch {
+      setItemsError('投注项读取失败，请重试。');
+    } finally {
+      setLoadingItems(false);
+    }
+  };
+
+  const review = needsReview(ticket);
+  const pl = !review && ticket.status === 'settled' ? ticket.profitLoss : null;
+  const outcome = review ? 'unknown' : ticketOutcome(ticket);
   const outcomeStyle = {
     '--lottery-outcome-color': ticketOutcomeColor(outcome),
   } as CSSProperties;
   const plColor = pl === null || pl === undefined
     ? 'var(--fqp-text-muted)'
-    : pl >= 0 ? 'var(--fqp-success)' : 'var(--fqp-danger, #ef4444)';
+    : ticketOutcomeColor(outcome);
 
   return (
     <details className="lottery-ticket-card" data-outcome={outcome} style={outcomeStyle}>
       <summary className="lottery-ticket-summary">
         <span className="lottery-ticket-watermark" aria-hidden="true">
-          {ticketOutcomeWatermark(ticket)}
+          {!review && ticketOutcomeWatermark(ticket)}
         </span>
         <span className="lottery-ticket-top">
           <span>
-            <span className="lottery-ticket-title">{playTypeLabel(ticket.playType)}</span>
+            <span className="lottery-ticket-title">{ticketKindLabel(ticket)} · {playTypeLabel(ticket.playType)}</span>
             <span className="lottery-ticket-meta">彩票编号 {ticket.ticketNumber}</span>
           </span>
         </span>
 
         <span className="lottery-ticket-grid" aria-label="彩票金额摘要">
           <span>
-            <span>票面金额</span>
+            <span>投入</span>
             <strong>{money(ticket.stake)}</strong>
           </span>
           <span>
-            <span>比赛编号</span>
-            <strong>{ticketPrimaryMatchCode(ticket)}</strong>
+            <span>税后返还</span>
+            <strong>{ticket.settledAmount == null ? "—" : money(ticket.settledAmount)}</strong>
           </span>
           <span>
-            <span>注数 / 倍数</span>
-            <strong>{ticket.betCount ?? '—'} 注 · {ticket.multiple} 倍</strong>
+            <span>净盈亏</span>
+            <strong style={{ color: plColor }}>{review ? '待核对' : pl == null || pl === 0 ? ticketOutcomeLabel(ticket) : signedMoney(pl)}</strong>
           </span>
         </span>
 
+        <TicketPreview ticket={ticket} items={items} />
         <span className="lottery-ticket-foot">
-          <span>{ticketPrimaryMatchLabel(ticket)}</span>
+          <span>{ticket.status === 'settled' ? [passTypeLabel(ticket.passType), ticket.matchCount > 0 && ticket.matchCount + ' 场', ticket.betCount != null && ticket.betCount + ' 注'].filter(Boolean).join(' · ')
+            : ticketPrimaryMatchLabel(ticket) + (ticket.matchCount > 1 && ticket.items?.length ? ' 等 ' + ticket.matchCount + ' 场' : '')}</span>
           <span className="lottery-expand-cue">
             <span className="lottery-expand-open">展开</span>
             <span className="lottery-expand-close">收起</span>
@@ -104,80 +203,98 @@ function TicketCard({ ticket, deleting, onDelete }: {
       </summary>
 
       <div className="lottery-ticket-details">
-        <div className="lottery-detail-grid">
-          <div>
-            <span>彩票编号</span>
-            <strong>{ticket.ticketNumber}</strong>
-          </div>
-          <div>
-            <span>购买日期</span>
-            <strong>{ticket.date || '未归档'}</strong>
-          </div>
-          <div>
-            <span>玩法</span>
-            <strong>{playTypeLabel(ticket.playType)}</strong>
-          </div>
-          <div>
-            <span>串关</span>
-            <strong>{passTypeLabel(ticket.passType)}</strong>
-          </div>
-        </div>
-
-        <div className="lottery-detail-grid">
-          <div>
-            <span>投注注数</span>
-            <strong>{ticket.betCount ?? '—'}</strong>
-          </div>
-          <div>
-            <span>理论最高</span>
-            <strong>{ticket.maxPrize === null ? '—' : money(ticket.maxPrize)}</strong>
-          </div>
-          <div>
-            <span>结算金额</span>
-            <strong>{ticket.settledAmount === null ? '—' : money(ticket.settledAmount)}</strong>
-          </div>
-          <div>
-            <span>盈亏 / ROI</span>
-            <strong style={{ color: plColor }}>
-              {pl === null || pl === undefined ? '—' : `${signedMoney(pl)} / ${pct(ticket.roi)}`}
-            </strong>
-          </div>
-          <div>
-            <span>比赛项数</span>
-            <strong>{ticket.itemCount} 项</strong>
-          </div>
-          <div>
-            <span>结算时间</span>
-            <strong>{ticket.settledAt ? ticket.settledAt.slice(0, 16).replace('T', ' ') : '待比赛完成'}</strong>
-          </div>
-          <div>
-            <span>状态</span>
-            <strong>{statusLabel(ticket.status)}</strong>
-          </div>
-        </div>
-
-        {(ticket.items?.length ?? 0) > 0 && (
+        {ticket.status === 'settled' && <SettlementReading ticket={ticket} items={items} />}
+        {ticket.kind === 'simulation' && ticket.owner === 'me' && (
+          <details className="ticket-basis" open={ticket.status !== 'settled'}><summary>选号依据</summary>
+            <div>{ticket.notes || '这张票没有保存选号依据。'}</div>
+          </details>
+        )}
+        {items.length > 0 && (
           <div className="lottery-match-list" aria-label="投注比赛">
-            {ticket.items?.map((item) => (
-              <div key={`${item.matchId}-${item.playType}-${item.optionCode}`} className="lottery-match-row">
-                <span>{item.matchCode}</span>
-                <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <TeamName name={item.homeTeam} size={18} /><span className="fqp-versus">VS</span><TeamName name={item.awayTeam} size={18} />
-                </strong>
-                <em>{playTypeLabel(item.playType)} · {optionLabel(item.playType, item.optionCode || item.optionName)}{item.spValue ? ` @ ${item.spValue}` : ''}{item.oddsSource === 'synthetic_model' ? ' · 模型估算' : ''}</em>
-              </div>
-            ))}
+            {items.map((item) => {
+              const evidence = oddsEvidence(item);
+              return (
+                <div key={`${item.matchId}-${item.playType}-${item.optionCode}`} className="lottery-match-row" data-missed={ticket.status === 'settled' && isMiss(item)}>
+                  {item.matchId ? <a href={'#/matches/' + item.matchId} aria-label={'查看比赛 ' + item.matchCode}>{item.matchCode}</a> : <span>{item.matchCode}</span>}
+                  <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <TeamName name={item.homeTeam} size={18} /><span className="fqp-versus">VS</span><TeamName name={item.awayTeam} size={18} />
+                  </strong>
+                  <em>{playLabel(item)} · 选了{optionLabel(item.playType, item.optionCode || item.optionName)}{item.spValue ? ` @ ${item.spValue}` : ''}{evidence && ` · ${evidence}`}</em>
+                  {ticket.status === 'settled' && <em className="ticket-result">
+                    {item.actualResult === 'void' ? '该场作废，按赔率 1 结算'
+                      : item.actualResult ? <>赛果 {optionLabel(item.playType, item.actualResult)}
+                        {item.hit != null && <b>{item.hit ? ' · 命中' : ' · 未命中'}</b>}</> : '未保存这项的结算结果'}
+                  </em>}
+                </div>
+              );
+            })}
           </div>
         )}
+        {ticket.kind === 'real' && !fullItems && ticket.itemCount > items.length && (
+          <button type="button" className="fqp-btn" onClick={loadItems} disabled={loadingItems}>
+            {loadingItems ? '正在读取投注项…' : `查看全部 ${ticket.itemCount} 个投注项`}
+          </button>
+        )}
+        {itemsError && <span role="alert">{itemsError}</span>}
 
+        <details className="ticket-metadata" open={ticket.status !== 'settled'}>
+          <summary>票面信息与结算时间</summary>
+          <div className="lottery-detail-grid">
+            <div>
+              <span>彩票编号</span>
+              <strong>{ticket.ticketNumber}</strong>
+            </div>
+            <div>
+              <span>购买日期</span>
+              <strong>{ticket.date || '未归档'}</strong>
+            </div>
+            <div>
+              <span>玩法</span>
+              <strong>{playTypeLabel(ticket.playType)}</strong>
+            </div>
+            <div>
+              <span>串关</span>
+              <strong>{passTypeLabel(ticket.passType)}</strong>
+            </div>
+          </div>
+
+          <div className="lottery-detail-grid">
+            <div>
+              <span>注数 / 倍数</span>
+              <strong>{ticket.betCount ?? '—'} 注 · {ticket.multiple} 倍</strong>
+            </div>
+            <div>
+              <span>理论最高</span>
+              <strong>{ticket.maxPrize === null ? '—' : money(ticket.maxPrize)}</strong>
+            </div>
+            <div>
+              <span>净盈亏 / 回报率</span>
+              <strong style={{ color: plColor }}>
+                {pl === null || pl === undefined ? '—' : `${signedMoney(pl)} / ${pct(ticket.roi)}`}
+              </strong>
+            </div>
+            <div>
+              <span>比赛项数</span>
+              <strong>{ticket.itemCount} 项</strong>
+            </div>
+            <div>
+              <span>结算时间</span>
+              <strong>{ticket.settledAt ? ticket.settledAt.slice(0, 16).replace('T', ' ') : ticket.status === 'pending' ? '待结算' : '—'}</strong>
+            </div>
+            <div>
+              <span>状态</span>
+              <strong>{statusLabel(ticket.status)}</strong>
+            </div>
+          </div>
+        </details>
         <div className="lottery-detail-note">
           {ticket.source === 'agent_recommendation' && (
-            <span>智能代理推荐：{strategyPoolLabel(ticket.strategyPool || 'main')} · EV {Number(ticket.expectedValue || 0).toFixed(3)} · 分层 {ticket.riskLevel ? riskLabel(ticket.riskLevel) : '—'}</span>
+            <span>智能代理推荐：{strategyPoolLabel(ticket.strategyPool || 'main')} · 风险等级 {ticket.riskLevel ? riskLabel(ticket.riskLevel) : '—'}</span>
           )}
-          <span>{ticketKindLabel(ticket)} · {ticketSourceLabel(ticket)} · {ticketOutcomeLabel(ticket)}</span>
+          <span>{ticketKindLabel(ticket)} · {ticketSourceLabel(ticket)} · {review ? '待核对' : ticketOutcomeLabel(ticket)}</span>
           {ticket.confirmStatus && <span>确认状态：{statusLabel(ticket.confirmStatus)}</span>}
           {ticket.linkedSimulationId && <span>关联投注票：#{ticket.linkedSimulationId}</span>}
-          {!ticket.confirmStatus && ticket.source !== 'agent_recommendation' && <span>投注项已在本卡片归档。</span>}
+
         </div>
 
         {canDeleteTicket(ticket) && (
@@ -197,7 +314,8 @@ function TicketCard({ ticket, deleting, onDelete }: {
   );
 }
 
-function TicketColumn({ title, tickets, summary, deletingTicketId, onDelete }: {
+function TicketColumn({ showAmounts, title, tickets, summary, deletingTicketId, onDelete }: {
+  showAmounts: boolean;
   title: string;
   tickets: BettingTicket[];
   summary?: BettingTicketSummary;
@@ -206,27 +324,28 @@ function TicketColumn({ title, tickets, summary, deletingTicketId, onDelete }: {
 }) {
   const stats = summary ?? calculateLedgerStats(tickets);
   const grouped = groupTicketsByDate(tickets);
+  const review = tickets.some(needsReview);
 
   return (
     <section className="lottery-column" aria-label={title}>
       <div className="lottery-column-head">
         <div>
           <h3>{title}</h3>
-          <p>{stats.total} 张 · 投入 {money(stats.stake)} · 已结算 {stats.settled}</p>
+          <p>{stats.total} 张{showAmounts && ' · 投入 ' + money(stats.stake)} · 已结算 {stats.settled}</p>
         </div>
-        <div className="lottery-column-pnl">
-          <span>盈亏</span>
-          <strong style={{ color: (stats.profitLoss ?? 0) >= 0 ? 'var(--fqp-success)' : 'var(--fqp-danger, #ef4444)' }}>
-            {money(stats.profitLoss)}
+        {showAmounts && <div className="lottery-column-pnl">
+          <span>已结算净盈亏</span>
+          <strong style={{ color: review ? undefined : ticketOutcomeColor((stats.profitLoss ?? 0) > 0 ? 'won' : (stats.profitLoss ?? 0) < 0 ? 'lost' : 'even') }}>
+            {review ? '待核对' : stats.settled && stats.profitLoss != null ? signedMoney(stats.profitLoss) : "—"}
           </strong>
-        </div>
+        </div>}
       </div>
 
       {grouped.length === 0 ? (
         <EmptyState
           icon="票"
           title={stats.total > 0 ? '本页暂无彩票' : '暂无彩票'}
-          description={stats.total > 0 ? '符合筛选的彩票还在后续页面，请加载更多或按日期筛选。' : '投注台确认后会自动进入这里'}
+          description={stats.total > 0 ? '符合筛选的彩票还在后续页面，请加载更多或按日期筛选。' : '当前条件下还没有记录，可以切换票单类型或日期。'}
         />
       ) : (
         <div className="lottery-date-list">
@@ -272,19 +391,26 @@ function checkedTicketPage(page: TicketPage): TicketPage {
 }
 
 export default function TicketsPage() {
+  const [kind, setKind] = useState<BettingTicket['kind'] | ''>('');
   const [dateFilter, setDateFilter] = useState<DateFilter>('all');
   const [statusFilter, setStatusFilter] = useState('');
   return <div className="be-page">
       <PageHeader
-        title="彩票"
-        subtitle="按日期归档我的彩票和智能代理的彩票，统一展示票面、结算、盈亏和 ROI"
+        title="票单记录"
+        subtitle="净盈亏等于税后返还减去投入。展开票单可逐场核对选号和赛果。"
         actions={
           <button className="fqp-btn fqp-btn-primary" onClick={() => navigate('/betting?tab=bet-slip')}>
-            去投注台
+            去模拟选号
           </button>
         }
       />
         <div className="lottery-filters">
+          <select aria-label="票单类型" className="fqp-select" value={kind}
+            onChange={e => setKind(e.target.value as typeof kind)}>
+            <option value="">全部票单</option>
+            <option value="real">只看实票</option>
+            <option value="simulation">只看模拟票</option>
+          </select>
           <label>
             购买日期
             <input className="fqp-select" type="date" value={dateFilter === 'all' ? '' : dateFilter} onChange={(e) => setDateFilter(e.target.value || 'all')} />
@@ -292,16 +418,18 @@ export default function TicketsPage() {
           <button type="button" className="fqp-btn" onClick={() => setDateFilter('all')} disabled={dateFilter === 'all'}>全部日期</button>
           <select aria-label="彩票状态" className="fqp-select" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
             <option value="">全部状态</option>
-            <option value="won">赢</option>
-            <option value="lost">输</option>
+            <option value="settled">已结算</option>
+            <option value="won">有返还（含退款）</option>
+            <option value="lost">无返还</option>
+            <option value="cancelled">已取消</option>
             <option value="pending">待结算</option>
           </select>
         </div>
-    <TicketsQuery key={`${dateFilter}:${statusFilter}`} dateFilter={dateFilter} statusFilter={statusFilter} />
+    <TicketsQuery kind={kind} key={`${kind}:${dateFilter}:${statusFilter}`} dateFilter={dateFilter} statusFilter={statusFilter} />
   </div>;
 }
 
-function TicketsQuery({ dateFilter, statusFilter }: { dateFilter: DateFilter; statusFilter: string }) {
+function TicketsQuery({ kind, dateFilter, statusFilter }: { kind: BettingTicket['kind'] | ''; dateFilter: DateFilter; statusFilter: string }) {
   const [tickets, setTickets] = useState<BettingTicket[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -319,10 +447,12 @@ function TicketsQuery({ dateFilter, statusFilter }: { dateFilter: DateFilter; st
     if (showLoading) setLoading(true);
     try {
       const page = checkedTicketPage(await api.betting.tickets({
+        kind: kind || undefined,
         date: dateFilter === 'all' ? undefined : dateFilter,
         status: statusFilter || undefined, limit: 100,
       }));
       if (version !== requestVersion.current) return;
+      if (kind && page.tickets.some(ticket => ticket.kind !== kind)) throw new Error('返回的票单类型不符，暂不显示金额。');
       setTickets(page.tickets);
       setSummary(page.summary);
       setByOwner(page.byOwner);
@@ -337,7 +467,7 @@ function TicketsQuery({ dateFilter, statusFilter }: { dateFilter: DateFilter; st
         setLoadingMore(false);
       }
     }
-  }, [dateFilter, statusFilter]);
+  }, [kind, dateFilter, statusFilter]);
 
   useEffect(() => {
     void fetchTickets();
@@ -353,10 +483,12 @@ function TicketsQuery({ dateFilter, statusFilter }: { dateFilter: DateFilter; st
     setLoadingMore(true);
     try {
       const page = checkedTicketPage(await api.betting.tickets({
+        kind: kind || undefined,
         date: dateFilter === 'all' ? undefined : dateFilter,
         status: statusFilter || undefined, limit: 100, cursor: nextCursor,
       }));
       if (version !== requestVersion.current) return;
+      if (kind && page.tickets.some(ticket => ticket.kind !== kind)) throw new Error('返回的票单类型不符，暂不显示金额。');
       if (page.nextCursor === nextCursor) throw new Error('分页游标未前进，请刷新彩票');
       setLastUpdated(new Date().toLocaleString('zh-CN', { hour12: false }));
       setTickets((current) => Array.from(new Map([...current, ...page.tickets].map((ticket) => [ticket.ticketUid, ticket])).values()));
@@ -403,7 +535,7 @@ function TicketsQuery({ dateFilter, statusFilter }: { dateFilter: DateFilter; st
       <div className="lottery-toolbar">
         <div className="lottery-toolbar-stats">
           <span>{lastUpdated ? `${stats.total} 张彩票` : "彩票总数 —"}</span>
-          <strong>{lastUpdated ? money(stats.stake) : "—"}</strong>
+          {!kind && <span>选择实票或模拟票后可查看各自的投入和盈亏。</span>}
           <em>{lastUpdated ? `${stats.settled} 已结算 / ${stats.pending} 待结算` : "结算统计 —"}</em>
         </div>
 
@@ -424,6 +556,7 @@ function TicketsQuery({ dateFilter, statusFilter }: { dateFilter: DateFilter; st
       )}
       {lastUpdated && <div className="lottery-ledger">
           <TicketColumn
+            showAmounts={!!kind}
             title={ticketOwnerLabel('me')}
             tickets={myTickets}
             summary={byOwner.me}
@@ -431,6 +564,7 @@ function TicketsQuery({ dateFilter, statusFilter }: { dateFilter: DateFilter; st
             onDelete={deleteTicket}
           />
           <TicketColumn
+            showAmounts={!!kind}
             title={ticketOwnerLabel('agent')}
             tickets={agentTickets}
             summary={byOwner.agent}

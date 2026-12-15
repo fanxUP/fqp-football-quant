@@ -45,6 +45,17 @@ MISSING_OFFICIAL_CUTOFF_SQL = """
 """
 
 
+def live_match_sale_sql(local_now: str, status_since: str, utc_now: str) -> str:
+    """Require an active fixture with a current official selling status (alias m)."""
+    return f"""
+        m.sale_status = 'selling'
+        AND LOWER(COALESCE(m.match_status, '')) IN ('scheduled', 'selling', 'not_started')
+        AND m.kickoff_time > {local_now}
+        AND ({live_official_status_sql(status_since, utc_now)})
+        AND (m.sale_stop_time > {local_now} OR ({MISSING_OFFICIAL_CUTOFF_SQL}))
+    """
+
+
 def fresh_official_quote_sql(quote: str, local_now: str) -> str:
     """Require a current official snapshot using Shanghai-local timestamps."""
     seconds = int(LIVE_ODDS_MAX_AGE.total_seconds())
@@ -69,6 +80,17 @@ def missing_cutoff_quote_sql(quote: str, local_now: str) -> str:
               AND COALESCE(pool->>'poolCloseTime', '') = ''
               AND COALESCE({quote}.raw_json->'_pool'->>'poolCloseDate', '') = ''
               AND COALESCE({quote}.raw_json->'_pool'->>'poolCloseTime', '') = ''
+        )
+    """
+
+
+def live_match_quote_sql(quote: str, local_now: str) -> str:
+    """Check the latest option against the selling fixture's cutoff evidence."""
+    return f"""
+        {quote}.is_open AND {quote}.sp_value > 1 AND {quote}.sp_value < 'Infinity'::numeric
+        AND (
+            (m.sale_stop_time IS NOT NULL AND ({fresh_official_quote_sql(quote, local_now)}))
+            OR (({MISSING_OFFICIAL_CUTOFF_SQL}) AND ({missing_cutoff_quote_sql(quote, local_now)}))
         )
     """
 

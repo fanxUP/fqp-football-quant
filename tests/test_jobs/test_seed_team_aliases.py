@@ -4,9 +4,10 @@ from scripts.jobs import seed_team_aliases
 from scripts.jobs.seed_team_aliases import MANUAL_ALIASES
 
 
-def test_verified_api_alias_is_repointed_to_current_sporttery_team():
+def test_verified_api_alias_preserves_existing_identity():
     connection = MagicMock()
     cursor = MagicMock()
+    cursor.fetchall.return_value = [(88,)]
     cursor.fetchone.return_value = (88, False)
     connection.cursor.return_value.__enter__.return_value = cursor
     context = MagicMock()
@@ -20,14 +21,12 @@ def test_verified_api_alias_is_repointed_to_current_sporttery_team():
         for call in cursor.execute.call_args_list
         if "INSERT INTO team_aliases" in call.args[0]
     )
-    assert (
-        "ON CONFLICT (source_name, alias_name) DO UPDATE SET team_id = EXCLUDED.team_id"
-    ) in insert_query
+    assert ("WHERE team_aliases.team_id = EXCLUDED.team_id") in insert_query
     assert result["aliases_added"] == 0
     assert result["aliases_updated"] > 0
 
 
-def test_current_official_pool_has_international_news_aliases() -> None:
+def test_current_official_pool_has_international_aliases() -> None:
     expected = {
         "巴黎圣日尔曼": "Paris Saint-Germain",
         "阿斯顿维拉": "Aston Villa",

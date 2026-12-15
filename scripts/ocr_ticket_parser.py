@@ -135,20 +135,25 @@ def ocr_image(
         text, conf = ocr_with_easyocr(image_path)
         return text, conf, "easyocr"
 
-    # auto: try tesseract first
+    # Keep a short Tesseract result if the fallback engine has no text.
+    tesseract_result = None
     try:
         text, conf = ocr_with_pytesseract(image_path, lang=lang)
+        tesseract_result = (text, conf, "tesseract")
         if conf > 0.3:
-            return text, conf, "tesseract"
-    except Exception:
+            return tesseract_result
+    except RuntimeError:
         pass
 
     try:
         text, conf = ocr_with_easyocr(image_path)
-        return text, conf, "easyocr"
-    except Exception:
+        if text.strip() or tesseract_result is None:
+            return text, conf, "easyocr"
+    except RuntimeError:
         pass
 
+    if tesseract_result is not None:
+        return tesseract_result
     raise RuntimeError("所有 OCR 引擎均不可用。请安装 tesseract 或 easyocr。")
 
 

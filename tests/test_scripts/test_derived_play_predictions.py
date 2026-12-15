@@ -2,7 +2,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from scripts.derived_play_predictions import store_derived_play_predictions
+from scripts.derived_play_predictions import PredictionWriter, store_derived_play_predictions
 from scripts.market_metric_validation import MarketMetricValidationError
 from scripts.poisson_model import score_matrix
 from scripts.prediction_input_fence import PredictionInputFence
@@ -22,21 +22,20 @@ def test_rare_derived_outcomes_keep_history_without_overflowing_fair_odds(
         (102, play_type, rare_option, 1.8, "2026-10-24T12:14:00"),
     ]
     matrix = score_matrix(0.05, 0.05)
-    with patch("scripts.derived_play_predictions.store_model_prediction") as store:
+    with patch("scripts.derived_play_predictions.store_prediction_group") as store:
         count = store_derived_play_predictions(
-            conn=conn,
-            match_id=9,
-            active_models={"market_baseline": 1, "maher_poisson": 2, "dixon_coles": 3},
-            raw_poisson_matrix=matrix,
-            poisson_matrix=matrix,
-            raw_dc_matrix=matrix,
-            dc_matrix=matrix,
-            raw_lambdas=(0.05, 0.05),
-            adjusted_lambdas=(0.05, 0.05),
-            feature_snapshot_id=88,
-            predict_time="2026-10-24T12:15:00",
+            PredictionWriter(
+                conn=conn,
+                match_id=9,
+                active_models={"market_baseline": 1, "maher_poisson": 2, "dixon_coles": 3},
+                feature_snapshot_id=88,
+                predict_time="2026-10-24T12:15:00",
+                matrices={"maher_poisson": matrix, "dixon_coles": matrix},
+                prediction_run_id="test-run",
+            ),
+            {},
         )
-    rows = [call.args[1] for call in store.call_args_list]
+    rows = [row for call in store.call_args_list for row in call.kwargs["predictions"]]
     assert count == 6
     assert len(rows) == 6
     rare = [r for r in rows if r["option_code"] == rare_option and r["model_version_id"] != 1]
@@ -62,34 +61,34 @@ def test_derived_history_stores_every_official_option_for_each_capable_model():
         (302, "bqc", "10", 1.8, "2026-07-16T13:00:00"),
     ]
     raw_poisson = score_matrix(1.3, 1.1)
-    adjusted_poisson = score_matrix(1.6, 0.9)
     raw_dc = score_matrix(1.25, 1.05)
-    adjusted_dc = score_matrix(1.5, 0.95)
     token = PredictionInputFence(9, 12)
 
-    with patch("scripts.derived_play_predictions.store_model_prediction") as store:
+    with patch("scripts.derived_play_predictions.store_prediction_group") as store:
         count = store_derived_play_predictions(
-            input_fence=token,
-            conn=conn,
-            match_id=9,
-            active_models={
-                "market_baseline": 1,
-                "maher_poisson": 2,
-                "dixon_coles": 3,
-                "elo_rating": 4,
-            },
-            raw_poisson_matrix=raw_poisson,
-            poisson_matrix=adjusted_poisson,
-            raw_dc_matrix=raw_dc,
-            dc_matrix=adjusted_dc,
-            raw_lambdas=(1.3, 1.1),
-            adjusted_lambdas=(1.6, 0.9),
-            feature_snapshot_id=88,
-            predict_time="2026-07-16T14:00:00",
-            model_independence={"maher_poisson": True, "dixon_coles": True},
+            PredictionWriter(
+                input_fence=token,
+                conn=conn,
+                match_id=9,
+                active_models={
+                    "market_baseline": 1,
+                    "maher_poisson": 2,
+                    "dixon_coles": 3,
+                    "elo_rating": 4,
+                },
+                feature_snapshot_id=88,
+                predict_time="2026-07-16T14:00:00",
+                model_independence={"maher_poisson": True, "dixon_coles": True},
+                matrices={
+                    "maher_poisson": raw_poisson,
+                    "dixon_coles": raw_dc,
+                },
+                prediction_run_id="test-run",
+            ),
+            {},
         )
 
-    stored = [call.args[1] for call in store.call_args_list]
+    stored = [row for call in store.call_args_list for row in call.kwargs["predictions"]]
     assert count == 14
     assert all(row["input_fence"] is token for row in stored)
     assert {(row["play_type"], row["option_code"]) for row in stored} == {
@@ -112,8 +111,8 @@ def test_derived_history_stores_every_official_option_for_each_capable_model():
     zjq_seven = [row for row in stored if row["play_type"] == "zjq" and row["option_code"] == "7"]
     assert all(row["model_probability"] > 0 for row in zjq_seven)
     assert any(row["ev"] < 0 for row in stored)
-    assert any(
-        row["raw_model_probability"] != row["model_probability"]
+    assert all(
+        row["raw_model_probability"] == row["model_probability"]
         for row in stored
         if row["model_version_id"] in {2, 3}
     )
@@ -143,20 +142,17 @@ def test_prediction_run_counts_derived_groups_separately_from_option_rows():
 
     with patch("scripts.derived_play_predictions.store_prediction_group") as store:
         option_rows = store_derived_play_predictions(
-            conn=conn,
-            match_id=9,
-            active_models={"market_baseline": 1, "maher_poisson": 2, "dixon_coles": 3},
-            raw_poisson_matrix=matrix,
-            poisson_matrix=matrix,
-            raw_dc_matrix=matrix,
-            dc_matrix=matrix,
-            raw_lambdas=(1.3, 1.1),
-            adjusted_lambdas=(1.3, 1.1),
-            feature_snapshot_id=88,
-            predict_time="2026-07-16T14:00:00",
-            prediction_run_id="run-id",
-            output_group_counts=counts,
-            feature_context=feature_context,
+            PredictionWriter(
+                conn=conn,
+                match_id=9,
+                active_models={"market_baseline": 1, "maher_poisson": 2, "dixon_coles": 3},
+                feature_snapshot_id=88,
+                predict_time="2026-07-16T14:00:00",
+                prediction_run_id="run-id",
+                feature_context=feature_context,
+                matrices={"maher_poisson": matrix, "dixon_coles": matrix},
+            ),
+            counts,
         )
 
     assert option_rows == 14
@@ -211,19 +207,16 @@ def test_prediction_run_records_derived_groups_skipped_by_market_validation():
         patch("scripts.derived_play_predictions.store_prediction_group") as store,
     ):
         store_derived_play_predictions(
-            conn=conn,
-            match_id=9,
-            active_models={"market_baseline": 1, "maher_poisson": 2, "dixon_coles": 3},
-            raw_poisson_matrix=matrix,
-            poisson_matrix=matrix,
-            raw_dc_matrix=matrix,
-            dc_matrix=matrix,
-            raw_lambdas=(1.3, 1.1),
-            adjusted_lambdas=(1.3, 1.1),
-            feature_snapshot_id=88,
-            predict_time="2026-07-16T14:00:00",
-            prediction_run_id="run-id",
-            output_group_counts=counts,
+            PredictionWriter(
+                conn=conn,
+                match_id=9,
+                active_models={"market_baseline": 1, "maher_poisson": 2, "dixon_coles": 3},
+                feature_snapshot_id=88,
+                predict_time="2026-07-16T14:00:00",
+                prediction_run_id="run-id",
+                matrices={"maher_poisson": matrix, "dixon_coles": matrix},
+            ),
+            counts,
         )
 
     assert counts["derived"]["expected"] == 3
@@ -260,19 +253,18 @@ def test_derived_history_does_nothing_without_official_odds():
     cursor.fetchall.return_value = []
     matrix = score_matrix(1.3, 1.1)
 
-    with patch("scripts.derived_play_predictions.store_model_prediction") as store:
+    with patch("scripts.derived_play_predictions.store_prediction_group") as store:
         count = store_derived_play_predictions(
-            conn=conn,
-            match_id=9,
-            active_models={"maher_poisson": 2},
-            raw_poisson_matrix=matrix,
-            poisson_matrix=matrix,
-            raw_dc_matrix=matrix,
-            dc_matrix=matrix,
-            raw_lambdas=(1.3, 1.1),
-            adjusted_lambdas=(1.3, 1.1),
-            feature_snapshot_id=88,
-            predict_time="2026-07-16T14:00:00",
+            PredictionWriter(
+                conn=conn,
+                match_id=9,
+                active_models={"maher_poisson": 2},
+                feature_snapshot_id=88,
+                predict_time="2026-07-16T14:00:00",
+                matrices={"maher_poisson": matrix, "dixon_coles": matrix},
+                prediction_run_id="test-run",
+            ),
+            {},
         )
 
     assert count == 0
@@ -287,22 +279,21 @@ def test_half_full_time_has_only_market_baseline_until_joint_model_is_validated(
         (302, "bqc", "10", 1.8, "2026-10-17T09:00:00"),
     ]
     matrix = score_matrix(1.7, 0.9)
-    with patch("scripts.derived_play_predictions.store_model_prediction") as store:
+    with patch("scripts.derived_play_predictions.store_prediction_group") as store:
         count = store_derived_play_predictions(
-            conn=conn,
-            match_id=9,
-            active_models={"market_baseline": 1, "maher_poisson": 2, "dixon_coles": 3},
-            raw_poisson_matrix=matrix,
-            poisson_matrix=matrix,
-            raw_dc_matrix=matrix,
-            dc_matrix=matrix,
-            raw_lambdas=(1.7, 0.9),
-            adjusted_lambdas=(1.7, 0.9),
-            feature_snapshot_id=88,
-            predict_time="2026-10-17T10:00:00",
-            model_independence={"maher_poisson": True, "dixon_coles": True},
+            PredictionWriter(
+                conn=conn,
+                match_id=9,
+                active_models={"market_baseline": 1, "maher_poisson": 2, "dixon_coles": 3},
+                feature_snapshot_id=88,
+                predict_time="2026-10-17T10:00:00",
+                model_independence={"maher_poisson": True, "dixon_coles": True},
+                matrices={"maher_poisson": matrix, "dixon_coles": matrix},
+                prediction_run_id="test-run",
+            ),
+            {},
         )
-    rows = [call.args[1] for call in store.call_args_list]
+    rows = [row for call in store.call_args_list for row in call.kwargs["predictions"]]
     assert count == 2
     assert {row["model_version_id"] for row in rows} == {1}
     assert all(row["model_probability"] == row["market_probability"] for row in rows)
@@ -318,24 +309,22 @@ def test_same_goal_family_and_market_baseline_cannot_manufacture_derived_confide
         (102, "zjq", "7", 1.8, "2026-10-17T09:00:00"),
     ]
     matrix = score_matrix(1.7, 0.9)
-    with patch("scripts.derived_play_predictions.store_model_prediction") as store:
+    with patch("scripts.derived_play_predictions.store_prediction_group") as store:
         count = store_derived_play_predictions(
-            conn=conn,
-            match_id=9,
-            active_models={"market_baseline": 1, "maher_poisson": 2, "dixon_coles": 3},
-            raw_poisson_matrix=matrix,
-            poisson_matrix=matrix,
-            raw_dc_matrix=matrix,
-            dc_matrix=matrix,
-            raw_lambdas=(1.7, 0.9),
-            adjusted_lambdas=(1.7, 0.9),
-            feature_snapshot_id=88,
-            predict_time="2026-10-17T10:00:00",
-            model_independence={"maher_poisson": True, "dixon_coles": True},
+            PredictionWriter(
+                conn=conn,
+                match_id=9,
+                active_models={"market_baseline": 1, "maher_poisson": 2, "dixon_coles": 3},
+                feature_snapshot_id=88,
+                predict_time="2026-10-17T10:00:00",
+                model_independence={"maher_poisson": True, "dixon_coles": True},
+                matrices={"maher_poisson": matrix, "dixon_coles": matrix},
+                prediction_run_id="test-run",
+            ),
+            {},
         )
     assert count == 6
-    for call in store.call_args_list:
-        row = call.args[1]
+    for row in [row for call in store.call_args_list for row in call.kwargs["predictions"]]:
         for key in (
             "confidence_score",
             "risk_score",

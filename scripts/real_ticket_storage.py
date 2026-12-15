@@ -1,4 +1,4 @@
-"""Stage 5 storage layer: real tickets, settlements, reviews, error analysis.
+"""Stage 5 storage layer: real tickets, settlements, reviews.
 
 Follows the same psycopg2 CRUD pattern as model_storage.py and official_storage.py.
 Write functions commit by default; composite operations suppress inner commits.
@@ -412,7 +412,8 @@ def list_real_ticket_items(conn: Any, ticket_id: int) -> list[dict]:
                rti.option_name, rti.sp_value,
                rti.is_matched_with_model, rti.deviation_type,
                rti.created_at,
-               m.home_team_name, m.away_team_name, rti.is_dan, rti.handicap
+               m.home_team_name, m.away_team_name, rti.is_dan, rti.handicap,
+               rti.odds_snapshot_id, rti.odds_snapshot_time, rti.odds_source
         FROM real_ticket_items rti
         LEFT JOIN official_matches m ON m.id = rti.match_id
         WHERE rti.real_ticket_id = %(ticket_id)s
@@ -442,6 +443,9 @@ def list_real_ticket_items(conn: Any, ticket_id: int) -> list[dict]:
             "away_team_name": r[12],
             "is_dan": r[13],
             "handicap": float(r[14]) if r[14] is not None else None,
+            "odds_snapshot_id": r[15],
+            "odds_snapshot_time": r[16].isoformat() if r[16] is not None else None,
+            "odds_source": r[17],
         }
         for r in rows
     ]
@@ -642,7 +646,7 @@ def upsert_daily_review(conn: Any, review: dict) -> int | None:
         "recommended_match_count": review.get("recommended_match_count", 0),
         "simulation_ticket_count": review.get("simulation_ticket_count", 0),
         "real_ticket_count": review.get("real_ticket_count", 0),
-        "suggested_stake": review.get("suggested_stake", 0),
+        "suggested_stake": review.get("suggested_stake"),
         "actual_stake": review.get("actual_stake", 0),
         "simulation_prize": review.get("simulation_prize", 0),
         "real_prize": review.get("real_prize", 0),
@@ -650,11 +654,11 @@ def upsert_daily_review(conn: Any, review: dict) -> int | None:
         "real_profit_loss": review.get("real_profit_loss", 0),
         "simulation_roi": review.get("simulation_roi", 0),
         "real_roi": review.get("real_roi", 0),
-        "budget_usage_rate": review.get("budget_usage_rate", 0),
+        "budget_usage_rate": review.get("budget_usage_rate"),
         "max_single_ticket_loss": review.get("max_single_ticket_loss", 0),
-        "max_single_match_exposure": review.get("max_single_match_exposure", 0),
+        "max_single_match_exposure": review.get("max_single_match_exposure"),
         "summary_text": review.get("summary_text", ""),
-        "next_day_adjustment": review.get("next_day_adjustment", ""),
+        "next_day_adjustment": review.get("next_day_adjustment"),
     }
     with conn.cursor() as cur:
         cur.execute(sql, params)
@@ -693,7 +697,6 @@ def _daily_review_row_to_dict(row: tuple) -> dict:
         "recommended_match_count": row[4],
         "simulation_ticket_count": row[5],
         "real_ticket_count": row[6],
-        "suggested_stake": float(row[7]) if row[7] else 0,
         "actual_stake": float(row[8]) if row[8] else 0,
         "simulation_prize": float(row[9]) if row[9] else 0,
         "real_prize": float(row[10]) if row[10] else 0,
@@ -701,11 +704,8 @@ def _daily_review_row_to_dict(row: tuple) -> dict:
         "real_profit_loss": float(row[12]) if row[12] else 0,
         "simulation_roi": float(row[13]) if row[13] else 0,
         "real_roi": float(row[14]) if row[14] else 0,
-        "budget_usage_rate": float(row[15]) if row[15] else 0,
         "max_single_ticket_loss": float(row[16]) if row[16] else 0,
-        "max_single_match_exposure": float(row[17]) if row[17] else 0,
         "summary_text": row[18],
-        "next_day_adjustment": row[19],
         "created_at": row[20].isoformat()
         if hasattr(row[20], "isoformat")
         else str(row[20])
@@ -783,7 +783,7 @@ def list_weekly_reviews(conn: Any, limit: int = 12) -> list[dict]:
             "total_stake": float(r[3]) if r[3] else 0,
             "total_prize": float(r[4]) if r[4] else 0,
             "profit_loss": float(r[5]) if r[5] else 0,
-            "roi": float(r[6]) if r[6] else 0,
+            "roi": float(r[6]) if r[6] is not None else None,
             "max_drawdown": float(r[7]) if r[7] else 0,
             "best_play_type": r[8],
             "worst_play_type": r[9],
@@ -843,7 +843,7 @@ def upsert_monthly_review(conn: Any, review: dict) -> int | None:
         "longest_losing_streak": review.get("longest_losing_streak", 0),
         "best_strategy_pool": review.get("best_strategy_pool"),
         "worst_strategy_pool": review.get("worst_strategy_pool"),
-        "model_calibration_score": review.get("model_calibration_score", 0),
+        "model_calibration_score": review.get("model_calibration_score"),
         "summary_text": review.get("summary_text", ""),
         "next_month_plan": review.get("next_month_plan", ""),
     }
@@ -867,12 +867,12 @@ def list_monthly_reviews(conn: Any, limit: int = 12) -> list[dict]:
             "total_stake": float(r[2]) if r[2] else 0,
             "total_prize": float(r[3]) if r[3] else 0,
             "profit_loss": float(r[4]) if r[4] else 0,
-            "roi": float(r[5]) if r[5] else 0,
+            "roi": float(r[5]) if r[5] is not None else None,
             "max_drawdown": float(r[6]) if r[6] else 0,
             "longest_losing_streak": r[7],
             "best_strategy_pool": r[8],
             "worst_strategy_pool": r[9],
-            "model_calibration_score": float(r[10]) if r[10] else 0,
+            "model_calibration_score": float(r[10]) if r[10] is not None else None,
             "summary_text": r[11],
             "next_month_plan": r[12],
             "created_at": r[13].isoformat()
@@ -883,132 +883,6 @@ def list_monthly_reviews(conn: Any, limit: int = 12) -> list[dict]:
         }
         for r in rows
     ]
-
-
-# ---------------------------------------------------------------------------
-# Prediction error analysis
-# ---------------------------------------------------------------------------
-
-
-def create_error_analyses_batch(conn: Any, errors: list[dict]) -> int:
-    """Batch-insert prediction error analyses. Returns count inserted."""
-    sql = """
-        INSERT INTO prediction_error_analysis (
-            prediction_id, match_id, error_type, error_level,
-            root_cause, model_probability, market_probability,
-            actual_result, suggested_fix, created_at
-        ) VALUES (
-            %(prediction_id)s, %(match_id)s, %(error_type)s, %(error_level)s,
-            %(root_cause)s, %(model_probability)s, %(market_probability)s,
-            %(actual_result)s, %(suggested_fix)s, now()
-        )
-        ON CONFLICT DO NOTHING
-        RETURNING id
-    """
-    count = 0
-    with conn.cursor() as cur:
-        for err in errors:
-            try:
-                cur.execute(
-                    sql,
-                    {
-                        "prediction_id": err.get("prediction_id"),
-                        "match_id": err.get("match_id"),
-                        "error_type": err.get("error_type"),
-                        "error_level": err.get("error_level", "low"),
-                        "root_cause": err.get("root_cause", ""),
-                        "model_probability": err.get("model_probability", 0),
-                        "market_probability": err.get("market_probability", 0),
-                        "actual_result": err.get("actual_result"),
-                        "suggested_fix": err.get("suggested_fix", ""),
-                    },
-                )
-                if cur.fetchone():
-                    count += 1
-            except Exception:
-                pass
-    conn.commit()
-    return count
-
-
-def list_error_analyses(
-    conn: Any, match_id: int | None = None, error_type: str | None = None, limit: int = 50
-) -> list[dict]:
-    """List error analyses, optionally filtered."""
-    conditions = []
-    params: dict[str, Any] = {"limit": limit}
-
-    if match_id:
-        conditions.append("pea.match_id = %(match_id)s")
-        params["match_id"] = match_id
-    if error_type:
-        conditions.append("pea.error_type = %(error_type)s")
-        params["error_type"] = error_type
-
-    where_clause = " AND ".join(conditions) if conditions else "1=1"
-    sql = f"""
-        SELECT pea.id, pea.prediction_id, pea.match_id,
-               pea.error_type, pea.error_level, pea.root_cause,
-               pea.model_probability, pea.market_probability,
-               pea.actual_result, pea.suggested_fix, pea.created_at,
-               m.home_team_name, m.away_team_name
-        FROM prediction_error_analysis pea
-        JOIN official_matches m ON m.id = pea.match_id
-        WHERE {where_clause}
-        ORDER BY pea.created_at DESC
-        LIMIT %(limit)s
-    """
-    with conn.cursor() as cur:
-        cur.execute(sql, params)
-        rows = cur.fetchall()
-    return [
-        {
-            "id": r[0],
-            "prediction_id": r[1],
-            "match_id": r[2],
-            "error_type": r[3],
-            "error_level": r[4],
-            "root_cause": r[5],
-            "model_probability": float(r[6]) if r[6] else 0,
-            "market_probability": float(r[7]) if r[7] else 0,
-            "actual_result": r[8],
-            "suggested_fix": r[9],
-            "created_at": r[10].isoformat()
-            if hasattr(r[10], "isoformat")
-            else str(r[10])
-            if r[10]
-            else None,
-            "home_team_name": r[11],
-            "away_team_name": r[12],
-        }
-        for r in rows
-    ]
-
-
-def get_error_summary(conn: Any, days: int = 7) -> dict:
-    """Get error type distribution for recent days."""
-    sql = """
-        SELECT error_type, error_level, COUNT(*) AS count
-        FROM prediction_error_analysis
-        WHERE created_at >= now() - (%(days)s * INTERVAL '1 day')
-        GROUP BY error_type, error_level
-        ORDER BY count DESC
-    """
-    with conn.cursor() as cur:
-        cur.execute(sql, {"days": days})
-        rows = cur.fetchall()
-
-    error_types: dict[str, dict] = {}
-    total = 0
-    for r in rows:
-        etype, level, count = r[0], r[1], r[2]
-        if etype not in error_types:
-            error_types[etype] = {"total": 0, "by_level": {}}
-        error_types[etype]["total"] += count
-        error_types[etype]["by_level"][level] = count
-        total += count
-
-    return {"total_errors": total, "days": days, "error_types": error_types}
 
 
 # ---------------------------------------------------------------------------
@@ -1069,7 +943,7 @@ def create_bankroll_transaction(conn: Any, txn: dict, *, commit: bool = True) ->
 
 
 def get_play_type_win_rate(conn: Any, days: int = 30) -> list[dict[str, Any]]:
-    """Return daily win-rate per play_type from settled tickets.
+    """Return daily selection hit rates from real-ticket settlement evidence.
 
     Each row: {settle_date, play_type, total, wins, win_rate}
     Ordered by settle_date ASC, play_type.
@@ -1077,22 +951,24 @@ def get_play_type_win_rate(conn: Any, days: int = 30) -> list[dict[str, Any]]:
     sql = """
         SELECT
             (ts.settle_time AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai')::date::text AS settle_date,
-            rti.play_type,
+            item->>'play_type' AS play_type,
             COUNT(*) AS total,
-            SUM(CASE WHEN ts.is_won THEN 1 ELSE 0 END) AS wins,
-            ROUND(
-                SUM(CASE WHEN ts.is_won THEN 1 ELSE 0 END)::numeric
-                / NULLIF(COUNT(*), 0)::numeric, 4
-            ) AS win_rate
+            COUNT(*) FILTER (WHERE item->'is_won' = 'true'::jsonb) AS wins,
+            ROUND(AVG((item->'is_won' = 'true'::jsonb)::int), 4) AS win_rate
         FROM ticket_settlements ts
-        JOIN real_ticket_items rti
-            ON ts.ticket_id = rti.real_ticket_id
-            AND ts.ticket_source = 'real'
-        WHERE ts.is_won IS NOT NULL
-          AND (ts.settle_time AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai')::date
-              >= timezone('Asia/Shanghai', NOW())::date - %(days)s::int
-        GROUP BY (ts.settle_time AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai')::date,
-                 rti.play_type
+        JOIN real_tickets rt ON ts.ticket_id = rt.id
+        CROSS JOIN LATERAL jsonb_array_elements(
+            CASE WHEN jsonb_typeof(ts.settlement_detail_json->'items') = 'array'
+                 THEN ts.settlement_detail_json->'items' ELSE '[]'::jsonb END
+        ) AS detail(item)
+        WHERE ts.ticket_source = 'real'
+          AND ts.settle_time >= ((timezone('Asia/Shanghai', NOW())::date - %(days)s::int)::timestamp
+                                 AT TIME ZONE 'Asia/Shanghai' AT TIME ZONE 'UTC')
+          AND NULLIF(BTRIM(item->>'play_type'), '') IS NOT NULL
+          AND jsonb_typeof(item->'is_won') = 'boolean'
+          AND item->>'is_void' IS DISTINCT FROM 'true'
+          AND item->>'actual_result' IS DISTINCT FROM 'void'
+        GROUP BY settle_date, play_type
         ORDER BY settle_date ASC, play_type
     """
     with conn.cursor() as cur:

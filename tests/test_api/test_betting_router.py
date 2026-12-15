@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import datetime
 
 import pytest
 from fastapi import HTTPException
@@ -384,7 +384,20 @@ def test_attach_ticket_items_adds_compact_match_summaries():
                 ]
             elif "real_ticket_items" in sql:
                 self.rows = [
-                    (12, 1002, "周二002", "米兰", "国米", "rqspf", "0", "让负", 2.1),
+                    (
+                        12,
+                        1002,
+                        "周二002",
+                        "米兰",
+                        "国米",
+                        "rqspf",
+                        "0",
+                        "让负",
+                        2.1,
+                        None,
+                        None,
+                        None,
+                    ),
                 ]
             elif "simulation_ticket_items" in sql:
                 self.rows = [
@@ -471,16 +484,14 @@ def test_build_betting_results_splits_me_and_agent():
         ]
     )
 
-    assert result["owners"]["me"]["stake"] == 10
-    assert result["owners"]["me"]["profitLoss"] == 15
-    assert result["owners"]["me"]["roi"] == 1.5
-    assert result["owners"]["agent"]["stake"] == 50
-    assert result["owners"]["agent"]["pending"] == 1
-    assert result["owners"]["agent"]["profitLoss"] == -30
-    assert result["owners"]["agent"]["roi"] == -0.6
-    assert result["bySource"]["agent:real:ocr"]["stake"] == 20
-    assert result["leader"] == "me"
-    assert result["trend"][-1]["agentCumulativeProfitLoss"] == -30
+    assert set(result) == {"bySource", "settledByPlay", "updatedAt"}
+    sources = result["bySource"]
+    assert sources["me:simulation:manual"]["profitLoss"] == 15
+    assert sources["me:simulation:manual"]["roi"] == 1.5
+    assert sources["agent:real:ocr"]["pending"] == 1
+    assert sources["agent:real:ocr"]["stake"] == 20
+    assert sources["agent:simulation:agent_recommendation"]["profitLoss"] == -30
+    assert [row["profit"] for row in result["settledByPlay"]] == [15, -30]
 
 
 def test_list_betting_tickets_calculates_total_before_page_limit(monkeypatch):
@@ -520,9 +531,13 @@ def test_list_betting_tickets_calculates_total_before_page_limit(monkeypatch):
     monkeypatch.setattr(betting, "_map_real_ticket", lambda _raw: tickets[0])
     monkeypatch.setattr(betting, "_attach_ticket_items", lambda *_args: None)
 
-    result = betting.list_betting_tickets(owner=None, date=None, status=None, limit=1, cursor=None)
+    result = betting.list_betting_tickets(
+        kind="real", owner=None, date=None, status=None, limit=1, cursor=None
+    )
 
-    assert requested == [{"owner": None, "date": None, "status": None, "limit": 1, "cursor": None}]
+    assert requested == [
+        {"kind": "real", "owner": None, "date": None, "status": None, "limit": 1, "cursor": None}
+    ]
     assert result["total"] == 23
     assert result["summary"]["stake"] == 46
     assert len(result["tickets"]) == 1
@@ -541,106 +556,25 @@ def test_betting_results_updated_at_uses_business_timezone(monkeypatch):
     assert result["updatedAt"] == "2026-07-18T13:30:00+08:00"
 
 
-def test_build_betting_results_fills_every_day_from_first_item_ticket():
+def test_pending_stake_does_not_dilute_settled_roi_or_create_trend_days():
+    ticket = {"owner": "me", "kind": "real", "source": "manual", "date": "2026-07-07"}
     result = betting._build_betting_results(
         [
-            {
-                "ticketUid": "agent:1",
-                "owner": "agent",
-                "kind": "simulation",
-                "source": "agent_recommendation",
-                "status": "pending",
-                "date": "2026-07-04",
-                "itemCount": 2,
-                "stake": 20,
-            },
-            {
-                "ticketUid": "agent:2",
-                "owner": "agent",
-                "kind": "simulation",
-                "source": "agent_recommendation",
-                "status": "settled",
-                "date": "2026-07-05",
-                "settledAt": "2026-07-06T12:00:00",
-                "itemCount": 1,
-                "stake": 10,
-                "settledAmount": 25,
-                "profitLoss": 15,
-                "roi": 1.5,
-            },
-        ],
-        trend_start_date=date(2026, 7, 4),
-        today=date(2026, 7, 8),
+            dict(ticket, status="pending", stake=90),
+            dict(
+                ticket,
+                status="settled",
+                stake=10,
+                settledAmount=15,
+                profitLoss=5,
+                settledAt="2026-07-09T00:10:00",
+            ),
+        ]
     )
-
-    assert [point["date"] for point in result["trend"]] == [
-        "2026-07-04",
-        "2026-07-05",
-        "2026-07-06",
-        "2026-07-07",
-        "2026-07-08",
-    ]
-    assert [point["agentDailyProfitLoss"] for point in result["trend"]] == [
-        0,
-        0,
-        15,
-        0,
-        0,
-    ]
-    assert [point["agentCumulativeProfitLoss"] for point in result["trend"]] == [
-        0,
-        0,
-        15,
-        15,
-        15,
-    ]
-
-
-def test_build_betting_results_ignores_empty_ticket_as_trend_start():
-    result = betting._build_betting_results(
-        [
-            {
-                "ticketUid": "agent:1",
-                "owner": "agent",
-                "kind": "simulation",
-                "source": "agent_recommendation",
-                "status": "pending",
-                "date": "2026-07-01",
-                "itemCount": 0,
-                "stake": 20,
-            }
-        ],
-        today=date(2026, 7, 8),
-    )
-
-    assert result["trend"] == []
-
-
-def test_build_betting_results_excludes_settlements_before_ticket_start():
-    result = betting._build_betting_results(
-        [
-            {
-                "ticketUid": "agent:legacy",
-                "owner": "agent",
-                "kind": "simulation",
-                "source": "agent_recommendation",
-                "status": "settled",
-                "date": "2026-07-01",
-                "settledAt": "2026-07-02T12:00:00",
-                "stake": 20,
-                "settledAmount": 0,
-                "profitLoss": -20,
-            }
-        ],
-        trend_start_date=date(2026, 7, 4),
-        today=date(2026, 7, 5),
-    )
-
-    assert [point["date"] for point in result["trend"]] == [
-        "2026-07-04",
-        "2026-07-05",
-    ]
-    assert result["trend"][-1]["agentCumulativeProfitLoss"] == 0
+    source = result["bySource"]["me:real:manual"]
+    assert source["stake"] == 100
+    assert source["roi"] == 0.5
+    assert [row["date"] for row in result["settledByPlay"]] == ["2026-07-09"]
 
 
 def test_fetch_settled_betting_tickets_maps_all_historical_sources():
@@ -746,3 +680,38 @@ def test_collect_betting_tickets_keeps_only_settleable_agent_history(
     assert "BETWEEN" not in agent_sql
     assert "ticket_status IN ('generated', 'activated', 'settled')" in agent_sql
     assert "JOIN simulation_ticket_items" in agent_sql
+
+
+def test_ledger_preserves_original_selection_and_void_result():
+    ticket = {
+        "items": [
+            {"matchId": 5, "playType": "spf", "optionCode": "h"},
+            {"matchId": 5, "playType": "spf", "optionCode": "1"},
+            {"matchId": 6, "playType": "spf", "optionCode": "3"},
+        ]
+    }
+    betting._attach_item_results(
+        ticket,
+        [
+            {
+                "match_id": 5,
+                "play_type": "spf",
+                "option_code": "3",
+                "original_option_code": "h",
+                "actual_result": "1",
+                "is_won": False,
+            },
+            {
+                "match_id": 6,
+                "play_type": "spf",
+                "option_code": "3",
+                "actual_result": "void",
+                "is_void": True,
+                "is_won": True,
+            },
+        ],
+    )
+    assert ticket["items"][0]["actualResult"] == "1"
+    assert ticket["items"][0]["hit"] is False
+    assert "hit" not in ticket["items"][1]
+    assert ticket["items"][2]["hit"] is None

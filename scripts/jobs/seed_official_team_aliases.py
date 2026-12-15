@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
-from typing import Any
 
 from apps.backend.src.db import get_db
+from scripts.features.populate_teams_leagues import _infer_country
+from scripts.team_registry import store_verified_alias
 
 ALIASES = {
     "挪威超级联赛": {
@@ -57,52 +58,34 @@ ALIASES = {
 }
 
 
-def _upsert_alias(cur: Any, team_id: int, source_name: str, alias_name: str) -> tuple[int, int]:
-    cur.execute(
-        """
-        INSERT INTO team_aliases (
-            team_id, source_name, alias_name, language, confidence, is_verified
-        )
-        VALUES (%s, %s, %s, 'en', 0.95, true)
-        ON CONFLICT (source_name, alias_name) DO UPDATE SET
-            team_id = EXCLUDED.team_id,
-            language = EXCLUDED.language,
-            confidence = EXCLUDED.confidence,
-            is_verified = EXCLUDED.is_verified
-        RETURNING id, (xmax = 0) AS is_inserted
-        """,
-        (team_id, source_name, alias_name),
-    )
-    row = cur.fetchone()
-    if not row:
-        return 0, 0
-    return (1, 0) if row[1] else (0, 1)
-
-
 def run() -> dict[str, int | str]:
     inserted = 0
     updated = 0
     unresolved = 0
     with get_db() as conn:
         with conn.cursor() as cur:
-            for team_cn, official_name in [
-                (cn, name) for league in ALIASES.values() for cn, name in league.items()
-            ]:
+            for league, team_cn, official_name in (
+                (league, cn, name)
+                for league, aliases in ALIASES.items()
+                for cn, name in aliases.items()
+            ):
                 cur.execute(
                     """
-                    SELECT t.id
+                    SELECT t.id, ta.id IS NOT NULL
                     FROM teams t
-                    LEFT JOIN team_aliases ta
-                      ON ta.team_id = t.id
-                     AND ta.source_name = 'sporttery'
-                     AND ta.alias_name = %s
-                    WHERE t.team_name_cn = %s
-                    ORDER BY (ta.id IS NOT NULL) DESC, t.id DESC
-                    LIMIT 1
+                    LEFT JOIN team_aliases ta ON ta.team_id=t.id
+                       AND ta.source_name = 'sporttery' AND ta.alias_name = %s
+                    WHERE ta.id IS NOT NULL OR t.team_name_cn = %s
+                    ORDER BY (ta.id IS NOT NULL) DESC
+                    LIMIT 2
                     """,
                     (team_cn, team_cn),
                 )
-                row = cur.fetchone()
+                candidates = cur.fetchall()
+                if len(candidates) > 1 and not candidates[0][1]:
+                    unresolved += 1
+                    continue
+                row = candidates[0] if candidates else None
                 if not row:
                     # Official standings may contain a team not yet present in
                     # the current Sporttery match window. Keep its official
@@ -112,41 +95,7 @@ def run() -> dict[str, int | str]:
                         re.sub(r"[^A-Za-z0-9]+", "", official_name).upper()[:32]
                         or official_name[:32]
                     )
-                    country = (
-                        "South Korea"
-                        if official_name
-                        in {
-                            "서울",
-                            "울산",
-                            "강원",
-                            "전북",
-                            "포항",
-                            "인천",
-                            "안양",
-                            "제주",
-                            "부천",
-                            "대전",
-                            "김천",
-                            "광주",
-                        }
-                        else "Finland"
-                        if official_name
-                        in {
-                            "KuPS",
-                            "FC Inter",
-                            "AC Oulu",
-                            "IF Gnistan",
-                            "VPS",
-                            "HJK",
-                            "TPS",
-                            "FC Lahti",
-                            "Ilves",
-                            "SJK",
-                            "FF Jaro",
-                            "IFK Mariehamn",
-                        }
-                        else "Norway"
-                    )
+                    country = _infer_country(team_cn, league)
                     cur.execute(
                         """
                         INSERT INTO teams (team_code, team_name_cn, team_name_en, short_name, country)
@@ -164,7 +113,7 @@ def run() -> dict[str, int | str]:
                     ("official_standings", official_name),
                     ("sporttery", team_cn),
                 ):
-                    alias_inserted, alias_updated = _upsert_alias(
+                    alias_inserted, alias_updated = store_verified_alias(
                         cur, int(row[0]), source_name, alias_name
                     )
                     inserted += alias_inserted

@@ -120,3 +120,35 @@ export function isStartingSoon(match: BettingMatch): boolean {
   const minutes = (kickoff - Date.now()) / 60_000;
   return minutes >= 0 && minutes <= 120;
 }
+
+export function slipOption(item: BetSlipItem) {
+  const line = item.play_type === 'rqspf' ? `（主队${formatHandicap(item.handicap)}）` : '';
+  return optionLabel(item.play_type, item.option_code) + line;
+}
+
+export interface SaveMode {
+  historical: boolean;
+  balance: number | null;
+  blocked: boolean;
+}
+
+export function balanceNote({ historical, balance }: SaveMode, cost?: number) {
+  if (historical) return '仅补录已购实票，计入实票盈亏。';
+  if (balance === null) return '保存时核对虚拟余额，不扣真钱。';
+  const current = '虚拟余额 ' + balance.toFixed(2) + ' 元';
+  if (!cost) return current;
+  return current + (balance < cost ? '，余额不足，请减少选项或倍数。' : '，保存后预计剩 ' + (balance - cost).toFixed(2) + ' 元。');
+}
+
+export function selectionNotes(items: BetSlipItem[]): string {
+  const probability = (value?: number) => value != null && Number.isFinite(value)
+    ? (value * 100).toFixed(1) + '%' : '未知';
+  return items.map(item => {
+    const basis = item.basis;
+    const pick = [item.home_team, 'vs', item.away_team, item.play_type_label,
+      item.handicap != null && item.play_type === 'rqspf' ? item.handicap : '', item.option_name].filter(v => v !== '').join(' ');
+    if (basis?.source !== 'recommendation') return pick + ' · ' + (basis?.summary || '未记录依据');
+    return [pick, basis.modelName || '推荐模型', '预测概率 ' + probability(basis.modelProbability),
+      '推荐时市场概率 ' + probability(basis.marketProbability)].join(' · ');
+  }).join('\n');
+}

@@ -35,7 +35,6 @@ vi.mock('./pages/BettingCenterPage', () => ({
 vi.mock('./pages/ModelsPage', () => ({ default: () => <div>Models</div> }));
 vi.mock('./pages/DataHealthPage', () => ({ default: () => <div>Data Health</div> }));
 vi.mock('./pages/EventsPage', () => ({ default: () => <div>Events</div> }));
-vi.mock('./pages/ModulesPage', () => ({ default: () => <div>Modules</div> }));
 vi.mock('./pages/SettingsPage', () => ({ default: () => <div>Settings</div> }));
 vi.mock('./pages/AgentPanel', () => ({ default: () => <div>Agent</div> }));
 vi.mock('./pages/BacktestPage', () => ({ default: () => <div>Backtest</div> }));
@@ -92,14 +91,6 @@ describe('App legacy route redirects', () => {
     render(<App />);
 
     expect(await screen.findByText('Review reports')).toBeInTheDocument();
-  });
-
-  it('opens news intelligence as an independent page', async () => {
-    window.location.hash = '#/news-intelligence';
-
-    render(<App />);
-
-    expect(await screen.findByText('News intelligence')).toBeInTheDocument();
   });
 
   it('blocks the old app and offers a mandatory re-login after deployment', async () => {

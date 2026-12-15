@@ -63,3 +63,46 @@ def test_recent_success_does_not_create_a_duplicate_latest_only_run() -> None:
     task = next(item for item in plan if item["task_code"] == "official_schedule")
     assert task["execute"] is False
     assert task["reason"] == "already_fresh"
+
+
+def test_long_outage_does_not_repeat_full_ticket_scan():
+    end = datetime(2026, 8, 29, 12, tzinfo=TZ)
+    plan = build_recovery_plan(end - timedelta(days=7), end, {})
+    tasks = {item["task_code"]: item for item in plan}
+    assert {"settle_tickets", "run_recommendation_candidate"}.isdisjoint(tasks)
+    assert len(tasks["daily_review"]["windows"]) == 8
+
+
+def test_recovery_uses_newest_success_across_job_names(mock_conn):
+    from scripts.jobs.startup_recovery_coordinator import _last_success_by_task
+
+    conn, cur = mock_conn
+    now = datetime(2026, 8, 29, 12, tzinfo=TZ)
+    cur.fetchall.return_value = [
+        ("feature_snapshot_build", now),
+        ("build_feature_snapshots", now - timedelta(days=1)),
+    ]
+    result = _last_success_by_task(conn)
+    assert result["build_feature_snapshots"] == now
+    assert result["official_schedule"] is None
+    cur.execute.assert_called_once()
+
+
+def test_actual_job_codes_prevent_duplicate_batch_recovery(mock_conn):
+    from scripts.jobs.startup_recovery_coordinator import _last_success_by_task
+
+    conn, cur = mock_conn
+    now = datetime(2026, 8, 29, 12, tzinfo=TZ)
+    codes = [
+        "official_schedule",
+        "official_odds_snapshot",
+        "model_prediction",
+        "feature_snapshot_build",
+        "daily_review",
+    ]
+    cur.fetchall.return_value = [(code, now) for code in codes]
+    last = _last_success_by_task(conn)
+    assert set(codes) <= set(cur.execute.call_args.args[1][0])
+    assert not any(
+        task["execute"] for task in build_recovery_plan(now - timedelta(hours=2), now, last)
+    )

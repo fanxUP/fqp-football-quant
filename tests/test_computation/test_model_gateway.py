@@ -25,7 +25,7 @@ def _ready_binding() -> dict[str, Any]:
     }
 
 
-def test_report_agent_uses_longer_timeout_and_exposes_timeout_diagnostics(monkeypatch) -> None:
+def test_review_agent_exposes_timeout_diagnostics(monkeypatch) -> None:
     captured = {}
     monkeypatch.setattr(model_gateway, "get_agent_model_binding", lambda *_: _ready_binding())
 
@@ -35,15 +35,15 @@ def test_report_agent_uses_longer_timeout_and_exposes_timeout_diagnostics(monkey
 
     monkeypatch.setattr(model_gateway, "invoke_provider", request)
     with pytest.raises(ModelGatewayError) as raised:
-        invoke_agent_model(object(), "post_match_report_agent", "生成复盘")
-    assert captured["timeout"] == 60
-    assert captured["agent_code"] == "post_match_report_agent"
+        invoke_agent_model(object(), "review_agent", "生成复盘")
+    assert captured["timeout"] == 30
+    assert captured["agent_code"] == "review_agent"
     assert raised.value.error_code == "MODEL_TIMEOUT"
     assert raised.value.provider_code == "deepseek"
     assert raised.value.model == "deepseek-v4-pro"
 
 
-def test_report_agent_reserves_enough_output_tokens_for_structured_sections(monkeypatch) -> None:
+def test_review_agent_limits_output_tokens(monkeypatch) -> None:
     captured = {}
     monkeypatch.setattr(model_gateway, "get_agent_model_binding", lambda *_: _ready_binding())
 
@@ -52,9 +52,9 @@ def test_report_agent_reserves_enough_output_tokens_for_structured_sections(monk
         return {"content": "复盘完成"}
 
     monkeypatch.setattr(model_gateway, "invoke_provider", request)
-    reply = invoke_agent_model(object(), "post_match_report_agent", "生成五部分复盘")
+    reply = invoke_agent_model(object(), "review_agent", "生成五部分复盘")
     assert reply.content == "复盘完成"
-    assert captured["max_tokens"] == 2400
+    assert captured["max_tokens"] == 800
 
 
 def test_provider_test_validates_selected_model_through_pi(monkeypatch) -> None:

@@ -261,7 +261,7 @@ def test_postgres_confidence_case_keeps_null_separate_from_high(pg):
         for value, expected in (
             (None, "未校准/未知"),
             (0, "低信心 (<30%)"),
-            (0.9, "高信心 (>70%)"),
+            (0.9, "高信心 (≥70%)"),
         ):
             cur.execute(
                 f"SELECT {case[0].replace('%', '%%')} "

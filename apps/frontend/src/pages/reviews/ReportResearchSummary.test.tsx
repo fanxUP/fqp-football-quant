@@ -82,8 +82,7 @@ describe('ReportResearchSummary', () => {
     expect(screen.getByText('平均 CLV')).toBeInTheDocument();
     expect(screen.getByText('+3.00%')).toBeInTheDocument();
     expect(screen.getByText('可靠新闻证据：0 条')).toBeInTheDocument();
-    expect(screen.getByText('低估平局 · 2 次')).toBeInTheDocument();
-    expect(screen.getByText('只用于人工研究复盘')).toBeInTheDocument();
+    expect(screen.queryByText('低估平局 · 2 次')).not.toBeInTheDocument();
     expect(screen.getByText('该报告已完成第 2 次可追溯补跑；已归档的模型文字可能基于旧快照。')).toBeInTheDocument();
     expect(apiMocks.snapshot).toHaveBeenCalledWith('post_daily', '2026-08-09');
   });
@@ -103,7 +102,7 @@ describe('ReportResearchSummary', () => {
     expect(await screen.findByText('+¥20.00')).toBeInTheDocument();
     apiMocks.snapshot.mockRejectedValueOnce(new Error('暂不可读'));
     fireEvent.click(screen.getByRole('button',{name:'刷新量化复盘指标'}));
-    expect(await screen.findByRole('alert')).toHaveTextContent('保留本查询上次成功数据');
+    expect(await screen.findByRole('alert')).toHaveTextContent('仍显示上次的结果，可能已过时');
     expect(screen.getByText('+¥20.00')).toBeInTheDocument();
   });
   it('does not coerce missing, null or blank finance into zero or NaN', async () => {
@@ -154,4 +153,45 @@ describe('ReportResearchSummary', () => {
     expect(screen.getByText('平均 Edge').nextElementSibling).toHaveTextContent('—');
   });
 
+});
+
+it('跨年对比上月首选命中率', async () => {
+  apiMocks.snapshot.mockImplementation(async (sourceType, sourceRef) => ({ report: {
+    sourceType, sourceRef, researchMetrics: {},
+    performanceMetrics: { sampleCount: 10, correctCount: sourceRef === '2026-01' ? 6 : 4 },
+  } }));
+  render(<ReportResearchSummary sourceType="post_monthly" sourceRef="2026-01" />);
+  expect(await screen.findByText(/上期（2025-12）.*提高20.0 个百分点/)).toBeVisible();
+  expect(screen.getByText('平均 Edge')).not.toBeVisible();
+});
+
+it('周报找不到紧邻的上一周时不显示涨跌', async () => {
+  apiMocks.snapshot.mockResolvedValueOnce({ report: {
+    sourceType: 'post_weekly', sourceRef: '2026-01-05', researchMetrics: {},
+    performanceMetrics: { sampleCount: 4, correctCount: 0 },
+  } }).mockResolvedValueOnce({ report: null });
+  render(<ReportResearchSummary sourceType="post_weekly" sourceRef="2026-01-05" />);
+  expect(await screen.findByText(/上期（2025-12-29）没有可对比/)).toBeVisible();
+  expect(screen.getByText(/猜对 0\/4 个/)).toBeVisible();
+});
+
+it('本期无样本时不请求上期', async () => {
+  apiMocks.snapshot.mockClear().mockResolvedValueOnce({ report: {
+    sourceType: 'post_weekly', sourceRef: '2026-01-05', researchMetrics: {},
+    performanceMetrics: { sampleCount: 0, correctCount: 0 },
+  } });
+  render(<ReportResearchSummary sourceType="post_weekly" sourceRef="2026-01-05" />);
+  expect(await screen.findByText('本期没有可核对的预测结果。')).toBeVisible();
+  expect(apiMocks.snapshot).toHaveBeenCalledTimes(1);
+});
+
+it('按已结算本金展示期间收益率，购票投入单列', async () => {
+  apiMocks.snapshot.mockResolvedValueOnce({ report: {
+    sourceType: 'post_monthly', sourceRef: '2026-01', researchMetrics: {},
+    aggregate: { total_stake: 100, settled_stake: 12, profit_loss: 3, roi: 0.25 },
+  } });
+  render(<ReportResearchSummary sourceType="post_monthly" sourceRef="2026-01" />);
+  fireEvent.click(await screen.findByText('查看详细指标、各模型和玩法表现'));
+  expect(screen.getByText('已结算实票本金').nextElementSibling).toHaveTextContent('¥12.00');
+  expect(screen.getByText('结算收益率').nextElementSibling).toHaveTextContent('25.00%');
 });

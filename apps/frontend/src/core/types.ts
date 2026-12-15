@@ -27,6 +27,7 @@ export interface Team {
 // ---- Stage 3: Feature Snapshots ----
 
 export interface FeatureSnapshot {
+  dimension_status?: TodayMatch['dimension_status'];
   id: number;
   match_id: number;
   snapshot_time: string;
@@ -70,6 +71,8 @@ export interface TodayMatch {
   kickoff_time: string;
   match_status: string;
   match_num_str: string;
+  snapshot_time?: string | null;
+  dimension_status?: Record<string, 'available' | 'partial' | 'missing'> | null;
   completeness: number | null;
   odds_count: number;
   business_date?: string;
@@ -417,19 +420,6 @@ export interface MatchDetailSections {
 }
 
 // ---- Types for agent data ----
-export interface AgentTask {
-  id: number;
-  task_code: string;
-  task_title: string;
-  task_type: string;
-  owner_agent: string;
-  priority: string;
-  risk_level: string;
-  status: string;
-  human_review_required: boolean;
-  created_at: string | null;
-}
-
 export interface JobRun {
   id: number;
   job_code: string;
@@ -442,46 +432,10 @@ export interface JobRun {
   error_message: string | null;
 }
 
-export interface AuditLog {
-  id: number;
-  task_id: number | null;
-  agent_name: string;
-  action_type: string;
-  result_status: string;
-  result_summary: string;
-  created_at: string | null;
-}
-
-export interface ReviewGate {
-  id: number;
-  task_code: string;
-  task_title: string;
-  gate_type: string;
-  reason: string;
-  reviewer: string | null;
-  review_status: string;
-  review_comment: string | null;
-  created_at: string | null;
-}
-
 export interface AgentSummary {
-  active_agents: number;
-  open_tasks: number;
   running_jobs: number;
   stale_jobs: number;
-  stale_tasks: number;
   failed_jobs_24h: number;
-  pending_review_gates: number;
-  scheduler_running: boolean;
-}
-
-export interface AgentDefinition {
-  id: number;
-  agent_name: string;
-  agent_type: string;
-  description: string;
-  permission_level: string;
-  is_active: boolean;
 }
 
 export interface SchedulerStatus {
@@ -498,17 +452,6 @@ export interface StaleJob {
   owner_agent: string;
   started_at: string;
   running_minutes: number;
-}
-
-export interface StaleTask {
-  id: number;
-  task_code: string;
-  task_title: string;
-  owner_agent: string;
-  status: string;
-  started_at: string | null;
-  updated_at: string | null;
-  stale_minutes: number;
 }
 
 // ---- Stage 4: Model Predictions ----
@@ -764,7 +707,6 @@ export interface DailyReview {
   recommended_match_count: number;
   simulation_ticket_count: number;
   real_ticket_count: number;
-  suggested_stake: number;
   actual_stake: number;
   simulation_prize: number;
   real_prize: number;
@@ -772,15 +714,14 @@ export interface DailyReview {
   real_profit_loss: number;
   simulation_roi: number;
   real_roi: number;
-  budget_usage_rate: number;
   max_single_ticket_loss: number;
-  max_single_match_exposure: number;
   summary_text: string;
-  next_day_adjustment: string;
   created_at?: string;
 }
 
 export interface WeeklyReview {
+  profit_loss?: number;
+  total_stake?: number;
   id: number;
   week_start: string;
   week_end: string;
@@ -798,32 +739,13 @@ export interface PlayTypeWinRate {
 }
 
 export interface MonthlyReview {
+  profit_loss?: number;
+  total_stake?: number;
   id: number;
-  review_month: string;
+  month?: string;
+  review_month?: string;
   summary_text: string;
   created_at: string;
-  [key: string]: unknown;
-}
-
-// ---- Stage 5: Error Analysis ----
-
-export interface ErrorAnalysis {
-  id: number;
-  prediction_id: number;
-  match_id: number;
-  error_type: string;
-  error_level: string;
-  root_cause: string;
-  model_probability: number;
-  market_probability: number;
-  actual_result: string;
-  suggested_fix: string;
-  created_at: string;
-}
-
-export interface ErrorSummary {
-  errors?: { error_type: string; count: number; last_seen: string }[];
-  total?: number;
   [key: string]: unknown;
 }
 
@@ -853,6 +775,13 @@ export interface BacktestWindow {
 }
 
 export interface BacktestResult {
+  market_comparison?: {
+    segments?: Partial<Record<'league' | 'odds' | 'option', BacktestSegment[]>>;
+    count: number;
+    matches: number;
+    model_brier: number | null;
+    market_brier: number | null;
+  } | null;
   window_index: number | null;  // null = aggregate
   model_name: string;
   n_bets: number;
@@ -880,7 +809,6 @@ export interface EquityPoint {
 
 // ---- API response wrappers ----
 
-// ---- Settings (localStorage) ----
 
 // ---- Phase 10: Pool Lottery ----
 
@@ -1025,7 +953,36 @@ export interface SavedPoolPlan {
 
 // ---- Batch 5: Analysis ----
 
+export interface EvalTrendMatch {
+  match_id: number;
+  date: string;
+  home: string | null;
+  away: string | null;
+  result: '3' | '1' | '0';
+  model_vector?: Record<'3' | '1' | '0', number> | null;
+  market_vector?: Record<'3' | '1' | '0', number> | null;
+  model: number;
+  market: number;
+}
+
 export interface EvalModelSummary {
+  paired_trend?: {
+    leagues?: Array<{
+      league: string | null;
+      previous_count: number;
+      recent_count: number;
+      previous_gap: number | null;
+      recent_gap: number | null;
+      recent_matches?: EvalTrendMatch[] | null;
+      previous_matches?: EvalTrendMatch[] | null;
+    }>;
+    start: string;
+    end: string;
+    previous_model: number;
+    recent_model: number;
+    previous_market: number;
+    recent_market: number;
+  } | null;
   model_name: string;
   n: number;
   avg_brier: number;
@@ -1066,6 +1023,9 @@ export interface ModelPerformanceSample {
   play_type: string;
   model_name: string;
   total_samples: number;
+  total_hits?: number;
+  recent_hits?: number | null;
+  previous_hits?: number | null;
   settled_dates: number;
   first_date: string;
   last_date: string;
@@ -1154,7 +1114,19 @@ export interface RadarDimension {
   invert?: boolean;
 }
 
+export interface ModelComparePair {
+  first_model: string;
+  second_model: string;
+  matches: number;
+  first_lower?: number;
+  second_lower?: number;
+  gap_ci?: [number, number] | null; // first minus second
+  first_brier: number | null;
+  second_brier: number | null;
+}
+
 export interface ModelCompareData {
+  pairs?: ModelComparePair[];
   status: string;
   models: ModelCompareItem[];
   total_models: number;
@@ -1165,6 +1137,7 @@ export interface ShapEntry {
   feature: string;
   label: string;
   shap_value: number;
+  outcome_scores?: Record<'home' | 'draw' | 'away', number>;
   shap_abs: number;
   feature_value: number | null;
 }
@@ -1262,6 +1235,7 @@ export interface SportteryCollectionIssue {
 }
 
 export interface RecommendationCandidatesResponse {
+  match_check?: { match_id: number; date: string; total: number; included: number; current: string };
   candidates: RecommendationCandidate[];
   total: number;
   note: string;
@@ -1278,7 +1252,6 @@ export interface ModelPlayTypeRecommendation {
   hit_rate: number;
 }
 
-// ---- Settings (localStorage) ----
 
 // ---- Betting terminal ----
 
@@ -1332,6 +1305,7 @@ export interface BetSlipItem {
   is_dan: boolean;
   basis?: {
     source: 'manual' | 'ocr' | 'recommendation';
+    modelName?: string;
     modelProbability?: number;
     marketProbability?: number;
     edge?: number;
@@ -1406,7 +1380,6 @@ export interface SimulatorTicketItem {
 
 export interface SimulatorTicketDetail extends SimulatorTicket {
   items: SimulatorTicketItem[];
-  settlement?: Settlement;
 }
 
 export type BettingOddsOption = SimulatorOddsOption;
@@ -1425,25 +1398,6 @@ export interface SportterySalesWindow {
   };
 }
 
-export interface BankrollSummary {
-  account_id: number;
-  initial_balance: number;
-  current_balance: number;
-  total_staked: number;
-  total_won: number;
-  profit_loss: number;
-  roi: number;
-}
-
-export interface BankrollTransaction {
-  id: number;
-  transaction_type: string;
-  amount: number;
-  balance_after: number;
-  transaction_time: string;
-  remark: string;
-}
-
 // ---- Unified betting center ----
 
 export type BettingTicketOwner = 'me' | 'agent';
@@ -1451,6 +1405,11 @@ export type BettingTicketKind = 'simulation' | 'real';
 export type BettingTicketSource = 'manual' | 'ocr' | 'time_machine' | 'agent_recommendation';
 
 export interface BettingTicketItemSummary {
+  modelName?: string | null;
+  modelProbability?: number | null;
+  actualResult?: string;
+  hit?: boolean | null;
+  handicap?: number | null;
   matchId: number | null;
   matchCode: string;
   homeTeam: string;
@@ -1459,10 +1418,28 @@ export interface BettingTicketItemSummary {
   optionCode: string;
   optionName: string;
   spValue: number | null;
-  oddsSource?: 'official' | 'synthetic_model' | string;
+  oddsSource?: string | null;
+  oddsSnapshotId?: number | null;
+  oddsSnapshotTime?: string | null;
+}
+
+export interface RealTicketItem {
+  match_id: number | null;
+  official_match_code: string | null;
+  home_team_name: string | null;
+  away_team_name: string | null;
+  play_type: string;
+  option_code: string;
+  option_name: string | null;
+  sp_value: number;
+  odds_source: string | null;
+  odds_snapshot_id: number | null;
+  odds_snapshot_time: string | null;
 }
 
 export interface BettingTicket {
+  refundedStake?: number;
+  notes?: string;
   ticketUid: string;
   ticketNumber: string;
   legacyId: number;
@@ -1496,6 +1473,9 @@ export interface BettingTicket {
 }
 
 export interface BettingTicketSummary {
+  recorded?: number;
+  profitable?: number;
+  losing?: number;
   total: number;
   stake: number;
   settled: number;
@@ -1516,125 +1496,26 @@ export interface BettingResultBucket {
 
 export interface BettingResultTrendPoint {
   date: string;
-  meDailyStake: number;
   meDailyProfitLoss: number;
-  agentDailyStake: number;
   agentDailyProfitLoss: number;
   meCumulativeProfitLoss: number;
   agentCumulativeProfitLoss: number;
-  meCumulativeRoi: number;
-  agentCumulativeRoi: number;
+}
+
+export interface SettledPlay {
+  date: string;
+  owner: BettingTicketOwner;
+  kind: BettingTicketKind;
+  play: string;
+  count: number;
+  stake: number;
+  profit: number;
 }
 
 export interface BettingResults {
-  owners: {
-    me: BettingResultBucket;
-    agent: BettingResultBucket;
-  };
-  leader: 'me' | 'agent' | 'draw';
+  settledByPlay?: SettledPlay[];
   bySource: Record<string, BettingResultBucket>;
-  trend: BettingResultTrendPoint[];
   updatedAt: string | null;
-}
-
-// ---- Competition (Agent vs User) ----
-
-export interface CompetitionSnapshot {
-  id: number;
-  round_id: number;
-  snapshot_date: string;
-  agent_daily_stake: number;
-  agent_daily_prize: number;
-  agent_daily_profit_loss: number;
-  agent_daily_roi: number;
-  agent_cumulative_stake: number;
-  agent_cumulative_prize: number;
-  agent_cumulative_roi: number;
-  agent_budget_usage_rate: number;
-  agent_ticket_count: number;
-  user_daily_stake: number;
-  user_daily_prize: number;
-  user_daily_profit_loss: number;
-  user_daily_roi: number;
-  user_cumulative_stake: number;
-  user_cumulative_prize: number;
-  user_cumulative_roi: number;
-  user_ticket_count: number;
-  created_at: string;
-}
-
-export interface CompetitionRound {
-  id: number;
-  round_label: string;
-  round_start: string;
-  round_end: string;
-  agent_total_stake: number;
-  agent_total_prize: number;
-  agent_profit_loss: number;
-  agent_roi: number;
-  user_total_stake: number;
-  user_total_prize: number;
-  user_profit_loss: number;
-  user_roi: number;
-  winner: string | null;
-  status: string;
-  created_at: string;
-  updated_at: string;
-  snapshots?: CompetitionSnapshot[];
-  trend?: CompetitionTrendPoint[];
-  days_remaining?: number;
-  total_days?: number;
-}
-
-export interface CompetitionTrendPoint {
-  snapshot_date: string;
-  agent_cumulative_roi: number;
-  user_cumulative_roi: number;
-  agent_cumulative_stake: number;
-  agent_cumulative_prize: number;
-  user_cumulative_stake: number;
-  user_cumulative_prize: number;
-}
-
-export interface CompetitionSummary {
-  total_rounds: number;
-  completed_rounds: number;
-  agent_wins: number;
-  user_wins: number;
-  draws: number;
-  active_rounds: number;
-  current_round: {
-    id: number | null;
-    round_label: string | null;
-    status: string | null;
-  };
-}
-
-export interface CompetitionTicketItem {
-  item_id: number;
-  play_type: string;
-  option_code: string;
-  option_name: string;
-  sp_value: number;
-  model_probability: number;
-  home_team: string;
-  away_team: string;
-  league: string;
-  kickoff_time: string | null;
-  match_code: string;
-}
-
-export interface CompetitionTicket {
-  id: number;
-  stake: number;
-  ev: number;
-  strategy_pool: string;
-  risk_level: string;
-  status: string;
-  created_at: string;
-  pass_type: string;
-  ticket_type: string;
-  items: CompetitionTicketItem[];
 }
 
 export interface AgentDailyDecision {
@@ -1649,30 +1530,6 @@ export interface AgentDailyDecision {
   decisionType: 'formal' | 'observation' | 'none';
 }
 
-// ---- Settings (localStorage) ----
-
-export interface FqpSettings {
-  dailyBudget: number;
-  riskMode: 'conservative' | 'balanced' | 'aggressive';
-  pinEnabled: boolean;
-  pinCode: string;
-  sidebarCollapsed: boolean;
-  animationsEnabled: boolean;
-  backupPath: string;
-  disabledModules: string[];
-}
-
-export const DEFAULT_SETTINGS: FqpSettings = {
-  dailyBudget: 500,
-  riskMode: 'balanced',
-  pinEnabled: false,
-  pinCode: '',
-  sidebarCollapsed: false,
-  animationsEnabled: true,
-  backupPath: '~/fqp-backups',
-  disabledModules: [],
-};
-
 // ---- Dashboard (data visualization) ----
 
 export interface DashboardTodayKpi {
@@ -1682,84 +1539,6 @@ export interface DashboardTodayKpi {
   prefix?: string;
 }
 
-export interface DashboardRoiDailyItem {
-  snapshot_date: string;
-  round_label: string;
-  round_id: number;
-  agent_daily_stake: number;
-  agent_daily_prize: number;
-  agent_daily_profit_loss: number;
-  agent_daily_roi: number | null;
-  agent_cumulative_roi: number;
-  agent_ticket_count: number;
-  user_daily_stake: number;
-  user_daily_prize: number;
-  user_daily_profit_loss: number;
-  user_daily_roi: number | null;
-  user_cumulative_roi: number;
-  user_ticket_count: number;
-  daily_winner: string;
-}
-
-export interface DashboardRoiPeriodItem {
-  round_id: number;
-  round_label: string;
-  round_start: string;
-  round_end: string;
-  status: string;
-  agent_total_stake: number;
-  agent_total_prize: number;
-  agent_profit_loss: number;
-  agent_roi: number | null;
-  user_total_stake: number;
-  user_total_prize: number;
-  user_profit_loss: number;
-  user_roi: number | null;
-  winner: string | null;
-}
-
-export interface DashboardRecommendationItem {
-  prediction_id: number;
-  business_date: string;
-  match_id: number;
-  official_match_code: string;
-  league_name: string;
-  home_team_name: string;
-  away_team_name: string;
-  kickoff_time: string;
-  play_type: string;
-  option_code: string;
-  option_name: string;
-  market_probability: number;
-  model_probability: number;
-  probability_edge: number | null;
-  ev: number | null;
-  fair_odds: number | null;
-  confidence_score: number | null;
-  risk_score: number | null;
-  model_name: string;
-  model_version: string;
-}
-
-export interface DashboardOddsPoint {
-  snapshot_id: number;
-  match_id: number;
-  official_match_code: string;
-  home_team_name: string;
-  away_team_name: string;
-  league_name: string;
-  snapshot_time: string;
-  play_type: string;
-  option_code: string;
-  option_name: string;
-  sp_value: number;
-  handicap: number | null;
-  implied_probability: number | null;
-  minutes_before_stop: number | null;
-  is_open: boolean;
-  prev_sp_value: number | null;
-}
-
 export interface DashboardOddsAnomaly {
   time: string;
   option_name: string;
@@ -1767,26 +1546,6 @@ export interface DashboardOddsAnomaly {
   prev_sp_value: number;
   ratio: number;
   type: 'jump' | 'drop';
-}
-
-export interface DashboardModelPerfItem {
-  model_version_id: number;
-  model_name: string;
-  version: string;
-  model_type: string;
-  sample_count: number;
-  good_calibration_count: number;
-  avg_brier_score: number | null;
-  avg_log_loss: number | null;
-  avg_ev: number | null;
-  n_bets: number | null;
-  n_wins: number | null;
-  hit_rate: number | null;
-  roi: number | null;
-  total_profit: number | null;
-  sharpe_ratio: number | null;
-  max_drawdown_pct: number | null;
-  profit_factor: number | null;
 }
 
 export interface DashboardBacktestEquityItem {
@@ -1809,24 +1568,6 @@ export interface DashboardBacktestEquityItem {
   profit_factor: number | null;
 }
 
-export interface DashboardTicketReviewItem {
-  settle_date: string;
-  ticket_source: string;
-  ticket_count: number;
-  won_count: number;
-  total_stake: number;
-  total_prize: number;
-  total_profit_loss: number;
-  roi: number | null;
-}
-
-export interface DashboardPanelConfig {
-  id: string;
-  name: string;
-  route: string;
-  order: number;
-}
-
 export interface DashboardResponse<T> {
   code: number;
   data: {
@@ -1835,8 +1576,6 @@ export interface DashboardResponse<T> {
     empty: boolean;
     series?: T[];
     kpis?: DashboardTodayKpi[];
-    anomalies?: DashboardOddsAnomaly[];
-    panels?: DashboardPanelConfig[];
     meta: { updated_at: string; source: string };
     extras?: Record<string, unknown>;
   };
@@ -1870,4 +1609,52 @@ export interface HistoryReference {
     } | null;
   }[];
   limit: number; offset: number; total: number; has_more: boolean;
+}
+
+export interface RecommendationChecks {
+  available: boolean;
+  runs: { id: number; time: string; tickets: number }[];
+  check: null | {
+    id: number;
+    note: string;
+    matches: {
+      matchId: number; home: string; away: string; selected: boolean; reason: string;
+      review?: { status: 'hit' | 'miss'; actual: string } | { status: 'pending' | 'void' | 'incomplete' };
+      pick?: {
+        model_name: string; play_type: string; option_code: string; handicap: number | null;
+        model_probability: number; sp_value: number; ev: number;
+      };
+    }[];
+  };
+}
+
+export interface ScreeningSummary {
+  available: boolean;
+  start: string;
+  end: string;
+  daysRecorded: number;
+  selected: number;
+  groups: {
+    reason: string;
+    hit: number;
+    miss: number;
+    pending: number;
+    void: number;
+    incomplete: number;
+    noPick: number;
+  }[];
+}
+
+export interface BacktestSegment {
+  outcomes?: Record<string, number>;
+  mean_probability?: number;
+  key: string;
+  n_bets: number;
+  n_matches: number;
+  n_hits: number;
+  roi: number;
+  count: number;
+  matches: number;
+  model_brier: number | null;
+  market_brier: number | null;
 }

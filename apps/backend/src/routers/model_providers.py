@@ -2,21 +2,13 @@
 
 from __future__ import annotations
 
-from time import perf_counter
-
 from fastapi import APIRouter, HTTPException, Query, Request
 from psycopg2.errors import LockNotAvailable
 from pydantic import BaseModel, Field
 
 from apps.backend.src.db import get_db
-from apps.backend.src.services.model_gateway import (
-    ModelGatewayError,
-    invoke_agent_model,
-    model_failure_metadata,
-)
 from apps.backend.src.services.model_invocation_audit import (
     list_model_invocations,
-    record_model_invocation,
 )
 from apps.backend.src.services.model_provider_store import (
     ProviderConfigError,
@@ -68,11 +60,7 @@ class AgentBindingRequest(BaseModel):
     enabled: bool = False
 
 
-class AgentInvokeRequest(BaseModel):
-    prompt: str = Field(min_length=1, max_length=8000)
-
-
-def _raise_config_error(exc: ProviderConfigError | ModelGatewayError) -> None:
+def _raise_config_error(exc: ProviderConfigError) -> None:
     raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
@@ -108,46 +96,6 @@ def put_agent_binding(agent_code: str, body: AgentBindingRequest):
     except ProviderConfigError as exc:
         _raise_config_error(exc)
     return {"binding": binding}
-
-
-@router.post("/agent-bindings/{agent_code}/invoke")
-def invoke_agent_binding(agent_code: str, body: AgentInvokeRequest):
-    """Explicit manual call only; it is never part of the recommendation scheduler."""
-    started_at = perf_counter()
-    try:
-        with get_db() as conn:
-            result = invoke_agent_model(conn, agent_code, body.prompt)
-            record_model_invocation(
-                conn,
-                agent_code=agent_code,
-                provider_code=result.provider_code,
-                model=result.model,
-                status="succeeded",
-                prompt_length=len(body.prompt),
-                response_length=len(result.content),
-                duration_ms=round((perf_counter() - started_at) * 1000),
-            )
-    except (ProviderConfigError, ModelGatewayError) as exc:
-        failure = model_failure_metadata(exc)
-        with get_db() as conn:
-            record_model_invocation(
-                conn,
-                agent_code=agent_code,
-                provider_code=failure["provider_code"],
-                model=failure["model"],
-                status="failed",
-                prompt_length=len(body.prompt),
-                response_length=0,
-                duration_ms=round((perf_counter() - started_at) * 1000),
-                error_code=failure["error_code"],
-            )
-        _raise_config_error(exc)
-    return {
-        "agentCode": agent_code,
-        "providerCode": result.provider_code,
-        "model": result.model,
-        "content": result.content,
-    }
 
 
 @router.get("/invocations")

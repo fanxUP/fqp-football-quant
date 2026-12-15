@@ -6,7 +6,8 @@ from datetime import date
 from typing import Any
 
 from scripts.business_time import business_timezone
-from scripts.competition_storage import AGENT_DAILY_BUDGET
+
+AGENT_DAILY_BUDGET = 500.0
 
 RECOMMENDATION_START_HOUR = 16
 TERMINAL_DECISION_STATUSES = {"purchased", "abstained", "failed"}

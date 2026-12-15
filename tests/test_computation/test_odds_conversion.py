@@ -5,11 +5,10 @@ from __future__ import annotations
 import pytest
 
 from scripts.odds_conversion import (
-    full_debias_pipeline,
+    fallback_probabilities,
     implied_probabilities,
     normalize_probabilities,
     overround,
-    power_method,
     shin_method,
 )
 
@@ -76,37 +75,14 @@ class TestShinMethod:
         assert sum(result.values()) == pytest.approx(1.0)
 
 
-class TestPowerMethod:
-    def test_default_power_equals_normalize(self):
-        """power=1.0 should be equivalent to normalize_probabilities."""
-        odds = {"3": 1.8, "1": 3.5, "0": 5.0}
-        result = power_method(odds, power=1.0)
-        expected = normalize_probabilities(odds)
-        for k in result:
-            assert result[k] == pytest.approx(expected[k])
-
-    def test_small_power_flattens(self):
-        """power < 1 should reduce differences between probabilities."""
-        odds = {"3": 1.5, "1": 4.0, "0": 8.0}
-        flat = power_method(odds, power=0.5)
-        normal = power_method(odds, power=1.0)
-        # Flattened distribution should have smaller max-min range
-        flat_range = max(flat.values()) - min(flat.values())
-        normal_range = max(normal.values()) - min(normal.values())
-        assert flat_range < normal_range
+def test_fallback_preserves_historical_probabilities():
+    assert fallback_probabilities({"3": 1.8, "1": 3.5, "0": 5.0}) == pytest.approx(
+        {"3": 0.5705969154443161, "1": 0.2600099380936043, "0": 0.1693931464620796},
+        abs=1e-12,
+    )
 
 
-class TestFullDebiasPipeline:
-    def test_returns_correct_keys(self):
-        result = full_debias_pipeline({"3": 1.8, "1": 3.5, "0": 5.0})
-        assert "shin" in result
-        assert "flb_corrected" in result
-
-    def test_flb_corrected_sums_to_one(self):
-        result = full_debias_pipeline({"3": 1.8, "1": 3.5, "0": 5.0})
-        assert sum(result["flb_corrected"].values()) == pytest.approx(1.0)
-
-    def test_handles_two_outcome(self):
-        """Should handle two-outcome markets gracefully."""
-        result = full_debias_pipeline({"over": 1.9, "under": 1.9})
-        assert len(result["flb_corrected"]) == 2
+@pytest.mark.parametrize("prices", [(3, 3, 3), (4, 4, 4), (1.1, 1.1, 1.1), (1.9, 1.9)])
+def test_fallback_normalizes_boundary_prices(prices):
+    odds = {str(i): price for i, price in enumerate(prices)}
+    assert fallback_probabilities(odds) == pytest.approx(normalize_probabilities(odds))

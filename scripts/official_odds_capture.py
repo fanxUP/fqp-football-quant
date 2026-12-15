@@ -186,7 +186,7 @@ def _finish_batch(
             UPDATE official_odds_capture_batches
             SET status = %s, captured_play_types = %s, snapshot_count = %s,
                 failure_reason = %s, completed_at = NOW()
-            WHERE id = %s
+            WHERE id = %s AND status = 'running'
             """,
             (status, list(captured_play_types), snapshot_count, failure_reason, batch_id),
         )
@@ -231,6 +231,7 @@ def collect_due_official_odds(now: datetime | None = None) -> dict[str, Any]:
         snapshot_time = captured_at.isoformat()
         inserted_total = 0
         complete_count = 0
+        storage_error = None
         ordinary_captures: set[tuple[int, str]] = set()
 
         with get_db() as conn:
@@ -267,10 +268,8 @@ def collect_due_official_odds(now: datetime | None = None) -> dict[str, Any]:
                         "_sporttery_match_id": candidate.source_match_id,
                         "_scheduled_kickoff": candidate.kickoff_time.isoformat(timespec="seconds"),
                     }
-                completeness = evaluate_capture_completeness(
-                    candidate.expected_play_types, snapshots
-                )
                 inserted = 0
+                write_error = None
                 if source_match:
                     store_match_sale_stop_time(conn, candidate.match_id, source_match)
                     store_markets(conn, candidate.match_id, source_match.get("_markets", []))
@@ -280,15 +279,22 @@ def collect_due_official_odds(now: datetime | None = None) -> dict[str, Any]:
                         match_id=candidate.match_id,
                         market_id=None,
                         snapshots=snapshots,
+                        commit=False,
                     )
-                    inserted = int(result.get("inserted", 0))
-                    ordinary_captures.update(
-                        (candidate.match_id, s["play_type"]) for s in snapshots
-                    )
+                    inserted = result["inserted"]
+                    if result["errors"]:
+                        write_error = "赔率写入失败：" + result["errors"][0]["error"]
+                        storage_error = storage_error or write_error
 
+                completeness = evaluate_capture_completeness(
+                    candidate.expected_play_types, snapshots if inserted else []
+                )
                 status = completeness.status
                 failure_reason = None
-                if capture_kind == "final" and status != "complete":
+                if write_error:
+                    status = "failed"
+                    failure_reason = write_error
+                elif capture_kind == "final" and status != "complete":
                     status = "failed"
                     failure_reason = "开赛时官方赔率已关闭或不完整，最后成功快照作为封盘赔率"
                 elif completeness.missing_play_types:
@@ -301,6 +307,9 @@ def collect_due_official_odds(now: datetime | None = None) -> dict[str, Any]:
                     completeness.captured_play_types,
                     inserted,
                     failure_reason,
+                )
+                ordinary_captures.update(
+                    (candidate.match_id, play) for play in completeness.captured_play_types
                 )
                 inserted_total += inserted
                 complete_count += int(status == "complete")
@@ -352,25 +361,32 @@ def collect_due_official_odds(now: datetime | None = None) -> dict[str, Any]:
                     )
                 if valid:
                     result = store_odds_snapshots(conn, match_id, None, valid)
-                    inserted_total += int(result.get("inserted", 0))
+                    inserted_total += result["inserted"]
+                    if result["errors"] and not storage_error:
+                        storage_error = "预测赔率写入失败：" + result["errors"][0]["error"]
 
+            status = "error" if storage_error else "ok"
             log_crawl(
                 conn,
                 source_name="sporttery",
                 crawl_type="odds_snapshot",
-                status="ok" if complete_count == len(reserved) else "partial",
+                status="partial"
+                if not storage_error and complete_count < len(reserved)
+                else status,
                 records_found=len(reserved),
                 records_inserted=inserted_total,
+                error_message=storage_error,
                 started_at=started_at,
             )
-            update_health(conn, "sporttery", "odds", "ok", 0)
+            update_health(conn, "sporttery", "odds", status, 0, storage_error)
 
         return {
-            "status": "ok",
+            "status": status,
             "matches_due": len(reserved),
             "matches_complete": complete_count,
             "prediction_quotes_requested": len(prediction_quotes),
             "snapshots_inserted": inserted_total,
+            **({"error": storage_error} if storage_error else {}),
         }
     except Exception as exc:
         with get_db() as conn:

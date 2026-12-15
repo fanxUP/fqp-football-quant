@@ -44,7 +44,7 @@ def test_result_settlement_uses_business_dates_during_utc_evening():
 
 def test_business_time_sql_is_used_for_naive_match_timestamps():
     files = {
-        "apps/backend/src/routers/predictions.py": "NOW()",
+        "apps/backend/src/routers/predictions.py": "statement_timestamp()",
         "apps/backend/src/routers/teams.py": "NOW()",
         "scripts/jobs/run_model_prediction.py": "NOW()",
         "scripts/recommendation_prediction_loader.py": "statement_timestamp()",

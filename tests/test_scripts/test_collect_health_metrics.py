@@ -1,17 +1,15 @@
-"""Health snapshots must reflect live services and real calendar uptime."""
+"""Health snapshots must reflect live services."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from scripts.jobs.collect_health_metrics import (
-    _check_system_services,
     _compute_odds_missing_rate,
-    _compute_review_generation_rate,
-    _compute_uptime_days,
     _get_disk_usage,
     _latest_backup_timestamp,
+    get_live_service_status,
     run,
 )
 
@@ -27,22 +25,6 @@ def test_latest_backup_timestamp_prefers_completed_backup_time():
         == finished
     )
     assert _latest_backup_timestamp(None) is None
-
-
-def test_review_generation_rate_expects_completed_days_through_yesterday(mock_conn):
-    conn, cur = mock_conn
-    cur.fetchone.side_effect = [(15,), (15,)]
-
-    result = _compute_review_generation_rate(conn, review_end=date(2026, 7, 14))
-
-    assert result == {
-        "total_reviews_expected": 15,
-        "successful_review_generations": 15,
-        "rate": 1.0,
-    }
-    query = " ".join(cur.execute.call_args_list[0].args[0].split())
-    assert "result.result_status IN ('confirmed', 'final')" in query
-    assert "COUNT(*) = COUNT(*) FILTER" in query
 
 
 def test_health_is_degraded_when_audit_samples_are_missing():
@@ -69,14 +51,6 @@ def test_health_is_degraded_when_audit_samples_are_missing():
             },
         ),
         patch(
-            "scripts.jobs.collect_health_metrics._compute_review_generation_rate",
-            return_value={
-                "rate": 1.0,
-                "total_reviews_expected": 1,
-                "successful_review_generations": 1,
-            },
-        ),
-        patch(
             "scripts.jobs.collect_health_metrics.get_backup_success_rate",
             return_value={"success_rate": 1.0},
         ),
@@ -100,9 +74,8 @@ def test_health_is_degraded_when_audit_samples_are_missing():
                 "has_data": False,
             },
         ),
-        patch("scripts.jobs.collect_health_metrics._compute_uptime_days", return_value=1),
         patch(
-            "scripts.jobs.collect_health_metrics._check_system_services",
+            "scripts.jobs.collect_health_metrics.get_live_service_status",
             return_value={
                 "scheduler_running": True,
                 "worker_running": True,
@@ -161,14 +134,6 @@ def test_health_notes_report_noncritical_unresolved_contamination(finding_count,
             },
         ),
         patch(
-            "scripts.jobs.collect_health_metrics._compute_review_generation_rate",
-            return_value={
-                "rate": 1.0,
-                "total_reviews_expected": 1,
-                "successful_review_generations": 1,
-            },
-        ),
-        patch(
             "scripts.jobs.collect_health_metrics.get_backup_success_rate",
             return_value={"success_rate": 1.0},
         ),
@@ -194,9 +159,8 @@ def test_health_notes_report_noncritical_unresolved_contamination(finding_count,
                 "incomplete_checks": 0 if complete else 1,
             },
         ),
-        patch("scripts.jobs.collect_health_metrics._compute_uptime_days", return_value=1),
         patch(
-            "scripts.jobs.collect_health_metrics._check_system_services",
+            "scripts.jobs.collect_health_metrics.get_live_service_status",
             return_value={
                 "scheduler_running": True,
                 "worker_running": True,
@@ -221,42 +185,13 @@ def test_health_notes_report_noncritical_unresolved_contamination(finding_count,
         assert result["metrics"]["data_contamination_count"] is None
 
 
-def test_uptime_counts_consecutive_snapshot_dates_without_same_day_inflation(mock_conn):
-    conn, cur = mock_conn
-    cur.fetchall.return_value = [
-        (date(2026, 7, 14), True, True, True, True),
-        (date(2026, 7, 13), True, True, True, True),
-        (date(2026, 7, 11), True, True, True, True),
-    ]
-    services = {
-        "scheduler_running": True,
-        "worker_running": True,
-        "api_responding": True,
-        "db_responding": True,
-    }
-
-    assert _compute_uptime_days(conn, date(2026, 7, 15), services) == 3
-
-
-def test_uptime_is_zero_when_a_core_service_is_offline(mock_conn):
-    conn, _ = mock_conn
-    services = {
-        "scheduler_running": False,
-        "worker_running": True,
-        "api_responding": True,
-        "db_responding": True,
-    }
-
-    assert _compute_uptime_days(conn, date(2026, 7, 15), services) == 0
-
-
 def test_service_health_uses_worker_heartbeat_and_real_api_probe():
     with (
-        patch("scripts.jobs.collect_health_metrics.is_scheduler_alive", return_value=True),
-        patch("scripts.jobs.collect_health_metrics.is_worker_alive", return_value=False),
-        patch("scripts.jobs.collect_health_metrics.is_http_service_alive", return_value=False),
+        patch("scripts.local.service_health.is_scheduler_alive", return_value=True),
+        patch("scripts.local.service_health.is_worker_alive", return_value=False),
+        patch("scripts.local.service_health.is_http_service_alive", return_value=False),
     ):
-        status = _check_system_services(MagicMock())
+        status = get_live_service_status()
 
     assert status == {
         "scheduler_running": True,

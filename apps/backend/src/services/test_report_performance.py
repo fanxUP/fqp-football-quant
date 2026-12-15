@@ -108,9 +108,7 @@ def test_daily_performance_scores_true_outcomes_clv_calibration_and_breakdowns()
         "officialOrVerifiedCount": 2,
         "missingMatchCount": 1,
     }
-    assert report["errorAnalysis"]["errorCount"] == 1
-    assert report["errorAnalysis"]["byType"][0]["code"] == "FAVOURITE_DIRECTION_REVERSED"
-    assert report["strategySummary"]["status"] == "review_required"
+    assert "errorAnalysis" not in report and "strategySummary" not in report
 
 
 def test_periodic_performance_merges_daily_results_without_re_scoring_business_facts() -> None:
@@ -150,4 +148,4 @@ def test_periodic_performance_merges_daily_results_without_re_scoring_business_f
     assert periodic["performanceMetrics"]["maxLosingStreak"] == 1
     assert periodic["performanceBreakdowns"]["models"][0]["sampleCount"] == 2
     assert periodic["evidenceSummary"]["missingMatchCount"] == 2
-    assert periodic["errorAnalysis"]["errorCount"] == 1
+    assert "errorAnalysis" not in periodic and "strategySummary" not in periodic

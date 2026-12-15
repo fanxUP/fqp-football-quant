@@ -160,7 +160,7 @@ def shap_explanation(
 ):
     """为单场比赛提供 SHAP 特征贡献解释。
 
-    返回每个特征对主胜类别原始分数的 SHAP 贡献、原始分数基准，
+    返回每个特征对胜平负三项原始分数的 SHAP 贡献（shap_value 保留主胜值）、分数基准，
     以及模型预测的三个结果概率；SHAP 不可用时基准和贡献为空。
     """
     info = get_feature_model_info()

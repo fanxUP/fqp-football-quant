@@ -1,6 +1,6 @@
 import type { BettingTicket, BettingTicketOwner } from './types';
 
-export type TicketOutcome = 'won' | 'lost' | 'pending';
+export type TicketOutcome = 'won' | 'lost' | 'pending' | 'even' | 'unknown' | 'cancelled';
 
 export interface TicketLedgerStats {
   total: number;
@@ -20,22 +20,21 @@ export function ticketOwnerLabel(owner: BettingTicketOwner): string {
 }
 
 export function ticketKindLabel(ticket: BettingTicket): string {
-  if (ticket.source === 'agent_recommendation') return '智能代理推荐票';
-  return ticket.kind === 'real' ? '彩票' : '投注票';
+  if (ticket.source === 'agent_recommendation') return 'AI 模拟票';
+  return ticket.kind === 'real' ? '线下实票' : '个人模拟票';
 }
 
 export function ticketOutcome(ticket: BettingTicket): TicketOutcome {
-  if (ticket.status !== 'settled') return 'pending';
-  if (ticket.isWon === true) return 'won';
-  if (ticket.isWon === false) return 'lost';
-  return Number(ticket.profitLoss || 0) > 0 ? 'won' : 'lost';
+  if (ticket.status === 'cancelled') return 'cancelled';
+  if (ticket.status === 'pending') return 'pending';
+  if (ticket.profitLoss == null) return 'unknown';
+  return ticket.profitLoss > 0 ? 'won' : ticket.profitLoss < 0 ? 'lost' : 'even';
 }
 
 export function ticketOutcomeLabel(ticket: BettingTicket): string {
-  const outcome = ticketOutcome(ticket);
-  if (outcome === 'won') return '赢';
-  if (outcome === 'lost') return '输';
-  return '未结算';
+  return {
+    won: '赚', lost: '亏', even: '持平', pending: '待结算', cancelled: '已取消', unknown: '盈亏未知',
+  }[ticketOutcome(ticket)];
 }
 
 export function ticketOutcomeWatermark(ticket: BettingTicket): string {

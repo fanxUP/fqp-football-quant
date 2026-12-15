@@ -1,58 +1,51 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRouter } from '../../core/router';
-import { api } from '../../core/apiClient';
-import { getSidebarPanels, type SidebarPanel } from '../../panelRegistry';
-import { useLocalSettings } from '../../shared/hooks/useLocalSettings';
 import { useTheme } from '../ThemeContext';
 import { useLanguage } from '../LanguageContext';
 import { shellText, sidebarGroupLabel, sidebarPanelLabel } from '../language';
 
-const SIDEBAR_GROUP_ORDER = ['核心闭环', '研究优化', '策略实验', '系统管理'];
-const SIDEBAR_GROUP_FALLBACK: Record<string, string> = {
-  official_data_core: '核心闭环',
-  recommendation_core: '核心闭环',
-  betting_center_module: '核心闭环',
-  multidim_feature_module: '研究优化',
-  model_research_module: '研究优化',
-  model_provider_module: '研究优化',
-  agent_workspace_module: '研究优化',
-  pool_lottery_module: '策略实验',
-  module_runtime_core: '系统管理',
-  local_settings_core: '系统管理',
-  codex_agent_module: '系统管理',
-};
-const SIDEBAR_GROUP_ALIASES: Record<string, string> = {
-  运维设置: '系统管理',
-};
+function panel(panelCode: string, panelName: string, routePath: string, icon: string) {
+  return { panelCode, panelName, routePath, icon };
+}
+
+const groups = [
+  { name: '日常使用', collapsible: false, panels: [
+    panel('today_dashboard', '今日概览', '/', '📊'),
+    panel('match_center', '比赛列表', '/matches', '⚽'),
+    panel('deep_analysis', '今日推荐与分析', '/analysis', '🔬'),
+    panel('betting_center', '投注中心', '/betting', '🎫'),
+    panel('review_reports', '复盘与报告', '/reports', '🗂️'),
+  ] },
+  { name: '深入分析', collapsible: true, panels: [
+    panel('event_center', '联赛与赛事', '/events', '🏆'),
+    panel('odds_movement', '赔率走势', '/odds', '📉'),
+    panel('agent_workspace', 'AI 分析助手', '/agent-workspace', '🧭'),
+    panel('feature_snapshots', '赛前资料完整度', '/feature-snapshots', '📡'),
+    panel('pool_lottery', '传统足彩玩法', '/pool', '🎫'),
+  ] },
+  { name: '专业研究', collapsible: true, panels: [
+    panel('model_lab', '模型表现', '/models', '🧠'),
+    panel('backtest_lab', '历史回测', '/backtest', '⏫'),
+  ] },
+  { name: '系统管理', collapsible: true, panels: [
+    panel('data_health', '系统监控', '/data-health', '🗄️'),
+    panel('codex_console', 'AI 任务监控', '/agents', '🤖'),
+    panel('model_providers', 'AI 服务配置', '/model-providers', '🔌'),
+    panel('settings', '系统设置', '/settings', '⚙️'),
+  ] },
+];
+
+function activePanel(path: string, route: string) {
+  if (route === '/betting' && ['/tickets', '/competition'].includes(path)) return true;
+  if (route === '/analysis' && path.startsWith('/recommendations/')) return true;
+  return path === route || (route !== '/' && path.startsWith(route + '/'));
+}
 
 interface SidebarProps {
   isOpen?: boolean;
   onClose?: () => void;
 }
 
-const SIDEBAR_ICON_MAP: Record<string, string> = {
-  activity: '📊',
-  chart: '📊',
-  football: '⚽',
-  trophy: '🏆',
-  target: '🎯',
-  upload: '📤',
-  radar: '📡',
-  'trending-down': '📉',
-  'trending-up': '⏫',
-  ticket: '🎫',
-  brain: '🧠',
-  microscope: '🔬',
-  database: '🗄️',
-  puzzle: '🧩',
-  settings: '⚙️',
-  bot: '🤖',
-};
-
-export function normalizeSidebarIcon(icon: string): string {
-  if (!icon) return '•';
-  return SIDEBAR_ICON_MAP[icon] ?? icon;
-}
 
 const ICON_PATHS: Record<string, string> = {
   '📊': 'M4 20V10h4v10m4 0V4h4v16m4 0V8h2v12M2 20h20',
@@ -80,7 +73,7 @@ const ICON_PATHS: Record<string, string> = {
   '🔧': 'M15 3a5 5 0 0 0-6 6l-6 8a2.5 2.5 0 0 0 4 4l8-6a5 5 0 0 0 6-6l-4 4-4-4 4-4-2-2Z',
 };
 function SidebarIcon({ icon }: { icon: string }) {
-  return <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d={ICON_PATHS[normalizeSidebarIcon(icon)] ?? 'M4 4h16v16H4V4Zm4 4h8v8H8V8Z'} /></svg>;
+  return <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d={ICON_PATHS[icon] ?? 'M4 4h16v16H4V4Zm4 4h8v8H8V8Z'} /></svg>;
 }
 
 export default function Sidebar({ isOpen = false, onClose }: SidebarProps) {
@@ -88,38 +81,8 @@ export default function Sidebar({ isOpen = false, onClose }: SidebarProps) {
   const { theme, toggleTheme } = useTheme();
   const { language } = useLanguage();
   const text = shellText(language);
-  const { settings } = useLocalSettings();
-  const disabledModules = new Set(settings.disabledModules);
-  const localSidebarPanels = getSidebarPanels(disabledModules);
-  const [runtimePanels, setRuntimePanels] = useState<SidebarPanel[] | null>(null);
   const sidebarRef = useRef<HTMLElement>(null);
-  const isMounted = useRef(false);
-  const loadedSettingsKey = useRef<string | null>(null);
-  const sidebarPanels = runtimePanels ?? localSidebarPanels;
-
-  useEffect(() => {
-    isMounted.current = true;
-    const settingsKey = settings.disabledModules.join(',');
-    const loadRuntimePanels = () => {
-      api.ui.panels()
-        .then((resp) => {
-        if (isMounted.current) setRuntimePanels(resp.panels);
-        })
-        .catch(() => {
-        if (isMounted.current) setRuntimePanels(null);
-        });
-    };
-    if (loadedSettingsKey.current !== settingsKey) {
-      loadedSettingsKey.current = settingsKey;
-      loadRuntimePanels();
-    }
-    window.addEventListener('fqp-modules-updated', loadRuntimePanels);
-    return () => {
-      isMounted.current = false;
-      window.removeEventListener('fqp-modules-updated', loadRuntimePanels);
-    };
-  }, [settings.disabledModules]);
-
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   useEffect(() => {
     if (!isOpen) return;
     const previous = document.activeElement as HTMLElement | null;
@@ -151,20 +114,26 @@ export default function Sidebar({ isOpen = false, onClose }: SidebarProps) {
         <button type="button" className="fqp-sidebar-close" onClick={onClose} aria-label={language === 'en' ? 'Close menu' : '关闭菜单'}><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.8"><path d="m6 6 12 12M6 18 18 6" /></svg></button>
       </div>
       <nav className="fqp-sidebar-nav">
-        {SIDEBAR_GROUP_ORDER.map((groupName) => {
-          const groupPanels = sidebarPanels.filter((item) => {
-            const configuredGroup = item.menuGroup || SIDEBAR_GROUP_FALLBACK[item.moduleCode];
-            return (SIDEBAR_GROUP_ALIASES[configuredGroup || ''] || configuredGroup) === groupName;
-          });
-          if (groupPanels.length === 0) return null;
+        {groups.map(({ name: groupName, panels: groupPanels, collapsible }) => {
+          const itemLabel = (item: ReturnType<typeof panel>) => sidebarPanelLabel(language, item.panelCode, item.panelName);
+          const label = sidebarGroupLabel(language, groupName);
+          const containsCurrent = groupPanels.some(item => activePanel(currentPath, item.routePath));
+          const canCollapse = collapsible && groupPanels.length > 1 && !containsCurrent;
+          const open = !canCollapse || expanded[groupName];
           return (
-            <section key={groupName} className="fqp-nav-group" aria-label={sidebarGroupLabel(language, groupName)}>
-              <div className="fqp-nav-group-title">{sidebarGroupLabel(language, groupName)}</div>
+            <section key={groupName} className="fqp-nav-group" aria-label={label}>
+              {canCollapse ? (
+                <button type="button" className="fqp-nav-group-title nav-disclosure" aria-expanded={!!open}
+                  onClick={() => setExpanded(prev => ({ ...prev, [groupName]: !open }))}>
+                  <span>{label}
+                    {!open && <small className="nav-preview" aria-hidden="true">{groupPanels.slice(0, 2).map(itemLabel).join(' · ')}{groupPanels.length > 2 && '…'}</small>}
+                  </span>
+                  <span aria-hidden="true">{open ? '−' : '+'}</span>
+                </button>
+              ) : <div className="fqp-nav-group-title">{label}</div>}
+              <div hidden={!open}>
               {groupPanels.map((item) => {
-                const isActive =
-                  item.routePath === '/'
-                    ? currentPath === '/'
-                    : currentPath.startsWith(item.routePath);
+                const isActive = activePanel(currentPath, item.routePath);
                 return (
                   <button
                     type="button"
@@ -176,10 +145,11 @@ export default function Sidebar({ isOpen = false, onClose }: SidebarProps) {
                     <span className="fqp-nav-icon" aria-hidden="true">
                       <SidebarIcon icon={item.icon} />
                     </span>
-                    <span>{sidebarPanelLabel(language, item.panelCode, item.panelName)}</span>
+                    <span>{itemLabel(item)}</span>
                   </button>
                 );
               })}
+              </div>
             </section>
           );
         })}

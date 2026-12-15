@@ -60,3 +60,12 @@ def test_startup_recovery_treats_recovering_result_as_transient() -> None:
     assert recovery.run(now)["pending"] == ["task"]
     assert recovery.run(now + timedelta(seconds=1))["pending"] == []
     assert calls["task"] == 2
+
+
+def test_terminal_failure_is_reported_once_without_reopening_the_session():
+    recovery = StartupRecovery({"session": lambda: {"status": "failed", "terminal": True}})
+    result = recovery.run()
+    assert result["status"] == "failed"
+    assert "session" in result["errors"]
+    assert not result["completed"]
+    assert not recovery.run()["attempted"]

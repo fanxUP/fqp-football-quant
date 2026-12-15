@@ -6,6 +6,7 @@ import Skeleton from '../../shared/components/Skeleton';
 import { sharedLeagueSource } from './dataSource';
 import type { EventCenterState } from './state';
 import type { LeagueDataSource, LeagueDataset, LeagueEvidence, LeagueFixtureQuery, LeagueSeasonData, LeagueStanding, StandingScope } from './types';
+import TeamSeason, { recentRecord, Results, standing } from './TeamSeason';
 import './LeagueCenter.css';
 
 type Change = (patch: Partial<EventCenterState>, replace?: boolean) => void;
@@ -95,7 +96,7 @@ function LeagueDirectory({ source, state, onChange }: { source: LeagueDataSource
   const resetSeason = () => onChange({ seasonId: null, teamId: null, page: 1, roundId: null, status: 'all', scope: 'all' });
 
   return <div className="lc-page">
-    <PageHeader title="赛事中心" subtitle="联赛资料 · 赛季事实、积分形势与赛程赛果" />
+    <PageHeader title="联赛与赛事" subtitle="选联赛和赛季，查看积分、球队近况和比赛结果。" />
     <label>数据范围<select aria-label="数据范围" value={state.dataset} onChange={e => {
       const dataset = e.target.value as LeagueDataset;
       onChange({ dataset, competition: dataset === 'verified' ? '' : 'premier-league', seasonId: null,
@@ -177,7 +178,7 @@ function Standings({ data, scope, onScope, openTeam }: { data: LeagueSeasonData;
     { key: 'rank', title: '排名', align: 'center', render: value => shown(value as number | null) },
     { key: 'team', title: '球队', render: (_value, row) => <button className="lc-team-link" type="button" aria-label={`查看球队 ${row.team.name}`} onClick={() => openTeam(row.team.id)}><TeamName name={row.team.name} /></button> },
     ...[['played', '场次'], ['won', '胜'], ['drawn', '平'], ['lost', '负'], ['goalsFor', '进球'], ['goalsAgainst', '失球'], ['goalDifference', '净胜球'], ['points', '积分']].map(([key, title]): Column<LeagueStanding> => ({ key, title, align: 'center', render: value => <span className="fqp-mono">{shown(value as number | null)}</span> })),
-    { key: 'form', title: '近5场', render: (_value, row) => row.form?.length ? <span className="lc-form" aria-label={row.form.map(item => ({ W: '胜', D: '平', L: '负' })[item]).join('、')}>{row.form.slice(-5).map((result, i) => <span key={i} data-result={result}>{({ W: '胜', D: '平', L: '负' })[result]}</span>)}</span> : '未知' },
+    { key: 'form', title: '近5场', render: (_value, row) => <Results row={row} /> },
     { key: 'note', title: '备注', render: value => value == null ? '—' : String(value) },
   ];
   const complete = batch?.evidence.completeness === 'complete';
@@ -185,7 +186,7 @@ function Standings({ data, scope, onScope, openTeam }: { data: LeagueSeasonData;
     <div className="lc-section-heading"><h2>积分榜</h2><div className="lc-scope" aria-label="积分榜范围">
       {Object.entries(SCOPES).map(([key, label]) => <button type="button" key={key} aria-pressed={scope === key} onClick={() => onScope(key as StandingScope)}>{label}</button>)}
     </div></div>
-    <p className="lc-help">当季本联赛口径；近5场从左到右为由早到晚。积分采用来源值，扣分等调整见备注；未提供预期积分。</p>
+    <p className="lc-help">点击队名查看近期战绩和主客场差异。近 5 场按所选范围显示，最右边是最近一场。扣分等调整见备注。</p>
     {batch && <Evidence value={batch.evidence} />}
     {!batch || batch.evidence.completeness === 'unavailable' ? <Notice title={`${scope === 'all' ? '总榜' : `${SCOPES[scope]}榜`}暂无覆盖`}>缺失范围不会用总榜代替。</Notice>
       : !complete ? <Notice title="积分榜批次不完整">等待同一来源、同一范围的完整榜单；不拼接逐队快照。</Notice>
@@ -199,14 +200,20 @@ function Teams({ source, data, state, onChange, openTeam }: { source: LeagueData
   if (!selected) return <section className="lc-panel" aria-label="联赛球队">
     <div className="lc-section-heading"><h2>参赛球队</h2><span>已收录 {data.teams.length} 队</span></div>
     {data.teams.length ? <ul className="lc-team-grid">{data.teams.map(team => <li key={team.id}>
-      <button type="button" aria-label={`查看球队 ${team.name}`} onClick={() => openTeam(team.id)}><TeamName name={team.name} size={28} /><span>查看本赛季资料 →</span></button>
+      <button type="button" aria-label={`查看球队 ${team.name}`} onClick={() => openTeam(team.id)}><TeamName name={team.name} size={28} /><span>{recentRecord(standing(data, 'all', team.id))} →</span></button>
     </li>)}</ul> : <Notice title="球队资料暂无覆盖">接入当前赛季参赛关系后展示。</Notice>}
   </section>;
-  const row = data.standings.all?.evidence.completeness === 'complete' ? data.standings.all.rows.find(item => item.team.id === selected.id) : undefined;
+  const row = standing(data, 'all', selected.id);
   return <section className="lc-panel" aria-label="球队赛季资料">
     <div className="lc-section-heading"><h2 aria-label={selected.name}><TeamName name={selected.name} size={28} /></h2><button type="button" onClick={() => onChange({ teamId: null, page: 1 })}>返回球队列表</button></div>
     <p className="lc-help"><span>{selected.manager ?? '教练待接入'}</span> · <span>{selected.stadium ?? '主场待接入'}</span>。球队资料仅限所选赛季，当前阵容与伤停尚未接入。</p>
     <div className="lc-overview"><Metric label="联赛排名" value={row?.rank} /><Metric label="积分" value={row?.points} /><Metric label="进球" value={row?.goalsFor} /><Metric label="失球" value={row?.goalsAgainst} /></div>
+    {(['all', 'home', 'away'] as const).map(scope => {
+      const evidence = data.standings[scope]?.evidence;
+      return evidence && standing(data, scope, selected.id) && (evidence.stale || evidence.batchId !== data.evidence.batchId)
+        ? <div key={scope}>{SCOPES[scope]}资料<Evidence value={evidence} /></div> : null;
+    })}
+    <TeamSeason data={data} id={selected.id} />
     <h3>本赛季赛程</h3>
     <Fixtures source={source} data={data} state={state} onChange={onChange} teamId={selected.id} />
   </section>;
@@ -252,7 +259,11 @@ function FixtureResults({ source, query, page, onChange }: { source: LeagueDataS
           const official = match.officialMatch;
           const verified = official?.verification === 'verified' && Number.isSafeInteger(official.id) && official.id > 0;
           const scoreKnown = [match.homeGoals, match.awayGoals].every(value => value !== null && Number.isInteger(value) && value >= 0) && ['finished', 'live'].includes(match.status);
+          const side = query.teamId == null ? null : query.teamId === match.home.id ? '主场' : query.teamId === match.away.id ? '客场' : null;
+          const margin = scoreKnown && match.status === 'finished' && side && match.homeGoals != null && match.awayGoals != null
+            ? (match.homeGoals - match.awayGoals) * (side === '主场' ? 1 : -1) : null;
           return <li key={match.id}>
+            {side && <strong>{side}{margin == null ? '' : margin > 0 ? ' · 胜' : margin < 0 ? ' · 负' : ' · 平'}</strong>}
             <div className="lc-fixture-meta"><span>{time(match.kickoff) ?? '开球时间待定'}</span><span>{({ scheduled: '未开赛', live: '进行中', finished: '已结束', postponed: '已延期', cancelled: '已取消', unknown: '状态待核实' })[match.status]}</span></div>
             <div className="lc-fixture-teams"><TeamName name={match.home.name} /><strong className="fqp-mono">{scoreKnown ? `${shown(match.homeGoals)} : ${shown(match.awayGoals)}` : 'VS'}</strong><TeamName name={match.away.name} /></div>
             {verified ? <a href={`#/matches/${official.id}`} aria-label={`查看分析 ${match.id}`}>查看分析 →</a>

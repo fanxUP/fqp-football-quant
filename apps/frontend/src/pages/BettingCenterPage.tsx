@@ -13,9 +13,9 @@ interface BettingCenterPageProps {
 }
 
 const TABS: Array<{ code: BettingTab; label: string; description: string }> = [
-  { code: 'bet-slip', label: '投注台', description: '官方赛事选号、混合过关、倍数、注数与理论奖金' },
-  { code: 'tickets', label: '彩票', description: '我的彩票与智能代理的彩票，按日期归档' },
-  { code: 'competition', label: '比赛结果', description: '结算后的盈亏、ROI、命中与趋势视图' },
+  { code: 'bet-slip', label: '模拟选号', description: '选比赛，算成本和可能的奖金' },
+  { code: 'tickets', label: '票单记录', description: '按日期查找实票和模拟票' },
+  { code: 'competition', label: '结算盈亏', description: '分开看实票和模拟票赚亏多少' },
 ];
 
 function readTabFromHash(): BettingTab | null {
@@ -45,7 +45,10 @@ export default function BettingCenterPage({ initialTab = 'bet-slip' }: BettingCe
     <div className="betting-center-page">
       <PageHeader
         title={translate('投注中心')}
-        subtitle={translate('投注台生成票，彩票管理票，比赛结果看结算与盈亏')}
+        actions={activeTab === 'competition'
+          ? <a className="fqp-btn fqp-btn-secondary" href="#/reports">{translate('查看复盘与报告')}</a>
+          : <a className="fqp-btn fqp-btn-secondary" href="#/matches?scope=history">{translate('查询比赛结果')}</a>}
+        subtitle={translate('模拟票只扣虚拟余额，不会出票。线下已购的彩票请单独记录为实票。')}
       />
 
       <div
@@ -70,9 +73,6 @@ export default function BettingCenterPage({ initialTab = 'bet-slip' }: BettingCe
               </span>
               <span className="betting-center-tab-description">
                 {translate(tab.description)}
-              </span>
-              <span className="betting-center-tab-action" aria-hidden="true">
-                {translate('点击进入')} <span>→</span>
               </span>
             </button>
           );

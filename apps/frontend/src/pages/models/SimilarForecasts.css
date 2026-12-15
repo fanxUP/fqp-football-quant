@@ -1,0 +1,2 @@
+.similar-forecasts { margin-block: 8px; }
+.similar-forecasts > div { padding-block: 6px; border-top: 1px solid var(--fqp-border); }

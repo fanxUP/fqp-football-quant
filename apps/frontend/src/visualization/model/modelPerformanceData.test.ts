@@ -17,10 +17,10 @@ describe('buildModelPerformanceSeries', () => {
 
     expect(series.map((item) => item.id)).toEqual(['elo_rating', 'market_baseline']);
     expect(series[0].data).toEqual([
-      { time: '2026-07-11', value: 33.3 },
-      { time: '2026-07-12', value: 50 },
+      { time: '2026-07-11', value: 33.3, sampleSize: 3 },
+      { time: '2026-07-12', value: 50, sampleSize: 12 },
     ]);
-    expect(series[0]).toMatchObject({ latestSampleSize: 12, dateCount: 2 });
+    expect(series[0]).toMatchObject({ dateCount: 2 });
   });
 
   it('忽略非目标玩法和非法数值', () => {

@@ -34,9 +34,11 @@ def build_daily_backfill_snapshot(
     cards = match_cards or list(previous.get("matches") or [])
     upgraded = build_daily_report_snapshot(
         review=previous.get("dailyReview") or {"reviewDate": period_key},
-        upset_report=previous.get("upsetReport") or {},
         match_cards=cards,
     )
+    for key in ("upsetReport", "upsetSummary"):
+        if key in previous:
+            upgraded[key] = previous[key]
     upgraded["backfill"] = {
         "reason": BACKFILL_REASON,
         "supersedesSchemaVersion": int(previous.get("schemaVersion") or 1),

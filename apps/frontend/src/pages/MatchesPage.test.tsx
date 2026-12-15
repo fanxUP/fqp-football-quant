@@ -5,8 +5,6 @@ import MatchesPage from './MatchesPage';
 const { active } = vi.hoisted(() => ({ active: vi.fn() }));
 vi.mock('../core/apiClient', () => ({ api: { matches: { active } } }));
 vi.mock('../features/command-center/MatchEvidence', () => ({ default: ({ match }: { match: { match_id: number } }) => <aside aria-label="所选赛事分析">所选赛事 #{match.match_id}</aside> }));
-vi.mock('../features/command-center/SceneViewport', () => ({ default: ({ children }: { children: (active: boolean, fail: () => void) => React.ReactNode }) => <div>{children(true, () => {})}</div> }));
-vi.mock('../features/command-center/PitchScene', () => ({ default: () => <div>数字球场已加载</div> }));
 const matches = [
   { match_id: 11, league_name: '中超', home_team_name: '上海海港', away_team_name: '北京国安', kickoff_time: '2026-11-13T19:35:00', match_status: 'scheduled', result_status: 'missing', status_note: '开球时间已过，实际状态待核实', match_num_str: '周五001' },
   { match_id: 12, league_name: '中超', home_team_name: '成都蓉城', away_team_name: '山东泰山', kickoff_time: '2026-11-13T20:00:00', match_status: 'Selling', match_num_str: '周五002' },
@@ -25,6 +23,24 @@ describe('server-paged match center', () => {
     expect(screen.getByText('开球时间已过，实际状态待核实')).toBeInTheDocument();
     expect(screen.queryByText('等待赛果')).not.toBeInTheDocument();
     expect(screen.getByText(/近48小时/)).toBeInTheDocument();
+  });
+  it('filters future kickoffs before paging and keeps the filter in match links', async () => {
+    render(<MatchesPage />); await loaded();
+    active.mockResolvedValue(page({ matches: [matches[1]], total: 1 }));
+    fireEvent.change(screen.getByLabelText('赛事范围'), { target: { value: 'upcoming' } });
+    expect(await screen.findByRole('link', { name: '查本场推荐' })).toHaveAttribute('href', '#/analysis?section=pre_match&match=12');
+    expect(active).toHaveBeenLastCalledWith(expect.objectContaining({ upcoming_only: true, scope: 'current', offset: 0 }));
+    expect(screen.getByRole('link', { name: '完整详情 周五002' })).toHaveAttribute('href', '#/matches/12?upcoming=1');
+    fireEvent.change(screen.getByLabelText('赛事范围'), { target: { value: 'history' } });
+    await screen.findByText('成都蓉城');
+    expect(active.mock.lastCall?.[0]).not.toHaveProperty('upcoming_only');
+    expect(screen.queryByText('查本场推荐')).not.toBeInTheDocument();
+  });
+  it('carries the history date and search into detail links', async () => {
+    window.history.replaceState(null, '', '#/matches?q=test&scope=history&date=2026-10-31');
+    active.mockResolvedValue(page({ scope: 'history' }));
+    render(<MatchesPage />); await loaded();
+    expect(screen.getByRole('link', { name: '完整详情 周五001' })).toHaveAttribute('href', '#/matches/11?q=test&scope=history&date=2026-10-31');
   });
   it('respects server order instead of sorting the response a second time', async () => {
     active.mockResolvedValue(page({ matches: [matches[2], matches[0], matches[1]] }));
@@ -104,9 +120,8 @@ describe('server-paged match center', () => {
     active.mockResolvedValue(page({ matches: [], total: 0 }));
     fireEvent.click(screen.getByRole('button', { name: '刷新赛事' })); await screen.findByText('暂无当前比赛');
   });
-  it('polls only one list and opens 3D without an extra read', async () => {
+  it('reads the match list once on mount', async () => {
     render(<MatchesPage />); await loaded();
-    fireEvent.click(screen.getByRole('button', { name: '打开 3D 选赛' })); await screen.findByText('数字球场已加载');
     expect(active).toHaveBeenCalledTimes(1);
   });
   it('preserves a warning while clamping a page using the server response', async () => {

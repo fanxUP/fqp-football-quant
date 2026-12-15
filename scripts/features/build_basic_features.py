@@ -1,7 +1,6 @@
 """Basic match feature computation from available Stage 2 data.
 
 Computes features that don't require external data sources:
-  - Odds-implied probabilities (from official_odds_snapshots)
   - Rest days between matches
   - Team form from historical results
 
@@ -12,55 +11,6 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
-
-
-def compute_odds_implied_probabilities(
-    snapshots: list[dict],
-) -> dict[str, float | None]:
-    """Convert latest SP odds to implied probabilities.
-
-    Takes the most recent odds snapshot per play_type and applies
-    basic normalization (removing overround).
-
-    Returns:
-        dict with keys: home_win_prob, draw_prob, away_win_prob,
-                        home_win_prob_hhad, draw_prob_hhad, away_win_prob_hhad
-    """
-    result: dict[str, float | None] = {
-        "home_win_prob": None,
-        "draw_prob": None,
-        "away_win_prob": None,
-        "home_win_prob_hhad": None,
-        "draw_prob_hhad": None,
-        "away_win_prob_hhad": None,
-    }
-
-    # Group latest snapshot by play_type
-    latest: dict[str, dict[str, float]] = {}
-    for snap in snapshots:
-        pt = snap.get("play_type", "")
-        opt = snap.get("option_code", "")
-        sp = snap.get("sp_value")
-        if pt not in latest:
-            latest[pt] = {}
-        if opt and sp:
-            latest[pt][opt] = float(sp)
-
-    for play_type, odds in latest.items():
-        if "h" not in odds or "d" not in odds or "a" not in odds:
-            continue
-        # Convert odds to raw probabilities (1/odds)
-        raw_h = 1.0 / odds["h"]
-        raw_d = 1.0 / odds["d"]
-        raw_a = 1.0 / odds["a"]
-        total = raw_h + raw_d + raw_a
-        # Normalize (remove overround)
-        suffix = "_hhad" if play_type == "rqspf" else ""
-        result[f"home_win_prob{suffix}"] = round(raw_h / total, 4) if total > 0 else None
-        result[f"draw_prob{suffix}"] = round(raw_d / total, 4) if total > 0 else None
-        result[f"away_win_prob{suffix}"] = round(raw_a / total, 4) if total > 0 else None
-
-    return result
 
 
 def compute_rest_days(

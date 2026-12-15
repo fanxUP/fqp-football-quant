@@ -1,0 +1,8 @@
+.monitor-overview { margin-bottom: 20px; line-height: 1.65; }
+.monitor-overview strong { font-size: 17px; }
+.monitor-overview p { margin: 6px 0; color: var(--fqp-text-muted); font-size: 14px; }
+.monitor-overview nav, .monitor-filter { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; }
+.monitor-overview a { color: inherit; text-decoration: underline; text-underline-offset: 4px; padding: 10px 0; }
+.monitor-filter label { display: flex; gap: 8px; align-items: center; min-height: 44px; cursor: pointer; }
+.monitor-row { display: grid; gap: 5px; padding: 12px 0; border-bottom: 1px solid var(--fqp-border-light); overflow-wrap: anywhere; font-size: 14px; line-height: 1.6; }
+.monitor-row small { color: var(--fqp-text-muted); font-size: 13px; }

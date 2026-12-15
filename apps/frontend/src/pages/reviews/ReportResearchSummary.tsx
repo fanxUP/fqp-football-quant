@@ -2,6 +2,7 @@ import { api, type ReportResearchBreakdownRow, type ReportResearchSnapshot } fro
 import useManualEvidence from '../useManualEvidence';
 import ReadEvidenceStatus from '../ReadEvidenceStatus';
 import '../BusinessEvidence.css';
+import PeriodReading from './PeriodReading';
 import ReportPerformanceSummary from './ReportPerformanceSummary';
 import './AutomaticReportArchivePanel.css';
 
@@ -30,7 +31,6 @@ function checkedReport(report: ReportResearchSnapshot | null, sourceType: Report
   for (const breakdown of [report.researchBreakdowns, report.performanceBreakdowns]) {
     if (breakdown && (!Array.isArray(breakdown.models) || !Array.isArray(breakdown.playTypes) || !Array.isArray(breakdown.leagues))) throw new Error('复盘分组格式不正确');
   }
-  if ((report.errorAnalysis && !Array.isArray(report.errorAnalysis.byType)) || (report.strategySummary && (!Array.isArray(report.strategySummary.findings) || !Array.isArray(report.strategySummary.actions)))) throw new Error('复盘说明格式不正确');
   return { report };
 }
 
@@ -59,7 +59,7 @@ export default function ReportResearchSummary(props: { sourceType: ReportSourceT
 function ResearchQuery({ sourceType, sourceRef }: { sourceType: ReportSourceType; sourceRef: string }) {
   const resource = useManualEvidence(async () => checkedReport((await api.reportAutomation.snapshot(sourceType, sourceRef)).report, sourceType, sourceRef));
   const report = resource.data?.report;
-  const status = <ReadEvidenceStatus resource={resource} label="刷新量化复盘指标" note={`${{ post_daily: '日报', post_weekly: '周报', post_monthly: '月报' }[sourceType]} · ${sourceRef} · 冻结快照，仅手动读取`} />;
+  const status = <ReadEvidenceStatus resource={resource} label="刷新量化复盘指标" note={`${{ post_daily: '日报', post_weekly: '周报', post_monthly: '月报' }[sourceType]} · ${sourceRef} · 按生成报告时保存的数据统计`} />;
   if (!resource.data) return <div className="be-page">{status}</div>;
   if (!report) return <div className="be-page">{status}<p className="automatic-report-archive-status">本期暂无冻结复盘快照</p></div>;
   if (!report.researchMetrics) return <div className="be-page">{status}<p className="automatic-report-archive-status">该历史报告未包含量化指标。</p></div>;
@@ -72,11 +72,16 @@ function ResearchQuery({ sourceType, sourceRef }: { sourceType: ReportSourceType
   const roi = finance.realRoi ?? finance.roi;
   const profitAmount = numeric(profitLoss);
   const profitClass = profitAmount === null || profitAmount === 0 ? undefined : profitAmount < 0 ? 'automatic-report-profit-negative' : 'automatic-report-profit-positive';
+  const periodic = sourceType !== 'post_daily';
   const cards = [
+    ...(periodic && 'settled_stake' in finance ? [
+      ['已结算实票本金', currency(finance.settled_stake)],
+      ['结算收益率', percent(finance.roi)],
+    ] : []),
     ['实际投入', currency(stake)],
     ['实际返还', currency(prize)],
     ['实际盈亏', currency(profitLoss, true)],
-    ['实际 ROI', percent(roi)],
+    ...(!periodic ? [['实际 ROI', percent(roi)]] : []),
     ['分析比赛', `${count(metrics.matchCount)} 场`],
     ['信号覆盖率', percent(metrics.signalCoverageRate)],
     ['证据覆盖率', percent(metrics.evidenceCoverageRate)],
@@ -84,17 +89,11 @@ function ResearchQuery({ sourceType, sourceRef }: { sourceType: ReportSourceType
     ['平均 EV', percent(metrics.averageEv)],
   ] as const;
 
-  return <section className="automatic-report-research be-page" aria-labelledby={`research-summary-${sourceType}-${sourceRef}`}>
-    {status}
+  const details = <>
     <div className="automatic-report-research-heading">
       <h3 id={`research-summary-${sourceType}-${sourceRef}`}>量化复盘指标</h3>
       <p>后端冻结数据 · 不参与预测或投注决策</p>
     </div>
-    {report.interpretationRequiresRefresh && Number(report.snapshotRevision) > 0 && (
-      <p className="automatic-report-revision-note" role="note">
-        该报告已完成第 {report.snapshotRevision} 次可追溯补跑；已归档的模型文字可能基于旧快照。
-      </p>
-    )}
     <dl className="automatic-report-research-grid">
       {cards.map(([label, value]) => <div key={label}>
         <dt>{label}</dt>
@@ -107,5 +106,17 @@ function ResearchQuery({ sourceType, sourceRef }: { sourceType: ReportSourceType
       <SignalBreakdown title="玩法信号分布" rows={report.researchBreakdowns.playTypes} />
       <SignalBreakdown title="联赛信号分布" rows={report.researchBreakdowns.leagues} />
     </div>}
+  </>;
+  return <section className="automatic-report-research be-page" aria-label="量化复盘指标">
+    {status}
+    {report.interpretationRequiresRefresh && Number(report.snapshotRevision) > 0 && (
+      <p className="automatic-report-revision-note" role="note">
+        该报告已完成第 {report.snapshotRevision} 次可追溯补跑；已归档的模型文字可能基于旧快照。
+      </p>
+    )}
+    {periodic ? <>
+      <PeriodReading report={report} />
+      <details><summary>查看详细指标、各模型和玩法表现</summary>{details}</details>
+    </> : details}
   </section>;
 }

@@ -4,52 +4,32 @@ from __future__ import annotations
 
 from typing import Any
 
-FEATURE_DIMENSIONS = (
-    "odds",
-    "team_mapping",
-    "team_profile",
-    "lineup",
-    "injury",
-    "rotation",
-    "travel",
-    "weather",
-    "motivation",
-    "tournament",
-)
-
-# Prediction evidence is not equally valuable or equally available before a
-# match. Official odds, identity mapping, and both teams' pre-match form make
-# up the conservative 50-point minimum evidence chain. Enrichment dimensions
-# improve confidence above that floor without making late lineup/weather data
-# a prerequisite for every daily recommendation.
 FEATURE_WEIGHTS = {
     "odds": 20.0,
     "team_mapping": 10.0,
     "team_profile": 20.0,
-    "lineup": 10.0,
-    "injury": 10.0,
-    "rotation": 5.0,
-    "travel": 5.0,
-    "weather": 5.0,
-    "motivation": 10.0,
-    "tournament": 5.0,
+    "lineup": 30.0,
+    "injury": 20.0,
 }
+FEATURE_DIMENSIONS = tuple(FEATURE_WEIGHTS)
 
 
 def compute_full_completeness(dimensions: dict[str, bool]) -> dict[str, Any]:
     """Score only dimensions backed by usable match-level data."""
+    # Optional evidence cannot replace official prices and team identity at the 30-point gate.
+    core_ready = dimensions.get("odds") and dimensions.get("team_mapping")
     completeness = round(
         sum(
             FEATURE_WEIGHTS[dimension]
             for dimension in FEATURE_DIMENSIONS
             if dimensions.get(dimension, False)
+            and (core_ready or dimension in ("odds", "team_mapping"))
         ),
         4,
     )
     return {
         "data_completeness_score": completeness,
         "uncertainty_score": round(100.0 - completeness, 4),
-        "source_confidence_score": round(completeness / 100.0 * 0.95, 4),
         "missing_dimensions": [
             dimension for dimension in FEATURE_DIMENSIONS if not dimensions.get(dimension, False)
         ],

@@ -18,9 +18,10 @@ from ops.server.migrate import migration_body
 from scripts import sporttery_schedule_notices
 from scripts.business_time import business_now
 from scripts.jobs.run_model_prediction import run_due
+from scripts.model_prediction_run_loader import load_prediction_group_by_id
 from scripts.model_prediction_run_storage import create_prediction_run, finalize_prediction_run
 from scripts.official_crawler import parse_odds_snapshots_from_match
-from scripts.prediction_input_updates import InputUpdateSuperseded
+from scripts.prediction_input_fence import InputUpdateSuperseded
 from scripts.prematch_schedule import (
     PredictionTask,
     attach_prediction_tasks,
@@ -286,7 +287,7 @@ def test_isolated_postgres_late_addition_retries_and_withdrawal():
         conn.close()
 
 
-def test_isolated_scheduled_prediction_can_run_without_sale_or_feature_evidence():
+def test_isolated_scheduled_prediction_can_run_without_sale_or_feature_evidence(monkeypatch):
     dsn = os.getenv("FQP_PREMATCH_TEST_DSN")
     if not dsn:
         pytest.skip("set FQP_PREMATCH_TEST_DSN for the isolated scheduling test")
@@ -294,8 +295,10 @@ def test_isolated_scheduled_prediction_can_run_without_sale_or_feature_evidence(
     parsed = psycopg2.extensions.parse_dsn(dsn)
     assert parsed["host"] in {"127.0.0.1", "localhost"}
     assert parsed["dbname"].startswith("fqp_prematch_test")
-    now = business_now()
+    now = business_now().replace(microsecond=600000)
+    monkeypatch.setattr("scripts.jobs.run_model_prediction.business_now", lambda: now)
     local = now.replace(tzinfo=None)
+    utc = now.astimezone(UTC).replace(tzinfo=None)
     day = now.date() - timedelta(days=1)
     code_conn = psycopg2.connect(dsn)
     try:
@@ -315,24 +318,33 @@ def test_isolated_scheduled_prediction_can_run_without_sale_or_feature_evidence(
             "INSERT INTO official_markets(match_id,play_type,is_open) VALUES (%s,'spf',false)",
             (mid,),
         )
-        for option, price in zip("hda", (1.9, 3.2, 4.2), strict=True):
+        for label, captured, stored, away_price in (
+            ("eligible", local.replace(microsecond=300000), utc.replace(microsecond=400000), 4.2),
+            (
+                "after-cutoff",
+                local.replace(microsecond=500000),
+                utc.replace(microsecond=800000),
+                4.4,
+            ),
+        ):
             cur.execute(
                 """INSERT INTO official_odds_snapshots
                            (match_id,snapshot_time,play_type,option_code,option_name,sp_value,is_open,
                             raw_json,raw_hash,created_at)
-                           VALUES (%s,%s,'spf',%s,%s,%s,false,%s,'one-capture',now()-INTERVAL '2 minutes')""",
+                       SELECT %s,%s,'spf',code,code,price,false,%s,%s,%s
+                       FROM (VALUES ('h',1.9),('d',3.2),('a',%s)) options(code,price)""",
                 (
                     mid,
-                    local - timedelta(minutes=2),
-                    option,
-                    option,
-                    price,
+                    captured,
                     Json(
                         {
                             "_collector_timezone": "Asia/Shanghai",
                             "_capture_purpose": "prediction_quote",
                         }
                     ),
+                    label,
+                    stored,
+                    away_price,
                 ),
             )
         conn.commit()
@@ -347,6 +359,18 @@ def test_isolated_scheduled_prediction_can_run_without_sale_or_feature_evidence(
         )
         completed, manifest = cur.fetchone()
         assert completed and manifest[0]["target_at"].split("T")[1].startswith("20:30")
+        cur.execute(
+            """
+            SELECT DISTINCT o.raw_hash FROM model_predictions p
+            JOIN official_odds_snapshots o ON o.id=p.odds_snapshot_id
+            WHERE p.match_id=%s
+            """,
+            (mid,),
+        )
+        assert cur.fetchall() == [("eligible",)]
+        cur.execute("SELECT id FROM model_prediction_groups WHERE match_id=%s LIMIT 1", (mid,))
+        group = load_prediction_group_by_id(conn, group_id=cur.fetchone()[0])
+        assert group["status"] == "complete" and group["predict_time"] == local
         cur.execute(
             """INSERT INTO official_results(match_id,full_home_goals,full_away_goals,spf_result,result_status)
                        VALUES (%s,2,1,'3','confirmed')""",

@@ -33,7 +33,13 @@ from scripts.prediction_statistics import (
 )
 from scripts.result_codes import odds_option_sql, recorded_handicap_matches_sql
 from scripts.sporttery_collection_health import get_sporttery_collection_issues
-from scripts.sporttery_sales import SportterySalesWindow, get_sporttery_sales_window
+from scripts.sporttery_sales import (
+    LIVE_STATUS_MAX_AGE,
+    SportterySalesWindow,
+    get_sporttery_sales_window,
+    live_match_quote_sql,
+    live_match_sale_sql,
+)
 
 router = APIRouter(tags=["predictions"])
 
@@ -72,6 +78,11 @@ BF_OTHER_NAMES = {"other_h": "胜其他", "other_d": "平其他", "other_a": "�
 _MARKET_OPTION_COUNT_SQL = " ".join(
     f"WHEN '{play_type}' THEN {count}" for play_type, count in EXPECTED_OPTION_COUNTS.items()
 )
+_LIVE_LOCAL_NOW = "timezone('Asia/Shanghai', statement_timestamp())"
+_LIVE_UTC_NOW = "timezone('UTC', statement_timestamp())"
+_LIVE_STATUS_SINCE = (
+    f"{_LIVE_UTC_NOW} - interval '{int(LIVE_STATUS_MAX_AGE.total_seconds())} seconds'"
+)
 
 
 def _option_name(play_type: str, option_code: str, handicap: float | None = None) -> str:
@@ -97,10 +108,9 @@ def get_live_recommendations(
     min_ev: float = Query(-1.0, description="最低展示EV，仅用于页面筛选"),
     min_confidence: float = Query(0.0, description="最低展示置信度，仅用于页面筛选"),
 ):
-    """Return today's Agent virtual recommendations at the current official SP.
+    """Return today's Agent virtual recommendations with official SP.
 
-    Recommendations remain visible during official rest time; the betting
-    terminal separately enforces whether the user can currently place a bet.
+    During official rest time, the latest available quotes remain visible for review.
     """
     sales_window = get_sporttery_sales_window()
 
@@ -152,30 +162,37 @@ def get_live_recommendations(
                           AND bound_quote.snapshot_time <= mp.predict_time
                           AND ({recorded_handicap_matches_sql("mp", "bound_quote")})
                     JOIN LATERAL (
-                        SELECT os.sp_value, os.handicap, os.snapshot_time, os.is_open
+                        SELECT os.sp_value, os.handicap, os.snapshot_time, os.is_open, os.raw_json
                         FROM official_odds_snapshots os
                         WHERE os.match_id = sti.match_id
                           AND os.play_type = sti.play_type
                           AND os.option_code = {odds_option_sql("sti.play_type", "sti.option_code")}
-                          AND os.snapshot_time <= timezone('Asia/Shanghai', statement_timestamp())
+                          AND os.snapshot_time <= {_LIVE_LOCAL_NOW}
                         ORDER BY os.snapshot_time DESC, os.id DESC
                         LIMIT 1
                     ) current_odds ON current_odds.is_open AND current_odds.sp_value > 1
                       AND (sti.play_type <> 'rqspf' OR current_odds.handicap = bound_quote.handicap)
+                      AND (NOT %(sales_open)s OR ({
+                    live_match_quote_sql("current_odds", _LIVE_LOCAL_NOW)
+                }))
                     JOIN LATERAL (
                         SELECT SUM(1.0 / latest.sp_value)
                                    AS implied_probability_sum
                         FROM (
                             SELECT DISTINCT ON (os.option_code)
-                                os.option_code, os.sp_value, os.is_open, os.handicap
+                                os.option_code, os.sp_value, os.is_open, os.handicap,
+                                os.snapshot_time, os.raw_json
                             FROM official_odds_snapshots os
                             WHERE os.match_id = sti.match_id
                               AND os.play_type = sti.play_type
-                              AND os.snapshot_time <= timezone('Asia/Shanghai', statement_timestamp())
+                              AND os.snapshot_time <= {_LIVE_LOCAL_NOW}
                             ORDER BY os.option_code,
                                      os.snapshot_time DESC, os.id DESC
                         ) latest
                         WHERE latest.is_open AND latest.sp_value > 1
+                          AND (NOT %(sales_open)s OR ({
+                    live_match_quote_sql("latest", _LIVE_LOCAL_NOW)
+                }))
                           AND (sti.play_type NOT IN ('spf', 'rqspf')
                                OR latest.option_code IN ('h', 'd', 'a'))
                           AND (sti.play_type <> 'rqspf' OR latest.handicap = current_odds.handicap)
@@ -183,7 +200,7 @@ def get_live_recommendations(
                     ) current_market ON current_market.implied_probability_sum > 0
                     WHERE (st.created_at AT TIME ZONE 'UTC'
                            AT TIME ZONE 'Asia/Shanghai')::date
-                          = timezone('Asia/Shanghai', NOW())::date
+                          = {_LIVE_LOCAL_NOW}::date
                       AND st.ticket_status IN ('generated', 'activated', 'purchased')
                       AND ({formal_recommendation_ticket_sql("st")})
                       AND mp.odds_snapshot_id IS NOT NULL
@@ -194,7 +211,10 @@ def get_live_recommendations(
                           false
                       ) = true
                       AND LOWER(COALESCE(m.match_status, '')) IN ('scheduled', 'selling', 'not_started')
-                      AND m.kickoff_time > timezone('Asia/Shanghai', NOW())
+                      AND m.kickoff_time > {_LIVE_LOCAL_NOW}
+                      AND (NOT %(sales_open)s OR ({
+                    live_match_sale_sql(_LIVE_LOCAL_NOW, _LIVE_STATUS_SINCE, _LIVE_UTC_NOW)
+                }))
                       AND mp.predict_time < m.kickoff_time
                       AND EXISTS (
                           SELECT 1
@@ -220,7 +240,12 @@ def get_live_recommendations(
                 ORDER BY current_ev DESC, confidence_score DESC
                 LIMIT %(limit)s
                 """,
-                {"min_ev": min_ev, "min_confidence": min_confidence, "limit": limit},
+                {
+                    "min_ev": min_ev,
+                    "min_confidence": min_confidence,
+                    "limit": limit,
+                    "sales_open": sales_window.is_open,
+                },
             )
             rows = cur.fetchall()
 
@@ -963,9 +988,32 @@ def get_calibration_profiles(limit: int = Query(12, ge=1, le=60)):
     }
 
 
+@router.get("/api/recommendations/screening-summary")
+def get_screening_summary(
+    day: date | None = None,
+    days: Annotated[int, Query(ge=1, le=90)] = 30,
+):
+    from scripts.recommendation_checks import read_screening_summary
+
+    with get_db() as conn:
+        return read_screening_summary(conn, day or business_today(), days)
+
+
+@router.get("/api/recommendations/checks")
+def get_recommendation_checks(day: date, check_id: Annotated[int | None, Query(gt=0)] = None):
+    from scripts.recommendation_checks import read_checks
+
+    with get_db() as conn:
+        return read_checks(conn, day, check_id)
+
+
 @router.get("/api/recommendations/candidates")
-def get_recommendation_candidates(limit: int = Query(100, ge=1, le=500)):
+def get_recommendation_candidates(
+    limit: int = Query(100, ge=1, le=500),
+    match_id: Annotated[int | None, Query(gt=0)] = None,
+):
     """Return read-only candidates backed by the latest qualifying predictions."""
+    from scripts.betting_ledger import read_match_recommendation_counts
     from scripts.jobs.run_recommendation_candidate import (
         CandidatePool,
         load_recommendation_candidates,
@@ -980,11 +1028,24 @@ def get_recommendation_candidates(limit: int = Query(100, ge=1, le=500)):
         issues = get_sporttery_collection_issues(conn, sales_window)
         pool = (
             load_recommendation_candidates(
-                conn, sales_window=sales_window, collection_issues=issues
+                conn,
+                sales_window=sales_window,
+                collection_issues=issues,
+                explain_match_id=match_id,
             )
             if sales_window.is_open
             else CandidatePool("not_due", sales_window.message)
         )
+        extra = {}
+        if match_id is not None:
+            total, included = read_match_recommendation_counts(conn, day, match_id)
+            extra["match_check"] = {
+                "match_id": match_id,
+                "date": day.isoformat(),
+                "total": total,
+                "included": included,
+                "current": pool.match_check or pool.note,
+            }
     ticket_status, ticket_reason = _recommendation_ticket_status(
         sales_window, ticket_total, decision_status, decision_reason, pool.status, pool.note
     )
@@ -999,6 +1060,7 @@ def get_recommendation_candidates(limit: int = Query(100, ge=1, le=500)):
         "handicap",
     )
     return {
+        **extra,
         "status": pool.status,
         "candidates": [
             {key: candidate[key] for key in fields} for candidate in pool.candidates[:limit]

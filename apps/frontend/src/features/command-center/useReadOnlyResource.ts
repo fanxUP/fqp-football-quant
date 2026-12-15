@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import useBackgroundRefresh from '../../shared/hooks/useBackgroundRefresh';
-export interface ReadOnlyResource<T> { data: T | null; error: string | null; loading: boolean; receivedAt: number | null }
+export interface ReadOnlyResource<T> { data: T | null; error: string | null; loading: boolean; refreshing?: boolean; receivedAt: number | null }
 
 /** One polling owner per resource. Consumers retain evidence from the last successful GET. */
 export default function useReadOnlyResource<T>(fetcher: () => Promise<T>, interval = 30_000, polling = true, resourceKey = '') {
@@ -18,6 +18,7 @@ export default function useReadOnlyResource<T>(fetcher: () => Promise<T>, interv
     const attempt = {};
     const version = generation.current;
     pending.current = attempt;
+    if (manual) setState(previous => ({ ...previous, refreshing: true }));
     try {
       const data = await fetchRef.current();
       if (mounted.current && generation.current === version) {
@@ -28,7 +29,7 @@ export default function useReadOnlyResource<T>(fetcher: () => Promise<T>, interv
       if (mounted.current && generation.current === version) {
         failureCount.current += 1;
         nextAttempt.current = Date.now() + Math.min(60_000, interval * 2 ** (failureCount.current - 1));
-        setState(previous => ({ ...previous, loading: false, error: error instanceof Error ? error.message : '请求失败' }));
+        setState(previous => ({ ...previous, loading: false, refreshing: false, error: error instanceof Error ? error.message : '请求失败' }));
       }
     } finally { if (pending.current === attempt) pending.current = null; }
   }, [interval]);

@@ -1,28 +1,27 @@
 """Unified betting center aggregation endpoints.
 
-This layer keeps the old simulator, real-ticket, and competition APIs intact
-while giving the frontend one ticket ledger contract to render.
+Combines simulator, real-ticket and Agent records in one ledger.
 """
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from apps.backend.src.db import get_db
-from scripts.betting_ledger import read_ledger_page
-from scripts.business_time import business_now, business_today
+from apps.backend.src.services.ticket_calculation import BetItemRequest
+from apps.backend.src.services.ticket_calculation import (
+    calculate_ticket as _calculate_multi_pass_ticket,
+)
+from scripts.betting_ledger import read_ledger_page, read_recommendation_quality
+from scripts.business_time import business_now
 from scripts.real_ticket_storage import (
     TicketInputError,
     create_real_ticket_with_items,
     list_real_tickets,
-)
-from scripts.simulator_calculator import (
-    calculate_multi_all,
-    parse_pass_types,
-    validate_items,
 )
 from scripts.simulator_storage import list_simulator_tickets
 from scripts.sporttery_sales import get_sporttery_sales_window
@@ -30,16 +29,7 @@ from scripts.sporttery_sales import get_sporttery_sales_window
 router = APIRouter(tags=["betting"])
 
 
-class BettingTicketItemRequest(BaseModel):
-    match_id: int
-    play_type: str = "spf"
-    option_code: str
-    option_name: str
-    sp_value: float
-    handicap: float | None = None
-    is_dan: bool = False
-    is_single_allowed: bool = True
-    is_pass_allowed: bool = True
+class BettingTicketItemRequest(BetItemRequest):
     official_match_code: str | None = None
 
 
@@ -65,7 +55,7 @@ def _date_key(value: str | None) -> str:
 def _settlement_status(status: str | None) -> str:
     if status in {"settled", "won", "lost"}:
         return str(status)
-    if status in {"pending", "generated", "activated"}:
+    if status in {"pending", "generated", "activated", "purchased"}:
         return "pending"
     return "cancelled"
 
@@ -104,6 +94,7 @@ def _map_simulator_ticket(ticket: dict) -> dict:
         "profitLoss": None,
         "roi": None,
         "itemCount": int(ticket.get("item_count") or 0),
+        "notes": ticket.get("notes") or "",
         "route": f"/simulator/history/{ticket.get('id')}",
     }
 
@@ -201,7 +192,7 @@ def _item_summary(row: tuple) -> dict:
     }
 
 
-def _attach_ticket_items(conn, tickets: list[dict], limit_per_ticket: int = 4) -> None:
+def _attach_ticket_items(conn, tickets: list[dict], limit_per_ticket: int | None = 4) -> None:
     """Attach compact match summaries for ledger cards."""
     ids_by_source: dict[str, list[int]] = {"simulator": [], "real": [], "agent": []}
     for ticket in tickets:
@@ -216,9 +207,21 @@ def _attach_ticket_items(conn, tickets: list[dict], limit_per_ticket: int = 4) -
             ticket_uid = f"{source}:{row[0]}"
             if ticket_uid not in item_map:
                 continue
-            if len(item_map[ticket_uid]) >= limit_per_ticket:
+            if limit_per_ticket is not None and len(item_map[ticket_uid]) >= limit_per_ticket:
                 continue
-            item_map[ticket_uid].append(_item_summary(row[1:]))
+            item = _item_summary(row[1:])
+            if source == "real":
+                odds_source, snapshot_id, snapshot_time = row[9:]
+                item.update(
+                    oddsSource=odds_source,
+                    oddsSnapshotId=snapshot_id,
+                    oddsSnapshotTime=_iso(snapshot_time),
+                )
+            if source == "agent" and len(row) >= 13:
+                item["modelName"] = row[10]
+                item["modelProbability"] = float(row[11]) if row[11] is not None else None
+                item["handicap"] = float(row[12]) if row[12] is not None else None
+            item_map[ticket_uid].append(item)
 
     with conn.cursor() as cur:
         if ids_by_source["simulator"]:
@@ -243,7 +246,8 @@ def _attach_ticket_items(conn, tickets: list[dict], limit_per_ticket: int = 4) -
                 SELECT rti.real_ticket_id, rti.match_id,
                        COALESCE(rti.official_match_code, m.raw_json->>'matchNumStr', m.official_match_code::text),
                        m.home_team_name, m.away_team_name,
-                       rti.play_type, rti.option_code, rti.option_name, rti.sp_value
+                       rti.play_type, rti.option_code, rti.option_name, rti.sp_value,
+                       rti.odds_source, rti.odds_snapshot_id, rti.odds_snapshot_time
                 FROM real_ticket_items rti
                 LEFT JOIN official_matches m ON m.id = rti.match_id
                 WHERE rti.real_ticket_id = ANY(%(ids)s)
@@ -259,8 +263,12 @@ def _attach_ticket_items(conn, tickets: list[dict], limit_per_ticket: int = 4) -
                 SELECT sti.ticket_id, sti.match_id,
                        COALESCE(m.raw_json->>'matchNumStr', m.official_match_code::text),
                        m.home_team_name, m.away_team_name,
-                       sti.play_type, sti.option_code, sti.option_name, sti.sp_value, sti.odds_source
+                       sti.play_type, sti.option_code, sti.option_name, sti.sp_value, sti.odds_source,
+                       mv.model_name, sti.model_probability, odds.handicap
                 FROM simulation_ticket_items sti
+                LEFT JOIN model_predictions mp ON mp.id = sti.model_prediction_id
+                LEFT JOIN model_versions mv ON mv.id = mp.model_version_id
+                LEFT JOIN official_odds_snapshots odds ON odds.id = sti.odds_snapshot_id
                 LEFT JOIN official_matches m ON m.id = sti.match_id
                 WHERE sti.ticket_id = ANY(%(ids)s)
                 ORDER BY sti.ticket_id, sti.id
@@ -321,6 +329,29 @@ def _apply_settlements(tickets: list[dict], settlement_rows: list[tuple]) -> Non
         ticket["roi"] = roi
         ticket["settledAt"] = settled_at
         ticket["isWon"] = bool(row[3])
+        if len(row) > 10:
+            _attach_item_results(ticket, row[10])
+        if len(row) > 11 and isinstance(row[11], (int, float)) and 0 <= row[11] <= net_prize:
+            ticket["refundedStake"] = float(row[11])
+
+
+def _attach_item_results(ticket: dict, results: list | None) -> None:
+    """Use the recorded settlement, including the original code before normalization."""
+    indexed = {}
+    for result in results if isinstance(results, list) else []:
+        if not isinstance(result, dict) or result.get("actual_result") is None:
+            continue
+        code = result.get("original_option_code", result.get("option_code"))
+        key = (str(result.get("match_id")), result.get("play_type"), str(code))
+        indexed[key] = result
+    for item in ticket.get("items", []):
+        key = (str(item["matchId"]), item["playType"], str(item["optionCode"]))
+        result = indexed.get(key)
+        if result:
+            item["actualResult"] = str(result["actual_result"])
+            item["hit"] = None if result.get("is_void") else result.get("is_won")
+            if result.get("handicap") is not None:
+                item["handicap"] = result["handicap"]
 
 
 def _fetch_recent_settlements(conn, limit: int) -> list[tuple]:
@@ -349,25 +380,21 @@ def _fetch_settled_betting_tickets(conn) -> list[dict]:
                    timezone('Asia/Shanghai', ts.settle_time AT TIME ZONE 'UTC') AS settle_time,
                    ts.is_won,
                    ts.stake_amount, ts.net_prize, ts.profit_loss, ts.roi,
-                   rt.source_type, rt.ocr_status
+                   rt.source_type, rt.ocr_status,
+                   CASE WHEN COUNT(i.play_type) <> COUNT(*) THEN 'unknown'
+                        WHEN MIN(i.play_type) = MAX(i.play_type) THEN MIN(i.play_type)
+                        ELSE 'mixed' END
             FROM ticket_settlements ts
             LEFT JOIN real_tickets rt
               ON ts.ticket_source = 'real' AND rt.id = ts.ticket_id
-            WHERE ts.ticket_source IN ('simulator', 'simulation', 'real')
-              AND (
-                  (ts.ticket_source = 'simulator' AND EXISTS (
-                      SELECT 1 FROM simulator_ticket_items sti
-                      WHERE sti.ticket_id = ts.ticket_id
-                  ))
-                  OR (ts.ticket_source = 'simulation' AND EXISTS (
-                      SELECT 1 FROM simulation_ticket_items sti
-                      WHERE sti.ticket_id = ts.ticket_id
-                  ))
-                  OR (ts.ticket_source = 'real' AND EXISTS (
-                      SELECT 1 FROM real_ticket_items rti
-                      WHERE rti.real_ticket_id = ts.ticket_id
-                  ))
-              )
+            JOIN (
+                SELECT 'simulator' AS source, ticket_id, play_type FROM simulator_ticket_items
+                UNION ALL
+                SELECT 'simulation', ticket_id, play_type FROM simulation_ticket_items
+                UNION ALL
+                SELECT 'real', real_ticket_id, play_type FROM real_ticket_items
+            ) i ON i.source = ts.ticket_source AND i.ticket_id = ts.ticket_id
+            GROUP BY ts.id, rt.source_type, rt.ocr_status
             ORDER BY ts.settle_time, ts.id
             """
         )
@@ -393,6 +420,7 @@ def _fetch_settled_betting_tickets(conn) -> list[dict]:
                 "source": source,
                 "status": "settled",
                 "date": _date_key(settled_at),
+                "playType": row[10] if len(row) > 10 else "unknown",
                 "stake": _float(row[4]),
                 "settledAmount": _float(row[5]),
                 "profitLoss": _float(row[6]),
@@ -402,39 +430,6 @@ def _fetch_settled_betting_tickets(conn) -> list[dict]:
             }
         )
     return tickets
-
-
-def _fetch_first_item_ticket_date(conn) -> date | None:
-    """Return the first local purchase date that has at least one betting item."""
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT MIN(ticket_date)
-            FROM (
-                SELECT (st.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai')::date
-                           AS ticket_date
-                FROM simulator_tickets st
-                WHERE EXISTS (
-                    SELECT 1 FROM simulator_ticket_items sti WHERE sti.ticket_id = st.id
-                )
-                UNION ALL
-                SELECT (st.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai')::date
-                FROM simulation_tickets st
-                WHERE EXISTS (
-                    SELECT 1 FROM simulation_ticket_items sti WHERE sti.ticket_id = st.id
-                )
-                UNION ALL
-                SELECT (COALESCE(rt.purchase_time, rt.created_at)
-                           AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai')::date
-                FROM real_tickets rt
-                WHERE EXISTS (
-                    SELECT 1 FROM real_ticket_items rti WHERE rti.real_ticket_id = rt.id
-                )
-            ) ticket_dates
-            """
-        )
-        row = cur.fetchone()
-    return row[0] if row and row[0] else None
 
 
 def _merge_result_tickets(current: list[dict], settled: list[dict]) -> list[dict]:
@@ -448,7 +443,7 @@ def _empty_result_bucket() -> dict:
         "stake": 0.0,
         "settledAmount": 0.0,
         "profitLoss": 0.0,
-        "roi": 0.0,
+        "settledStake": 0.0,
         "settled": 0,
         "pending": 0,
         "hitCount": 0,
@@ -467,193 +462,63 @@ def _add_result_bucket(bucket: dict, ticket: dict) -> None:
     settled_amount = _float(ticket.get("settledAmount"))
     bucket["settledAmount"] += settled_amount
     bucket["profitLoss"] += profit_loss
+    bucket["settledStake"] += _float(ticket.get("stake"))
     bucket["settled"] += 1
     if profit_loss > 0:
         bucket["hitCount"] += 1
 
 
 def _round_result_bucket(bucket: dict) -> dict:
-    stake = _float(bucket.get("stake"))
+    settled_stake = bucket.pop("settledStake")
     profit_loss = _float(bucket.get("profitLoss"))
     return {
         **bucket,
-        "stake": round(stake, 2),
+        "stake": round(bucket["stake"], 2),
         "settledAmount": round(bucket["settledAmount"], 2),
         "profitLoss": round(profit_loss, 2),
-        "roi": round(profit_loss / stake, 4) if stake else 0.0,
+        "roi": round(profit_loss / settled_stake, 4) if settled_stake else 0.0,
     }
 
 
-def _valid_ticket_date(value: object) -> date | None:
-    try:
-        return date.fromisoformat(str(value)[:10])
-    except TypeError, ValueError:
-        return None
-
-
-def _build_betting_results(
-    tickets: list[dict],
-    *,
-    trend_start_date: date | None = None,
-    today: date | None = None,
-) -> dict:
-    owners = {"me": _empty_result_bucket(), "agent": _empty_result_bucket()}
+def _build_betting_results(tickets: list[dict]) -> dict:
     by_source: dict[str, dict] = {}
-    daily: dict[str, dict] = {}
-
+    breakdown: dict[tuple, dict] = {}
     for ticket in tickets:
         owner = ticket.get("owner")
-        if owner in owners:
-            _add_result_bucket(owners[owner], ticket)
-
-        source_key = f"{ticket.get('owner')}:{ticket.get('kind')}:{ticket.get('source')}"
-        by_source.setdefault(source_key, _empty_result_bucket())
-        _add_result_bucket(by_source[source_key], ticket)
+        kind = ticket.get("kind")
+        source_key = f"{owner}:{kind}:{ticket.get('source')}"
+        _add_result_bucket(by_source.setdefault(source_key, _empty_result_bucket()), ticket)
 
         if ticket.get("status") != "settled":
             continue
 
         day = str(ticket.get("settledAt") or ticket.get("date") or "未归档")[:10]
-        if day not in daily:
-            daily[day] = {
-                "date": day,
-                "meStake": 0.0,
-                "meProfitLoss": 0.0,
-                "agentStake": 0.0,
-                "agentProfitLoss": 0.0,
-            }
-        prefix = "agent" if owner == "agent" else "me"
-        daily[day][f"{prefix}Stake"] += _float(ticket.get("stake"))
-        if ticket.get("profitLoss") is not None:
-            daily[day][f"{prefix}ProfitLoss"] += _float(ticket.get("profitLoss"))
-
-    me = _round_result_bucket(owners["me"])
-    agent = _round_result_bucket(owners["agent"])
-    leader = "draw"
-    if me["profitLoss"] > agent["profitLoss"]:
-        leader = "me"
-    elif agent["profitLoss"] > me["profitLoss"]:
-        leader = "agent"
-
-    if trend_start_date is None:
-        item_ticket_dates = [
-            parsed
-            for ticket in tickets
-            if int(ticket.get("itemCount") or 0) > 0
-            if (parsed := _valid_ticket_date(ticket.get("date"))) is not None
-        ]
-        if item_ticket_dates:
-            trend_start_date = min(item_ticket_dates)
-        else:
-            settled_dates = [
-                parsed
-                for ticket in tickets
-                if ticket.get("status") == "settled"
-                if (parsed := _valid_ticket_date(ticket.get("settledAt") or ticket.get("date")))
-                is not None
-            ]
-            trend_start_date = min(settled_dates) if settled_dates else None
-
-    if trend_start_date is not None:
-        valid_daily_dates = [
-            parsed for day in daily if (parsed := _valid_ticket_date(day)) is not None
-        ]
-        latest_data_date = max(valid_daily_dates, default=None)
-        trend_end_date = max(
-            today or business_today(),
-            latest_data_date or trend_start_date,
-            trend_start_date,
-        )
-        cursor = trend_start_date
-        while cursor <= trend_end_date:
-            day = cursor.isoformat()
-            daily.setdefault(
-                day,
-                {
-                    "date": day,
-                    "meStake": 0.0,
-                    "meProfitLoss": 0.0,
-                    "agentStake": 0.0,
-                    "agentProfitLoss": 0.0,
-                },
-            )
-            cursor += timedelta(days=1)
-
-        daily = {
-            day: row
-            for day, row in daily.items()
-            if (parsed := _valid_ticket_date(day)) is not None and parsed >= trend_start_date
-        }
-
-    trend = []
-    cumulative = {
-        "meStake": 0.0,
-        "meProfitLoss": 0.0,
-        "agentStake": 0.0,
-        "agentProfitLoss": 0.0,
-    }
-    for day in sorted(daily):
-        row = daily[day]
-        cumulative["meStake"] += row["meStake"]
-        cumulative["meProfitLoss"] += row["meProfitLoss"]
-        cumulative["agentStake"] += row["agentStake"]
-        cumulative["agentProfitLoss"] += row["agentProfitLoss"]
-        trend.append(
+        play = ticket.get("playType") or "unknown"
+        group = breakdown.setdefault(
+            (day, owner, kind, play),
             {
                 "date": day,
-                "meDailyStake": round(row["meStake"], 2),
-                "meDailyProfitLoss": round(row["meProfitLoss"], 2),
-                "agentDailyStake": round(row["agentStake"], 2),
-                "agentDailyProfitLoss": round(row["agentProfitLoss"], 2),
-                "meCumulativeProfitLoss": round(cumulative["meProfitLoss"], 2),
-                "agentCumulativeProfitLoss": round(cumulative["agentProfitLoss"], 2),
-                "meCumulativeRoi": round(cumulative["meProfitLoss"] / cumulative["meStake"], 4)
-                if cumulative["meStake"]
-                else 0.0,
-                "agentCumulativeRoi": round(
-                    cumulative["agentProfitLoss"] / cumulative["agentStake"], 4
-                )
-                if cumulative["agentStake"]
-                else 0.0,
-            }
+                "owner": owner,
+                "kind": kind,
+                "play": play,
+                "count": 0,
+                "stake": 0.0,
+                "profit": 0.0,
+            },
         )
+        group["count"] += 1
+        group["stake"] = round(group["stake"] + _float(ticket.get("stake")), 2)
+        group["profit"] = round(group["profit"] + _float(ticket.get("profitLoss")), 2)
 
     return {
-        "owners": {"me": me, "agent": agent},
-        "leader": leader,
         "bySource": {key: _round_result_bucket(value) for key, value in by_source.items()},
-        "trend": trend,
+        "settledByPlay": list(breakdown.values()),
         "updatedAt": _iso(business_now()),
     }
 
 
 def _dump_items(items: list[BettingTicketItemRequest]) -> list[dict]:
     return [item.model_dump() for item in items]
-
-
-def _calculate_multi_pass_ticket(items: list[dict], pass_type: str, multiple: int) -> dict:
-    """Validate and calculate a canonical multi-pass ticket.
-
-    Keep pass-type normalization in the calculator module so direct API callers
-    get the same de-duplication semantics as the simulator endpoint and UI.
-    """
-    pass_types = parse_pass_types(pass_type)
-    errors = [
-        error
-        for selected_pass_type in pass_types
-        for error in validate_items(items, selected_pass_type)
-    ]
-    if errors:
-        raise HTTPException(status_code=400, detail={"errors": errors})
-
-    try:
-        result = calculate_multi_all(items, pass_types, multiple)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail=str(exc),
-        ) from exc
-    return result
 
 
 def _create_real_betting_ticket(conn, req: CreateBettingTicketRequest) -> dict:
@@ -756,8 +621,15 @@ def _collect_betting_tickets(conn, limit: int) -> list[dict]:
     return tickets
 
 
+@router.get("/api/betting/recommendation-quality")
+def recommendation_quality(day: date | None = None):
+    with get_db() as conn:
+        return {"groups": read_recommendation_quality(conn, day)}
+
+
 @router.get("/api/betting/tickets")
 def list_betting_tickets(
+    kind: Literal["simulation", "real", "recommendation"] | None = None,
     owner: str | None = Query(None, pattern="^(me|agent)$"),
     date: str | None = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     status: str | None = Query(None, pattern="^(pending|settled|won|lost|cancelled)$"),
@@ -772,6 +644,7 @@ def list_betting_tickets(
             page = read_ledger_page(
                 conn,
                 owner=owner,
+                kind=kind,
                 date=date,
                 status=status,
                 limit=limit,
@@ -805,9 +678,11 @@ def list_betting_tickets(
                             raw.get("max_return"),
                         )
                     )
+                    if raw.get("recommendation_date"):
+                        ticket["date"] = raw["recommendation_date"]
                 tickets.append(ticket)
+            _attach_ticket_items(conn, tickets, None)
             _apply_settlements(tickets, page["settlements"])
-            _attach_ticket_items(conn, tickets)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="日期或分页游标无效") from exc
     return {
@@ -825,8 +700,4 @@ def get_betting_results(limit: int = Query(300, ge=1, le=500)):
     with get_db() as conn:
         current = _collect_betting_tickets(conn, limit)
         settled = _fetch_settled_betting_tickets(conn)
-        trend_start_date = _fetch_first_item_ticket_date(conn)
-    return _build_betting_results(
-        _merge_result_tickets(current, settled),
-        trend_start_date=trend_start_date,
-    )
+    return _build_betting_results(_merge_result_tickets(current, settled))

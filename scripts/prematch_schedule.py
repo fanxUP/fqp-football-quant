@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from psycopg2.extras import Json
 
-from scripts.prediction_input_updates import InputUpdateSuperseded
+from scripts.prediction_input_fence import InputUpdateSuperseded
 from scripts.sporttery_sales import WEEKDAY_CLOSE_TIME, WEEKEND_CLOSE_TIME
 
 BEIJING = ZoneInfo("Asia/Shanghai")

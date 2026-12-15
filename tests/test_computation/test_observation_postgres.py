@@ -16,9 +16,7 @@ import psycopg2
 import pytest
 from psycopg2.extensions import parse_dsn
 
-from scripts.backtest_engine import load_research_matches
 from scripts.data_contracts import AcquisitionStatus, FactStatus, to_utc
-from scripts.feature_storage import get_weather_for_match, store_match_weather_snapshot
 from scripts.mle_trainer import _load_training_dataset
 from scripts.observation_storage import (
     append_observation,
@@ -399,19 +397,12 @@ def test_official_result_capture_preserves_publication_time_and_records_each_see
     assert third["errors"] == []
 
     pg.rollback()
-    research_match = next(
-        row for row in load_research_matches(pg) if row.candidate.match_id == match_id
-    )
-    assert len(research_match.candidate.label_observations) == 3
     cutoff_utc = committed_visibility + (second_committed_visibility - committed_visibility) / 2
     cutoff_local = cutoff_utc.astimezone(ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
-    dataset = build_training_dataset(
-        [research_match.candidate], min_matches=1, cutoff_at=cutoff_local
-    )
-    assert [(sample.home_goals, sample.away_goals) for sample in dataset.samples] == [(1, 0)]
-    assert dataset.samples[0].result_observation_id == first_observation["revision_id"]
-
-    trainer_dataset = _load_training_dataset(pg, min_matches=1, cutoff_at=cutoff_local)
+    with patch("scripts.mle_trainer.build_training_dataset", wraps=build_training_dataset) as build:
+        trainer_dataset = _load_training_dataset(pg, min_matches=1, cutoff_at=cutoff_local)
+    candidate = next(row for row in build.call_args.args[0] if row.match_id == match_id)
+    assert len(candidate.label_observations) == 3
     trainer_target_samples = [
         sample for sample in trainer_dataset.samples if sample.match_id == match_id
     ]
@@ -420,10 +411,10 @@ def test_official_result_capture_preserves_publication_time_and_records_each_see
 
     before_first_local = before.as_of.astimezone(ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
     before_any_result = build_training_dataset(
-        [research_match.candidate], min_matches=1, cutoff_at=before_first_local
+        [candidate], min_matches=1, cutoff_at=before_first_local
     )
     without_result_history = build_training_dataset(
-        [replace(research_match.candidate, label_observations=())],
+        [replace(candidate, label_observations=())],
         min_matches=1,
         cutoff_at=before_first_local,
     )
@@ -438,7 +429,7 @@ def test_official_result_capture_preserves_publication_time_and_records_each_see
         .replace(tzinfo=None)
     )
     after_second_dataset = build_training_dataset(
-        [research_match.candidate], min_matches=1, cutoff_at=after_second_visibility_local
+        [candidate], min_matches=1, cutoff_at=after_second_visibility_local
     )
     assert [(sample.home_goals, sample.away_goals) for sample in after_second_dataset.samples] == [
         (2, 0)
@@ -523,9 +514,7 @@ def test_transaction_committing_after_cutoff_never_appears_in_that_replay(pg, co
     assert read(pg, match_id, cutoff)["value"] == "original"
 
 
-def test_training_and_backtest_exclude_result_transaction_committed_after_cutoff(
-    pg, connect, match_id
-):
+def test_training_excludes_result_transaction_committed_after_cutoff(pg, connect, match_id):
     """Insert time is not proof the result was visible before the transaction committed."""
     home_name = f"延迟提交主{match_id}"
     away_name = f"延迟提交客{match_id}"
@@ -578,15 +567,9 @@ def test_training_and_backtest_exclude_result_transaction_committed_after_cutoff
     assert committed_visibility.as_of > cutoff_utc
 
     cutoff_local = cutoff_utc.astimezone(ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
-    candidate = next(
-        row.candidate for row in load_research_matches(pg) if row.candidate.match_id == match_id
-    )
-    backtest_dataset = build_training_dataset([candidate], min_matches=1, cutoff_at=cutoff_local)
     trainer_dataset = _load_training_dataset(pg, min_matches=1, cutoff_at=cutoff_local)
 
-    assert backtest_dataset.samples == ()
     assert not any(sample.match_id == match_id for sample in trainer_dataset.samples)
-    assert backtest_dataset.manifest.excluded[0].reason == "result_observation_missing"
     target_exclusion = next(
         item for item in trainer_dataset.manifest.excluded if item.match_id == match_id
     )
@@ -597,22 +580,16 @@ def test_training_and_backtest_exclude_result_transaction_committed_after_cutoff
         .astimezone(ZoneInfo("Asia/Shanghai"))
         .replace(tzinfo=None)
     )
-    backtest_after_visibility = build_training_dataset(
-        [candidate], min_matches=1, cutoff_at=after_visibility_local
-    )
     trainer_after_visibility = _load_training_dataset(
         pg, min_matches=1, cutoff_at=after_visibility_local
     )
-    assert [
-        (sample.home_goals, sample.away_goals) for sample in backtest_after_visibility.samples
-    ] == [(2, 1)]
     trainer_target_samples = [
         sample for sample in trainer_after_visibility.samples if sample.match_id == match_id
     ]
     assert [(sample.home_goals, sample.away_goals) for sample in trainer_target_samples] == [(2, 1)]
-    assert backtest_after_visibility.samples[
-        0
-    ].result_available_at == committed_visibility.as_of.isoformat(timespec="microseconds")
+    assert trainer_target_samples[0].result_available_at == committed_visibility.as_of.isoformat(
+        timespec="microseconds"
+    )
 
 
 def test_late_failure_commit_does_not_change_prior_acquisition_status(pg, connect, match_id):
@@ -697,58 +674,6 @@ def test_read_only_and_insert_only_roles_are_sufficient(pg, connect, match_id):
         assert read(other, match_id, cutoff)["revision_id"] == ref["revision_id"]
         with pytest.raises(psycopg2.Error, match="permission denied"):
             write(other, match_id, value=99)
-
-
-def weather(match_id, **extra):
-    data = dict(
-        match_id=match_id,
-        snapshot_time=datetime(2026, 10, 18, 20),
-        forecast_for_time=datetime(2026, 10, 20, 20),
-        temperature_2m=0,
-        precipitation=0,
-        wind_speed_10m=None,
-        raw_json={"fixture": True},
-    )
-    data.update(extra)
-    return data
-
-
-def test_weather_updates_projection_but_retains_each_known_forecast(pg, connect, match_id):
-    first_id = store_match_weather_snapshot(pg, weather(match_id))
-    cutoff = stamp(pg, match_id)
-    first = read(pg, match_id, cutoff)
-    second_id = store_match_weather_snapshot(pg, weather(match_id, temperature_2m=10))
-    with closing(connect()) as other:
-        assert second_id == first_id
-        assert get_weather_for_match(other, match_id)["temperature_2m"] == 10
-        assert read(other, match_id, cutoff)["revision_id"] == first["revision_id"]
-        assert read(other, match_id)["value"]["temperature_2m"] == 10
-        assert read(other, match_id)["revision"] == 2
-        assert read(other, match_id)["effective_at"] == datetime(2026, 10, 20, 12, tzinfo=UTC)
-
-
-def test_legacy_weather_row_is_compatible_but_never_backfilled_as_evidence(pg, match_id):
-    with pg.cursor() as cur:
-        cur.execute(
-            "INSERT INTO match_weather_snapshots(match_id,snapshot_time,forecast_for_time,temperature_2m) "
-            "VALUES (%s,%s,%s,22)",
-            (match_id, datetime(2026, 1, 1), datetime(2026, 10, 20, 20)),
-        )
-    pg.commit()
-    assert get_weather_for_match(pg, match_id)["temperature_2m"] == 22
-    assert read(pg, match_id) is None
-
-
-@pytest.mark.parametrize("stage", ["projection", "observation"])
-def test_weather_projection_and_evidence_failure_roll_back_together(pg, match_id, stage):
-    store_match_weather_snapshot(pg, weather(match_id))
-    original = read(pg, match_id)
-    target = "_store_weather_projection" if stage == "projection" else "append_observation"
-    with patch("scripts.feature_storage." + target, side_effect=RuntimeError("fixed failure")):
-        with pytest.raises(RuntimeError, match="fixed failure"):
-            store_match_weather_snapshot(pg, weather(match_id, temperature_2m=99))
-    assert read(pg, match_id)["revision_id"] == original["revision_id"]
-    assert get_weather_for_match(pg, match_id)["temperature_2m"] == 0
 
 
 def test_migration_rerun_and_guarded_down_preserve_existing_history(pg, match_id):

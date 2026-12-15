@@ -1,0 +1,4 @@
+.condition-view table { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.condition-view :is(th,td) { padding: 10px 4px; text-align: right; border-bottom: 1px solid var(--fqp-border); }
+.condition-view th:first-child { text-align: left; width: 42%; }
+.condition-view thead { color: var(--fqp-text-muted); }

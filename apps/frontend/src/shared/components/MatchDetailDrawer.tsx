@@ -173,7 +173,7 @@ function DeferredDetail({ core, section, active, render }: {
     if (active && current.receivedAt !== null && Date.now() - current.receivedAt >= SECTION_REUSE_MS) void current.refresh();
   }, [active]);
   return <section aria-busy={resource.loading}>
-    <ReadEvidenceStatus resource={resource} label={SECTION_LABELS[section]} note="标签独立读取；切回时复用一分钟内结果；接收时间不等于源快照时间" />
+    <ReadEvidenceStatus resource={resource} label={SECTION_LABELS[section]} note="一分钟内切回此页会显示上次的结果，可手动刷新" />
     {resource.data && render({ ...resource.data, ...core })}
   </section>;
 }
@@ -966,7 +966,7 @@ function MatchDetailQuery({ matchId, onClose }: { matchId: number; onClose: () =
               ))}
             </div>
           )}
-          <ReadEvidenceStatus resource={core} label="刷新比赛与预测" note="基本信息与赛前预测独立于扩展标签读取" />
+          <ReadEvidenceStatus resource={core} label="刷新比赛与预测" note="只更新基本信息和预测，其他内容请在对应标签页刷新" />
 
           {d && (
             <>

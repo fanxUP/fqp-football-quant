@@ -66,5 +66,5 @@ def test_registered_source_keeps_existing_database_namespace(mock_conn):
 def test_source_without_alias_support_does_not_query_teams(mock_conn):
     conn, _ = mock_conn
     with pytest.raises(ValueError, match="namespace"):
-        resolve_team_alias(conn, "Example FC", source_name="guardian")
+        resolve_team_alias(conn, "Example FC", source_name="open_meteo")
     conn.cursor.assert_not_called()

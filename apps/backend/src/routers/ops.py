@@ -14,7 +14,6 @@ from scripts.ops_storage import (
     get_broken_chains,
     get_contamination_stats,
     get_evidence_chain_stats,
-    get_health_history,
     get_latest_backup_log,
     get_latest_health_snapshot,
     get_recent_contamination_issues,
@@ -83,10 +82,8 @@ def get_operational_health():
         "snapshot_time": snapshot_time,
         "live_checked_at": utc_iso(datetime.now(UTC)),
         "metrics": {
-            "uptime_days": snapshot.get("continuous_uptime_days"),
             "official_collection_rate": snapshot.get("official_collection_success_rate"),
             "odds_missing_rate": snapshot.get("odds_snapshot_missing_rate"),
-            "review_generation_rate": snapshot.get("review_generation_success_rate"),
             "backup_success": snapshot.get("backup_success"),
             "evidence_chain_completeness": snapshot.get("evidence_chain_completeness_rate"),
             "data_contamination_count": snapshot.get("data_contamination_count"),
@@ -99,33 +96,6 @@ def get_operational_health():
         },
         "disk_usage_pct": snapshot.get("disk_usage_pct"),
         "notes": notes,
-    }
-
-
-@router.get("/api/ops/metrics")
-def get_operational_metrics(days: int = Query(30)):
-    """Get historical operational health metrics."""
-    with get_db() as conn:
-        history = get_health_history(conn, days=min(days, 90))
-
-    return {
-        "days": days,
-        "metrics": [
-            {
-                "date": h.get("snapshot_date"),
-                "overall": h.get("overall_health_status"),
-                "official_rate": h.get("official_collection_success_rate"),
-                "odds_missing_rate": h.get("odds_snapshot_missing_rate"),
-                "review_rate": h.get("review_generation_success_rate"),
-                "backup_ok": h.get("backup_success"),
-                "evidence_completeness": h.get("evidence_chain_completeness_rate"),
-                "contamination": h.get("data_contamination_count"),
-                "uptime_days": h.get("continuous_uptime_days"),
-                "disk_pct": h.get("disk_usage_pct"),
-            }
-            for h in history
-        ],
-        "total": len(history),
     }
 
 

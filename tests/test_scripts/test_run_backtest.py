@@ -129,3 +129,27 @@ def test_cleanup_failure_is_logged_and_original_exception_is_preserved(caplog):
         job._execute_owned(conn, 81, None, None, False, False)
     conn.rollback.assert_called_once()
     assert "leaving durable facts" in caplog.text
+
+
+def test_full_backtest_ignores_retired_version_even_before_migration():
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value.fetchall.return_value = [
+        ("maher_poisson",),
+        ("bivariate_poisson",),
+        ("glicko2_rating",),
+        ("bayesian_form",),
+        ("knn_shadow",),
+        ("hist_gradient_boosting_shadow",),
+        ("random_forest_shadow",),
+        ("adaboost_shadow",),
+        ("naive_bayes_shadow",),
+        ("svm_shadow",),
+        ("mlp_shadow",),
+        ("xgboost_shadow",),
+        ("extra_trees_shadow",),
+        ("lda_shadow",),
+        ("logistic_shadow",),
+        ("negative_binomial_shadow",),
+        ("elo_rating",),
+    ]
+    assert job._get_active_model_names(conn) == ["maher_poisson", "elo_rating"]

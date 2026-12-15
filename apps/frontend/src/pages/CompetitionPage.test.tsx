@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import CompetitionPage from './CompetitionPage';
 
@@ -16,7 +16,8 @@ vi.mock('../core/apiClient', () => ({
 }));
 
 vi.mock('../visualization/ProfitLossTrendChart', () => ({
-  default: () => <div>每日与累计盈亏趋势</div>,
+  default: ({ data }: { data: { meCumulativeProfitLoss: number }[] }) =>
+    <div>每日与累计盈亏趋势<output data-testid="cumulative">{data.map(row => row.meCumulativeProfitLoss).join(',')}</output></div>,
 }));
 
 describe('CompetitionPage', () => {
@@ -27,11 +28,7 @@ describe('CompetitionPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     apiMocks.results.mockResolvedValue({
-      owners: {
-        me: { ticketCount: 0, stake: 0, settledAmount: 0, profitLoss: 0, roi: 0, settled: 0, pending: 0, hitCount: 0 },
-        agent: { ticketCount: 0, stake: 0, settledAmount: 0, profitLoss: 0, roi: 0, settled: 0, pending: 0, hitCount: 0 },
-      },
-      leader: 'draw', bySource: {}, trend: [], updatedAt: null,
+      bySource: {}, settledByPlay: [], updatedAt: null,
     });
     apiMocks.tickets.mockResolvedValue({ tickets: [], total: 0 });
     apiMocks.decisions.mockResolvedValue({
@@ -44,12 +41,26 @@ describe('CompetitionPage', () => {
     });
   });
 
+  it('分开实票和模拟票，待结算投入不稀释已结算收益率', async () => {
+    const real = { ticketCount: 2, stake: 100, settledAmount: 30, profitLoss: 10, roi: 0.1, settled: 1, pending: 1, hitCount: 1 };
+    const simulation = { ticketCount: 1, stake: 10, settledAmount: 0, profitLoss: -10, roi: -1, settled: 1, pending: 0, hitCount: 0 };
+    apiMocks.results.mockResolvedValueOnce({
+      bySource: { 'me:real:manual': real, 'me:simulation:manual': simulation }, settledByPlay: [],
+    });
+    render(<CompetitionPage />);
+    expect(await screen.findByText('我的实票')).toBeInTheDocument();
+    expect(screen.getByText('我的模拟票')).toBeInTheDocument();
+    expect(screen.getByText('+50.00%')).toBeInTheDocument();
+    expect(screen.getByText('-100.00%')).toBeInTheDocument();
+    expect(screen.getByText('暂无结算')).toBeInTheDocument();
+  });
+
   it('shows the Agent daily buy-or-abstain decision', async () => {
     render(<CompetitionPage />);
 
     expect(await screen.findByText('每日与累计盈亏趋势')).toBeInTheDocument();
-    expect(await screen.findByText('智能代理每日决策')).toBeInTheDocument();
-    expect(screen.getByText('已放弃')).toBeInTheDocument();
+    expect(await screen.findByText('AI 每日决策')).toBeInTheDocument();
+    expect(await screen.findByText('已放弃')).toBeInTheDocument();
     expect(screen.getByText('数据完整度不足，今日不投注')).toBeInTheDocument();
     expect(apiMocks.decisions).toHaveBeenCalledWith(14);
   });
@@ -94,8 +105,9 @@ describe('CompetitionPage', () => {
     render(<CompetitionPage />);
 
     expect(await screen.findByText('彩票汇总')).toBeInTheDocument();
-    expect(screen.getByText('彩票投注列表')).toBeInTheDocument();
-    expect(screen.getByText('实票 · 20260715008')).toBeInTheDocument();
+    expect(apiMocks.tickets).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText(/最近 12 张票/));
+    expect(await screen.findByText('实票 · 20260715008')).toBeInTheDocument();
     expect(screen.getByText('智能代理票 · 20260714002')).toBeInTheDocument();
     expect(screen.queryByText('实票 #10')).not.toBeInTheDocument();
     expect(screen.queryByText('Agent 票 #52')).not.toBeInTheDocument();
@@ -103,18 +115,13 @@ describe('CompetitionPage', () => {
 
   it('shows a purchased Agent competition ticket with its daily decision', async () => {
     apiMocks.results.mockResolvedValue({
-      owners: {
-        me: { ticketCount: 0, stake: 0, settledAmount: 0, profitLoss: 0, roi: 0, settled: 0, pending: 0, hitCount: 0 },
-        agent: { ticketCount: 1, stake: 2, settledAmount: 0, profitLoss: 0, roi: 0, settled: 0, pending: 1, hitCount: 0 },
-      },
-      leader: 'draw',
       bySource: {
         'agent:simulation:agent_recommendation': {
           ticketCount: 1, stake: 2, settledAmount: 0, profitLoss: 0,
           roi: 0, settled: 0, pending: 1, hitCount: 0,
         },
       },
-      trend: [], updatedAt: '2026-07-14T16:00:00',
+      settledByPlay: [], updatedAt: '2026-07-14T16:00:00',
     });
     apiMocks.tickets.mockResolvedValue({
       tickets: [{
@@ -141,11 +148,68 @@ describe('CompetitionPage', () => {
 
     render(<CompetitionPage />);
 
+    fireEvent.click(await screen.findByText(/最近 12 张票/));
     expect(await screen.findByText('智能代理票 · 20260714002')).toBeInTheDocument();
-    expect(screen.getByText('智能代理虚拟推荐')).toBeInTheDocument();
+    expect(await screen.findByText('仅作训练观察')).toBeInTheDocument();
     expect(screen.queryByText('已购买')).not.toBeInTheDocument();
     expect(screen.getByText('已用 2 元生成 1 张高风险虚拟观察票')).toBeInTheDocument();
-    expect(screen.getByText('¥498.00')).toBeInTheDocument();
+    expect(screen.getByText('模拟投入 ¥2.00')).toBeInTheDocument();
+    expect(screen.queryByText(/498.00/)).toBeNull();
+  });
+
+  it('按票种和结算日重算累计盈亏，隔离混合过关和不同归属', async () => {
+    const row = { date: '2026-12-07', owner: 'me', kind: 'simulation', play: 'spf', count: 1, stake: 10, profit: -10 };
+    apiMocks.results.mockResolvedValueOnce({
+      bySource: {}, updatedAt: '2026-12-13T12:00:00',
+      settledByPlay: [
+        { ...row, date: '2026-12-06', profit: 30 },
+        row, { ...row, play: 'mixed', profit: 2 },
+        { ...row, date: '2026-12-13', owner: 'agent', profit: 1 },
+        { ...row, kind: 'real', profit: 80 },
+      ],
+    });
+    render(<CompetitionPage />);
+    expect(await screen.findByText('我 · +¥22.00')).toBeInTheDocument();
+    expect(screen.getByTestId('cumulative')).toHaveTextContent('30,22,22');
+    fireEvent.change(screen.getByLabelText('结算时段'), { target: { value: '7' } });
+    expect(screen.getByTestId('cumulative')).toHaveTextContent('-8,-8');
+    expect(screen.getByText('单日净亏最多 · 2026-12-07 · −¥8.00')).toBeInTheDocument();
+    expect(screen.getAllByText('混合过关 · 1 张')).toHaveLength(2);
+    fireEvent.click(screen.getByText(/单日净亏最多/));
+    expect(screen.getByText(/当天结算 2 张/).parentElement).toHaveTextContent('胜平负 · 1 张−¥10.00混合过关 · 1 张+¥2.00');
+    expect(screen.getByText('智能代理 · +¥1.00')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('趋势票种'), { target: { value: 'real' } });
+    expect(screen.getByText('我 · +¥80.00')).toBeInTheDocument();
+    expect(screen.getByText('智能代理 · 暂无结算')).toBeInTheDocument();
+    expect(screen.queryByText(/单日净亏最多/)).toBeNull();
+    expect(screen.getByTestId('cumulative')).toHaveTextContent(/^80$/);
+  });
+
+  it('近 30 天按结算日合并同日记录，不把空白日视为持平，票单请求失败不影响汇总', async () => {
+    const row = { date: '2026-11-14', owner: 'me', kind: 'simulation', play: 'spf', count: 1, stake: 10, profit: -10 };
+    apiMocks.results.mockResolvedValueOnce({
+      bySource: {}, updatedAt: '2026-12-13T12:00:00',
+      settledByPlay: [{ ...row, date: '2026-11-13', profit: 100 }, row, { ...row, play: 'mixed', profit: 10 },
+        { ...row, date: '2026-12-13', profit: -1 }],
+    });
+    apiMocks.tickets.mockRejectedValueOnce(new Error('offline'));
+    render(<CompetitionPage />);
+    expect(await screen.findByText('我 · −¥1.00')).toBeVisible();
+    expect(screen.getByLabelText('结算时段')).toHaveValue('30');
+    expect(screen.getByText(/有结算的 2 天里，赚 0 天、亏 1 天、持平 1 天/)).toBeVisible();
+    expect(screen.getByText(/2 个结算日中有 2 天亏损/)).toBeVisible();
+    fireEvent.click(screen.getByText(/最近 12 张票/));
+    expect(await screen.findByText(/暂时读不到数据/)).toBeVisible();
+    expect(screen.getByText('我 · −¥1.00')).toBeVisible();
+    fireEvent.change(screen.getByLabelText('结算时段'), { target: { value: 'all' } });
+    expect(screen.getByText('我 · +¥99.00')).toBeVisible();
+  });
+
+  it('旧接口只有混合曲线时不给出分票种结论', async () => {
+    apiMocks.results.mockResolvedValueOnce({ bySource: {}, trend: [{ date: '2026-12-08' }] });
+    render(<CompetitionPage />);
+    expect(await screen.findByText(/缺少按票种拆分/)).toBeInTheDocument();
+    expect(screen.queryByTestId('cumulative')).toBeNull();
   });
 
   it('refreshes lottery totals while the results page stays open', async () => {
@@ -166,6 +230,36 @@ describe('CompetitionPage', () => {
     });
 
     expect(apiMocks.results).toHaveBeenCalledTimes(2);
-    expect(apiMocks.tickets).toHaveBeenCalledTimes(2);
+    expect(apiMocks.tickets).not.toHaveBeenCalled();
+  });
+
+  it('仅在展开时按决策日读取正式推荐，区分猜对和整票盈亏', async () => {
+    apiMocks.decisions.mockResolvedValueOnce({ decisions: [{
+      decisionDate: '2026-07-13', status: 'purchased', decisionType: 'formal',
+      totalStake: 10, unusedBudget: 490, reason: '',
+    }] });
+    render(<CompetitionPage />);
+    const open = await screen.findByText('查看当天选了什么、猜对了吗');
+    expect(apiMocks.tickets).not.toHaveBeenCalled();
+    apiMocks.tickets.mockResolvedValueOnce({ total: 1,
+      summary: { recorded: 1, settled: 1, losing: 1, pending: 0, profitLoss: -10 },
+      tickets: [{ ticketUid: 'agent:1', date: '2026-07-13', stake: 10, passType: '2x1', status: 'settled',
+        profitLoss: -10, items: [{ homeTeam: '甲', awayTeam: '乙', playType: 'spf', optionCode: 'h', actualResult: 'h', hit: true }] }],
+    });
+    fireEvent.click(open);
+    expect(await screen.findByText('赛果 主胜 · 猜对')).toBeTruthy();
+    expect(screen.getAllByText('亏损 10.00 元')).toHaveLength(2);
+    expect(apiMocks.tickets).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'recommendation', date: '2026-07-13' }));
+    expect(screen.queryByLabelText('推荐日期')).toBeNull();
+  });
+
+  it('决策失败不影响盈亏，可独立重试', async () => {
+    apiMocks.decisions.mockRejectedValueOnce(new Error('offline'));
+    render(<CompetitionPage />);
+    expect(await screen.findByText(/暂时读不到数据/)).toBeTruthy();
+    expect(screen.getByText('我的实票')).toBeTruthy();
+    fireEvent.click(screen.getByText('刷新决策'));
+    expect(await screen.findByText('已放弃')).toBeTruthy();
+    expect(apiMocks.results).toHaveBeenCalledTimes(1);
   });
 });

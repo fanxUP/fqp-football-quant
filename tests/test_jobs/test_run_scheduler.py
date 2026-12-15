@@ -14,14 +14,9 @@ from scripts.jobs import run_model_prediction, run_scheduler
 from scripts.jobs.run_scheduler import (
     MODEL_PREDICTION_CRON,
     MONTHLY_REPORT_CHECK_CRON,
-    NEWS_COLLECTION_CRON,
-    NEWS_EXTRACTION_CRON,
-    NEWS_SHADOW_CRON,
-    NEWS_SNAPSHOT_CRON,
     OFFICIAL_SCHEDULE_CRON,
     PREDICTION_STATISTICS_REFRESH_CRON,
     SEASON_RECONCILIATION_RETRY_TIME,
-    STARTUP_RECOVERY_JOB_CODES,
     WEEKLY_REPORT_CHECK_CRON,
     _audited_job,
     _business_now,
@@ -31,29 +26,6 @@ from scripts.jobs.run_scheduler import (
     _should_retry_season_reconciliation,
     _should_run_recommendation_catchup,
 )
-from scripts.weather_schedule import (
-    WEATHER_COLLECTION_HOURS,
-    WEATHER_COLLECTION_INTERVAL_HOURS,
-    WEATHER_COLLECTION_MINUTE,
-    WEATHER_COLLECTION_SCHEDULE,
-    WEATHER_COLLECTION_TIMEZONE,
-    weather_collection_cron,
-)
-
-
-def test_news_jobs_use_staggered_conservative_intervals() -> None:
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-
-    assert NEWS_COLLECTION_CRON == {"hour": "0-22/2", "minute": 20}
-    assert NEWS_EXTRACTION_CRON == {"minute": 25}
-    assert NEWS_SNAPSHOT_CRON == {"minute": "12,27,42,57"}
-    assert NEWS_SHADOW_CRON == {"minute": 32}
-    assert 'id="collect_news_intelligence"' in source
-    assert 'id="extract_news_events"' in source
-    assert 'id="build_news_feature_snapshots"' in source
-    assert 'id="run_news_shadow_model"' in source
-    assert source.index('id="collect_news_intelligence"') < source.index('id="extract_news_events"')
-    assert "FQP_NEWS_COLLECTION_ENABLED" in source
 
 
 def test_history_count_is_monitored_and_scheduled_outside_requests():
@@ -95,14 +67,9 @@ def test_self_tracked_job_is_not_wrapped_again():
     assert wrapped is job
 
 
-@pytest.mark.parametrize(
-    "code",
-    [
-        "train_feature_explanation",
-        "train_negative_binomial_shadow",
-    ],
-)
-def test_training_owner_is_not_double_recorded(code):
+def test_training_owner_is_not_double_recorded():
+    code = "train_feature_explanation"
+
     def job():
         return {"status": "skipped"}
 
@@ -138,20 +105,6 @@ def test_missing_audit_owner_prevents_untracked_business_execution():
     ):
         _audited_job("fixture", "固定样本", "qa_agent", business)()
     business.assert_not_called()
-
-
-def test_upset_provider_collection_is_not_double_tracked():
-    def job():
-        return {"status": "skipped"}
-
-    wrapped = _audited_job(
-        "collect_upset_provider_evidence",
-        "冷门赛中事件与技术统计采集",
-        "review_agent",
-        job,
-    )
-
-    assert wrapped is job
 
 
 def test_legacy_job_still_gets_scheduler_wrapper():
@@ -312,52 +265,10 @@ def test_pipeline_schedule_labels_match_enrichment_cron():
     assert JOB_DEFINITIONS["lineup_collection"].schedule == "每30分钟（:12/:42）"
 
 
-def test_weather_schedule_stays_fresh_and_uses_shanghai_even_if_global_timezone_changes(
-    monkeypatch,
-):
-    minute_slots = [hour * 60 + WEATHER_COLLECTION_MINUTE for hour in WEATHER_COLLECTION_HOURS]
-    wrapped_gaps = [
-        next_slot - current_slot
-        for current_slot, next_slot in zip(
-            minute_slots, [*minute_slots[1:], minute_slots[0] + 24 * 60], strict=True
-        )
-    ]
-
-    assert WEATHER_COLLECTION_INTERVAL_HOURS == 4
-    assert WEATHER_COLLECTION_HOURS == tuple(range(0, 24, WEATHER_COLLECTION_INTERVAL_HOURS))
-    assert WEATHER_COLLECTION_MINUTE == 7
-    assert wrapped_gaps == [240] * 6
-    assert max(wrapped_gaps) < 6 * 60
-    expected_clocks = "/".join(
-        f"{hour:02d}:{WEATHER_COLLECTION_MINUTE:02d}" for hour in WEATHER_COLLECTION_HOURS
-    )
-    assert WEATHER_COLLECTION_TIMEZONE == "Asia/Shanghai"
-    assert WEATHER_COLLECTION_SCHEDULE == (
-        f"每{WEATHER_COLLECTION_INTERVAL_HOURS}小时（{expected_clocks}，北京时间）"
-    )
-    assert weather_collection_cron() == {
-        "hour": "0,4,8,12,16,20",
-        "minute": 7,
-        "timezone": "Asia/Shanghai",
-    }
-    assert JOB_DEFINITIONS["weather_collection"].schedule == WEATHER_COLLECTION_SCHEDULE
-
-    monkeypatch.setenv("FQP_TIMEZONE", "Asia/Hong_Kong")
-    scheduler = BackgroundScheduler(timezone=_scheduler_timezone_name())
-    scheduler.add_job(lambda: None, "cron", **weather_collection_cron(), id="weather-timezone-test")
-    job = scheduler.get_job("weather-timezone-test")
-    assert job is not None
-    assert str(job.trigger.timezone) == WEATHER_COLLECTION_TIMEZONE
-
-    scheduler_source = Path("scripts/jobs/run_scheduler.py").read_text()
-    assert "**weather_collection_cron()" in scheduler_source
-    assert 'id="collect_weather"' in scheduler_source
-
-
 def test_scheduler_refreshes_features_after_lineup_collection_before_prediction():
     source = Path("scripts/jobs/run_scheduler.py").read_text()
 
-    assert 'id="refresh_pre_match_features"' in source
+    assert source.count('id="build_feature_snapshots"') == 1
     assert 'minute="14,44"' in source
 
 
@@ -409,12 +320,11 @@ def test_scheduler_retries_periodic_reports_after_daily_reports_can_complete():
     assert "**MONTHLY_REPORT_CHECK_CRON" in source
 
 
-def test_scheduler_updates_glicko2_after_elo_ratings():
+def test_scheduler_keeps_elo_without_paused_glicko2_job_or_alert():
     source = Path("scripts/jobs/run_scheduler.py").read_text()
-
-    assert 'id="update_glicko2_ratings"' in source
-    assert source.index('id="update_elo_ratings"') < source.index('id="update_glicko2_ratings"')
-    assert JOB_DEFINITIONS["update_glicko2_ratings"].schedule == "每日 01:10"
+    assert 'id="update_elo_ratings"' in source
+    assert "update_glicko2_ratings" not in source
+    assert "update_glicko2_ratings" not in JOB_DEFINITIONS
 
 
 def test_probability_calibration_is_scheduled_after_metrics_as_shadow_only():
@@ -428,9 +338,10 @@ def test_probability_calibration_is_scheduled_after_metrics_as_shadow_only():
     assert JOB_DEFINITIONS["train_probability_calibration"].schedule == "每日 23:42"
 
 
-def test_scheduler_omits_retired_classifiers_and_keeps_negative_binomial() -> None:
+def test_scheduler_omits_offline_shadow_training() -> None:
     source = Path("scripts/jobs/run_scheduler.py").read_text()
     retired_jobs = {
+        "train_negative_binomial_shadow",
         "train_adaboost_shadow",
         "train_extra_trees_shadow",
         "train_hist_gradient_boosting_shadow",
@@ -446,51 +357,13 @@ def test_scheduler_omits_retired_classifiers_and_keeps_negative_binomial() -> No
 
     assert retired_jobs.isdisjoint(JOB_DEFINITIONS)
     assert all(f'id="{job}"' not in source for job in retired_jobs)
-    assert 'id="train_negative_binomial_shadow"' in source
-    assert JOB_DEFINITIONS["train_negative_binomial_shadow"].schedule == "每日 00:02"
 
 
-def test_scheduler_detects_upsets_after_results_and_ticket_settlement():
+def test_settlement_and_daily_review_are_independent_of_retired_upset_jobs():
     source = Path("scripts/jobs/run_scheduler.py").read_text()
-
-    assert 'id="detect_upsets"' in source
-    assert 'minute="20,50"' in source
-    assert source.index('id="settle_finished_matches"') < source.index('id="detect_upsets"')
-    assert source.index('id="settle_tickets"') < source.index('id="detect_upsets"')
-    assert source.index('id="detect_upsets"') < source.index('id="generate_daily_review"')
-
-
-def test_scheduler_builds_upset_evidence_and_review_after_detection():
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-
-    assert 'id="collect_upset_provider_evidence"' in source
-    assert 'minute="21,51"' in source
-    assert 'id="collect_upset_evidence"' in source
-    assert 'minute="22,52"' in source
-    assert 'id="generate_upset_reviews"' in source
-    assert 'minute="25,55"' in source
-    assert source.index('id="detect_upsets"') < source.index('id="collect_upset_evidence"')
-    assert source.index('id="detect_upsets"') < source.index('id="collect_upset_provider_evidence"')
-    assert source.index('id="collect_upset_provider_evidence"') < source.index(
-        'id="collect_upset_evidence"'
-    )
-    assert source.index('id="collect_upset_evidence"') < source.index('id="generate_upset_reviews"')
-
-
-def test_scheduler_refreshes_upset_knowledge_daily():
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-
-    assert 'id="refresh_upset_knowledge"' in source
-    assert '"refresh_upset_knowledge"' in source
-    assert "hour=11" in source
-
-
-def test_scheduler_extracts_research_hypotheses_without_auto_promotion():
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-
-    assert 'id="sync_upset_hypotheses"' in source
-    assert '"scripts.jobs.sync_upset_hypotheses"' in source
-    assert "transition_hypothesis" not in source
+    assert "upset" not in source
+    assert not any("upset" in job for job in JOB_DEFINITIONS)
+    assert source.index('id="settle_tickets"') < source.index('id="generate_daily_review"')
 
 
 def test_scheduler_dispatches_odds_by_default_for_host_runtime(monkeypatch):
@@ -541,7 +414,6 @@ def test_every_business_scheduler_job_is_visible_in_monitoring():
         "test_heartbeat",
         "startup_recovery",
         "reconcile_event_seasons_retry",
-        "refresh_pre_match_features",
         "monitor_sporttery_collection",
     }
 
@@ -611,15 +483,6 @@ def test_scheduler_waits_for_daily_recommendation_cutoff():
 
 
 def test_scheduler_replays_every_critical_startup_job_until_it_succeeds():
-    assert STARTUP_RECOVERY_JOB_CODES == (
-        "seed_agent_registry",
-        "seed_api_football_registry",
-        "seed_stadium_registry",
-        "settle_tickets",
-        "build_feature_snapshots",
-        "run_recommendation_candidate",
-    )
-
     source = Path("scripts/jobs/run_scheduler.py").read_text()
     assert 'id="startup_recovery"' in source
     assert 'id="seed_agent_registry"' not in source
@@ -631,3 +494,36 @@ def test_scheduler_refreshes_health_heartbeat_every_minute():
 
     source = Path("scripts/jobs/run_scheduler.py").read_text()
     assert 'scheduler.add_job(test_heartbeat, "interval", minutes=1' in source
+
+
+def test_pending_recovery_reuses_session_and_owns_features():
+    recover, refresh = run_scheduler._startup_handlers()
+    with (
+        patch(
+            "scripts.jobs.startup_recovery_coordinator.run_startup_recovery_plan",
+            return_value={"status": "planned", "mode": "execute", "session_id": 41},
+        ) as plan,
+        patch(
+            "scripts.jobs.startup_recovery_executor.execute_recovery_session",
+            side_effect=[{"status": "recovering"}, {"status": "completed"}],
+        ) as execute,
+    ):
+        assert recover()["status"] == "recovering"
+        assert refresh()["status"] == "skipped"
+        assert recover()["status"] == "completed"
+        plan.assert_called_once()
+        assert [call.args for call in execute.call_args_list] == [(41,), (41,)]
+
+
+def test_plan_only_retains_normal_feature_startup():
+    recover, refresh = run_scheduler._startup_handlers()
+    with (
+        patch(
+            "scripts.jobs.startup_recovery_coordinator.run_startup_recovery_plan",
+            return_value={"status": "planned", "mode": "plan"},
+        ),
+        patch("scripts.jobs.run_feature_snapshot_build.run") as build,
+    ):
+        recover()
+        refresh()
+        build.assert_called_once()

@@ -5,25 +5,17 @@ import { buildProfitLossTrendOption } from './ProfitLossTrendChart';
 const points: BettingResultTrendPoint[] = [
   {
     date: '2026-07-04',
-    meDailyStake: 10,
     meDailyProfitLoss: -10,
-    agentDailyStake: 0,
     agentDailyProfitLoss: 0,
     meCumulativeProfitLoss: -10,
     agentCumulativeProfitLoss: 0,
-    meCumulativeRoi: -1,
-    agentCumulativeRoi: 0,
   },
   {
     date: '2026-07-05',
-    meDailyStake: 0,
     meDailyProfitLoss: 0,
-    agentDailyStake: 10,
     agentDailyProfitLoss: 25,
     meCumulativeProfitLoss: -10,
     agentCumulativeProfitLoss: 25,
-    meCumulativeRoi: -1,
-    agentCumulativeRoi: 2.5,
   },
 ];
 

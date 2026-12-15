@@ -1062,26 +1062,6 @@
   overflow-wrap: anywhere;
 }
 
-.betting-center-tab-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 2px;
-  color: var(--fqp-accent-strong);
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.betting-center-tab-action span {
-  transition: transform 160ms ease;
-}
-
-.betting-center-tab:hover .betting-center-tab-action span,
-.betting-center-tab:focus-visible .betting-center-tab-action span {
-  transform: translateX(3px);
-}
-
 @media (max-width: 760px) {
   .fqp-page-transition:has(.betting-center-page) {
     transform: none !important;
@@ -1100,7 +1080,7 @@
   }
 
   .betting-center-page > .betting-center-tabs > button {
-    min-height: 42px !important;
+    min-height: 44px !important;
     padding: 7px 8px !important;
     align-items: center;
     text-align: center !important;
@@ -1112,11 +1092,6 @@
 
   .betting-center-tab-description {
     display: none !important;
-  }
-
-  .betting-center-tab-action {
-    margin-top: 0;
-    font-size: 11px;
   }
 
   .betting-terminal {
@@ -1921,3 +1896,78 @@
     grid-column: auto;
   }
 }
+
+.be-page .lottery-filters { flex-wrap: wrap; align-items: end; }
+.be-page .lottery-filters label { display: grid; gap: 4px; }
+.be-page .lottery-filters .fqp-select { width: auto; }
+.be-page .lottery-toolbar-stats { flex-wrap: wrap; }
+.ticket-basis { white-space: pre-line; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; }
+.lottery-match-row .ticket-result { color: var(--fqp-text); font-size: 13px; }
+.lottery-match-row a { overflow-wrap: anywhere; text-decoration: underline; }
+.be-page .lottery-ticket-card > .lottery-ticket-summary { padding: 10px 12px 10px 16px; }
+.lottery-ticket-summary .lottery-ticket-foot { display: flex; align-items: center; }
+.lottery-ticket-summary .lottery-ticket-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.lottery-ticket-summary .lottery-ticket-watermark { top: 8px; bottom: auto; font-size: 32px; }
+.lottery-ticket-summary .lottery-expand-cue { flex-shrink: 0; }
+@media (max-width: 680px) {
+  .be-page .lottery-filters { align-items: stretch; }
+  .lottery-ticket-details .lottery-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.ticket-reading {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--fqp-panel-2);
+  color: var(--fqp-text);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.ticket-reading strong { font-size: 15px; }
+.ticket-reading p { margin: 4px 0 0; }
+.ticket-reading p:last-child { color: var(--fqp-text-muted); }
+.lottery-match-row[data-missed="true"] { border-inline-start: 3px solid var(--fqp-warning); }
+.ticket-metadata > summary { cursor: pointer; padding-block: 8px; font-size: 13px; }
+
+.settlement-trends { display: grid; gap: 12px; margin-bottom: 16px; grid-template-columns: minmax(0, 1fr); }
+.settlement-trends > .fqp-card { padding: 16px; min-width: 0; }
+.settlement-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.settlement-filters h3 { margin: 0 auto 0 0; font-size: 16px; }
+.settlement-filters select { padding: 8px; color: var(--fqp-text); background: var(--fqp-panel-2); border: 1px solid var(--fqp-border); border-radius: 6px; }
+.settlement-trends p { font-size: 13px; line-height: 1.6; color: var(--fqp-text-muted); margin: 8px 0; }
+.settlement-owners { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 10px; }
+.settlement-owners article { background: var(--fqp-panel-2); border-radius: 8px; padding: 12px; }
+.settlement-owners ul { margin: 0; padding: 0; }
+.settlement-owners li { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--fqp-border); padding-block: 7px; font-size: 14px; }
+@media (max-width: 520px) {
+  .settlement-filters h3 { flex-basis: 100%; }
+  .settlement-filters select { flex: 1; min-height: 44px; }
+}
+
+.ticket-preview {
+  display: grid;
+  gap: 3px;
+  padding-block: 6px;
+  border-block: 1px solid var(--fqp-border);
+  color: var(--fqp-text);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.ticket-preview > span + span { color: var(--fqp-text-muted); font-size: 12px; }
+.ticket-basis summary { cursor: pointer; }
+
+.settlement-extra { margin: 12px 0; min-width: 0; }
+.settlement-extra > summary, .settlement-worst summary {
+  cursor: pointer;
+  padding: 12px;
+  line-height: 1.55;
+  border-radius: 6px;
+  background: var(--fqp-panel-2);
+  font-size: 14px;
+}
+.settlement-owners article > strong { font-size: 19px; }
+.settlement-worst { margin-block: 10px; }
+.settlement-worst summary { background: var(--fqp-bg-glass); border: 1px solid var(--fqp-border); }
+.settlement-owners li small { flex-basis: 100%; color: var(--fqp-text-muted); font-size: 12px; }

@@ -1,13 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, type AgentModelBinding, type ModelProviderConnection } from '../../core/apiClient';
 import { toast } from '../../shared/components/Toast';
-import AgentModelTrial from './AgentModelTrial';
 import ModelInvocationAudit from './ModelInvocationAudit';
 
 export default function AgentModelBindings({ providers }: { providers: ModelProviderConnection[] }) {
   const [bindings, setBindings] = useState<AgentModelBinding[]>([]);
   const [saving, setSaving] = useState<string | null>(null);
-  const [auditVersion, setAuditVersion] = useState(0);
   const [providerChoices, setProviderChoices] = useState<Record<string, string>>({});
   const hasCredential = (provider: ModelProviderConnection) => provider.hasCredential ?? (provider.hasApiKey || !provider.requiresApiKey);
   const readyProviders = providers.filter((provider) => provider.enabled && hasCredential(provider) && provider.lastTestStatus === 'passed');
@@ -56,7 +54,7 @@ export default function AgentModelBindings({ providers }: { providers: ModelProv
   return <section className="agent-model-bindings" aria-labelledby="agent-model-bindings-title">
     <div>
       <h3 id="agent-model-bindings-title">智能代理模型开关</h3>
-      <p>仅允许任务编排、复盘与文档智能代理手动调用模型；每日推荐、风控和彩票结算不会使用外部模型。</p>
+      <p>前往 <a href="#/agent-workspace">AI 分析助手</a> 发起分析。工作台会保存输入和回复，请勿提交密钥。</p>
       {readyProviders.length === 0 && testedButDisabledProviders.length > 0 && <p className="agent-model-binding-hint" role="status">
         {testedButDisabledProviders.map((provider) => provider.displayName).join('、')} 已通过测试，但服务商总开关未开启。请在上方开启后再启用智能代理。
       </p>}
@@ -83,12 +81,6 @@ export default function AgentModelBindings({ providers }: { providers: ModelProv
         </div>
       </div>)}
     </div>
-    <AgentModelTrial
-      bindings={effectiveBindings.filter((binding) => binding.enabled && readyProviders.some(
-        (provider) => provider.providerCode === binding.providerCode,
-      ))}
-      onCompleted={() => setAuditVersion((version) => version + 1)}
-    />
-    <ModelInvocationAudit refreshToken={auditVersion} />
+    <ModelInvocationAudit />
   </section>;
 }

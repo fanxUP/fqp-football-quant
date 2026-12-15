@@ -127,7 +127,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
     const timer = window.setInterval(() => void checkRelease(), RELEASE_CHECK_INTERVAL_MS);
     document.addEventListener('visibilitychange', onVisibilityChange);
-    void checkRelease();
+    if (!observedReleaseId.current) void checkRelease();
 
     return () => {
       active = false;

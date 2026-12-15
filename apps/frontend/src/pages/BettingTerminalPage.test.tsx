@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import BettingTerminalPage from './BettingTerminalPage';
 import type { BettingMatch, CalculateItem, LiveRecommendation, SportterySalesWindow } from '../core/types';
 
@@ -162,6 +162,8 @@ const apiMocks = vi.hoisted(() => ({
   matches: vi.fn(),
   calculate: vi.fn(),
   createTicket: vi.fn(),
+  simulate: vi.fn(),
+  balance: vi.fn(),
   timeMachineDates: vi.fn(),
   timeMachineMatches: vi.fn(),
   createTimeMachineTicket: vi.fn(),
@@ -219,6 +221,7 @@ const ticketResponse = {
 
 vi.mock('../core/apiClient', () => ({
   api: {
+    simulator: { tickets: { create: apiMocks.simulate }, bankroll: { summary: apiMocks.balance } },
     bettingTerminal: { matches: apiMocks.matches, calculate: apiMocks.calculate },
     liveRecommendations: apiMocks.recommendations,
     betting: {
@@ -240,10 +243,60 @@ describe('BettingTerminalPage desktop workbench', () => {
     apiMocks.matches.mockReset().mockResolvedValue({ matches: [firstMatch, secondMatch], total: 2 });
     apiMocks.calculate.mockReset().mockImplementation(calculateResponse);
     apiMocks.createTicket.mockReset().mockResolvedValue(ticketResponse);
+    apiMocks.simulate.mockReset().mockResolvedValue({ ticket: { id: 77 } });
+    apiMocks.balance.mockReset().mockResolvedValue({ current_balance: 500 });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     apiMocks.createTimeMachineTicket.mockReset().mockResolvedValue({ ...ticketResponse, source: 'time_machine', purchaseDate: '2026-07-12', settlement: '已进入官方结果结算流程' });
     apiMocks.timeMachineDates.mockReset().mockResolvedValue({ dates: [{ businessDate: '2026-07-12', matchCount: 2 }] });
     apiMocks.timeMachineMatches.mockReset().mockResolvedValue({ businessDate: '2026-07-12', matches: [firstMatch, secondMatch], total: 2 });
     apiMocks.recommendations.mockReset().mockResolvedValue({ recommendations: [recommendation], total: 1, status: 'ok' });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('saves simulations only against virtual funds', async () => {
+    render(<BettingTerminalPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '加入 主胜' }));
+    const preview = within(screen.getByLabelText('票面预览'));
+    await preview.findByText(/保存后预计剩 498.00/);
+    fireEvent.click(preview.getByRole('button', { name: '保存模拟票' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent('simulator:77');
+    expect(apiMocks.createTicket).not.toHaveBeenCalled();
+    expect(apiMocks.simulate).toHaveBeenCalledOnce();
+    expect(apiMocks.simulate.mock.calls[0][0].notes).toContain('xgb-main · 预测概率 62.0% · 推荐时市场概率 49.0%');
+  });
+
+  it('requires explicit confirmation for real records even when virtual funds are insufficient', async () => {
+    apiMocks.balance.mockResolvedValue({ current_balance: 1 });
+    vi.mocked(window.confirm).mockReturnValueOnce(false);
+    render(<BettingTerminalPage />);
+    fireEvent.click(await screen.findByRole('button', { name: '加入 主胜' }));
+    const preview = within(screen.getByLabelText('票面预览'));
+    await preview.findByText(/余额不足/);
+    for (const button of screen.getAllByRole('button', { name: '保存模拟票' })) expect(button).toBeDisabled();
+    const save = preview.getByRole('button', { name: '已线下购买，记录实票' });
+    fireEvent.click(save);
+    expect(apiMocks.createTicket).not.toHaveBeenCalled();
+    fireEvent.click(save);
+    expect(await screen.findByRole('dialog', { name: '实票记录明细' })).toHaveTextContent('real:88');
+    expect(apiMocks.createTicket).toHaveBeenCalledWith(expect.objectContaining({ source: 'real-user' }));
+    expect(apiMocks.simulate).not.toHaveBeenCalled();
+  });
+
+  it('pins a requested prediction without adding it and flags changed prices and mismatched handicaps', async () => {
+    window.history.replaceState(null, '', '/#/betting?tab=bet-slip&prediction=10');
+    apiMocks.recommendations.mockResolvedValue({ recommendations: [
+      { ...recommendation, prediction_id: 11, play_type: 'rqspf', option_name: '主胜(+5)' },
+      { ...recommendation, sp_value: 2.22 },
+    ] });
+    render(<BettingTerminalPage />);
+    expect(await screen.findByText('赔率已变，原为 2.22')).toBeInTheDocument();
+    expect(within(screen.getByLabelText('推荐投注')).getAllByRole('article')[0]).toHaveTextContent('主胜 @2.04');
+    expect(screen.getByRole('button', { name: '当前不可投' })).toBeDisabled();
+    expect(screen.getByText('还没有选比赛')).toBeInTheDocument();
   });
 
   it('keeps recommendation, new betting widget, and ticket preview as three linked desktop panels', async () => {
@@ -260,12 +313,12 @@ describe('BettingTerminalPage desktop workbench', () => {
     expect(within(terminal).getByRole('button', { name: '混合过关' })).toBeInTheDocument();
     expect(within(terminal).getByRole('button', { name: '游戏规则' })).toBeInTheDocument();
     expect(within(terminal).getByRole('button', { name: '筛选' })).toBeInTheDocument();
-    expect(within(terminal).getByRole('button', { name: '时光机补录' })).toHaveClass('sporttery-toolbar-action');
-    expect(within(terminal).getByRole('button', { name: '时光机补录' })).toHaveAttribute('aria-pressed', 'false');
+    expect(within(terminal).getByRole('button', { name: '补录历史实票' })).toHaveClass('sporttery-toolbar-action');
+    expect(within(terminal).getByRole('button', { name: '补录历史实票' })).toHaveAttribute('aria-pressed', 'false');
     expect(within(terminal).getByText('周日203')).toBeInTheDocument();
     expect(within(terminal).getAllByLabelText('胜平负支持单场，支持过关')[0]).toHaveTextContent('单过');
     expect(within(terminal).getAllByLabelText('让球胜平负不支持单场，支持过关')[0]).toHaveTextContent('−过');
-    expect(within(previewPanel).getByText('等待投注器生成票面')).toBeInTheDocument();
+    expect(within(previewPanel).getByText('还没有选比赛')).toBeInTheDocument();
 
     fireEvent.click(within(recommendationPanel).getByRole('button', { name: '加入 主胜' }));
 
@@ -276,14 +329,14 @@ describe('BettingTerminalPage desktop workbench', () => {
 
   it('replays a historical official market and submits only immutable selection keys', async () => {
     render(<BettingTerminalPage />);
-    fireEvent.click(await screen.findByRole('button', { name: '时光机补录' }));
-    expect(screen.getByRole('button', { name: '时光机补录' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(await screen.findByRole('button', { name: '补录历史实票' }));
+    expect(screen.getByRole('button', { name: '返回模拟选号' })).toHaveAttribute('aria-pressed', 'true');
     expect(await screen.findByLabelText('选择原投注业务日')).toHaveValue('2026-07-12');
     const first = await screen.findByRole('article', { name: '周日203 首尔FC 对 江原FC' });
     fireEvent.click(within(first).getByRole('button', { name: '胜平负 主胜 2.04' }));
     const slip = screen.getByRole('complementary', { name: '投注单' });
-    await waitFor(() => expect(within(slip).getByRole('button', { name: '确定' })).toBeEnabled());
-    fireEvent.click(within(slip).getByRole('button', { name: '确定' }));
+    await waitFor(() => expect(within(slip).getByRole('button', { name: '补录实票' })).toBeEnabled());
+    fireEvent.click(within(slip).getByRole('button', { name: '补录实票' }));
     await waitFor(() => expect(apiMocks.createTimeMachineTicket).toHaveBeenCalledOnce());
     expect(apiMocks.createTimeMachineTicket).toHaveBeenCalledWith(expect.objectContaining({
       business_date: '2026-07-12',
@@ -453,6 +506,7 @@ describe('BettingTerminalPage desktop workbench', () => {
     await waitFor(() => expect(within(slip).getByText((_, node) => node?.textContent === '共计: 2 注 4.00 元')).toBeInTheDocument());
     expect(within(slip).getByText('2', { selector: '.selected-count strong' })).toBeInTheDocument();
     expect(within(slip).getByText((_, node) => node?.textContent === '理论最高奖金: 16.40元')).toBeInTheDocument();
+    expect(within(slip).getByText(/2关每注包含 2 场/)).toBeVisible();
     expect(within(slip).getByRole('button', { name: '2关' })).toHaveAttribute('aria-pressed', 'true');
     expect(within(first).getByRole('button', { name: '已选 2项' })).toBeInTheDocument();
 
@@ -472,25 +526,25 @@ describe('BettingTerminalPage desktop workbench', () => {
 
     const slip = await screen.findByRole('complementary', { name: '投注单' });
     const passGrid = within(slip).getByRole('group', { name: '过关方式' });
-    expect(within(passGrid).getAllByRole('button')).toHaveLength(8);
-    expect(within(passGrid).getByRole('button', { name: '3关' })).toBeDisabled();
+    expect(within(passGrid).getByRole('button', { name: '2关' })).toBeEnabled();
+    expect(within(passGrid).queryByRole('button', { name: '3关' })).toBeNull();
 
     fireEvent.change(within(slip).getByLabelText('当前倍数'), { target: { value: '99' } });
     expect(within(slip).getByLabelText('当前倍数')).toHaveValue(50);
     expect(within(slip).getByRole('button', { name: '增加倍数' })).toBeDisabled();
 
-    await waitFor(() => expect(within(slip).getByRole('button', { name: '确定' })).toBeEnabled());
-    fireEvent.click(within(slip).getByRole('button', { name: '确定' }));
-    await waitFor(() => expect(apiMocks.createTicket).toHaveBeenCalledTimes(1));
-    expect(apiMocks.createTicket.mock.calls[0][0]).toMatchObject({ pass_type: '2x1', multiple: 50 });
+    await waitFor(() => expect(within(slip).getByRole('button', { name: '保存模拟票' })).toBeEnabled());
+    fireEvent.click(within(slip).getByRole('button', { name: '保存模拟票' }));
+    await waitFor(() => expect(apiMocks.simulate).toHaveBeenCalledTimes(1));
+    expect(apiMocks.simulate.mock.calls[0][0]).toMatchObject({ pass_type: '2x1', multiple: 50 });
     const confirmation = await screen.findByRole('dialog', { name: '模拟投注明细' });
-    expect(confirmation).toHaveTextContent('已保存到我的彩票');
+    expect(confirmation).toHaveTextContent('已保存模拟票，仅扣除虚拟余额 · simulator:77');
 
     fireEvent.click(within(confirmation).getByRole('button', { name: '完成' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '模拟投注明细' })).not.toBeInTheDocument());
     expect(screen.queryByRole('complementary', { name: '投注单' })).not.toBeInTheDocument();
-    expect(within(screen.getByLabelText('票面预览')).getByText('等待投注器生成票面')).toBeInTheDocument();
+    expect(within(screen.getByLabelText('票面预览')).getByText('还没有选比赛')).toBeInTheDocument();
     expect(within(first).getByRole('button', { name: '胜平负 主胜 2.04' })).not.toHaveClass('is-selected');
     expect(within(second).getByRole('button', { name: '胜平负 主胜 1.67' })).not.toHaveClass('is-selected');
 
@@ -500,7 +554,7 @@ describe('BettingTerminalPage desktop workbench', () => {
   });
 
   it('keeps the current slip when ticket saving fails', async () => {
-    apiMocks.createTicket.mockRejectedValueOnce(new Error('save failed'));
+    apiMocks.simulate.mockRejectedValueOnce(new Error('save failed'));
     render(<BettingTerminalPage />);
     const first = await screen.findByRole('article', { name: '周日203 首尔FC 对 江原FC' });
     const second = screen.getByRole('article', { name: '周一201 马尔默 对 哥德堡' });
@@ -510,11 +564,11 @@ describe('BettingTerminalPage desktop workbench', () => {
     fireEvent.click(secondOption);
 
     const slip = await screen.findByRole('complementary', { name: '投注单' });
-    const submit = within(slip).getByRole('button', { name: '确定' });
+    const submit = within(slip).getByRole('button', { name: '保存模拟票' });
     await waitFor(() => expect(submit).toBeEnabled());
     fireEvent.click(submit);
 
-    await waitFor(() => expect(apiMocks.createTicket).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(apiMocks.simulate).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(submit).toBeEnabled());
     expect(screen.queryByRole('dialog', { name: '模拟投注明细' })).not.toBeInTheDocument();
     expect(firstOption).toHaveClass('is-selected');
@@ -572,9 +626,9 @@ describe('BettingTerminalPage desktop workbench', () => {
     expect(threePass).toHaveAttribute('aria-pressed', 'true');
 
     fireEvent.click(single);
-    await waitFor(() => expect(within(slip).getByRole('button', { name: '确定' })).toBeEnabled());
-    fireEvent.click(within(slip).getByRole('button', { name: '确定' }));
-    await waitFor(() => expect(apiMocks.createTicket).toHaveBeenCalledWith(expect.objectContaining({
+    await waitFor(() => expect(within(slip).getByRole('button', { name: '保存模拟票' })).toBeEnabled());
+    fireEvent.click(within(slip).getByRole('button', { name: '保存模拟票' }));
+    await waitFor(() => expect(apiMocks.simulate).toHaveBeenCalledWith(expect.objectContaining({
       pass_type: 'single,2x1,3x1',
     })));
     expect(await screen.findByRole('dialog', { name: '模拟投注明细' })).toHaveTextContent('过关方式：单场 + 2关 + 3关');

@@ -13,7 +13,6 @@ from typing import Any
 
 from apps.backend.src.db import get_db
 from scripts.elo_model import update_elo_ratings
-from scripts.team_registry import ensure_official_match_teams
 
 
 def run(dry_run: bool = False) -> dict[str, Any]:
@@ -22,7 +21,6 @@ def run(dry_run: bool = False) -> dict[str, Any]:
         return {"status": "dry_run", "message": "elo update (dry run)"}
 
     with get_db() as conn:
-        teams_created = ensure_official_match_teams(conn)
         # 查询需要处理的结果：
         # - official_results 中有比分
         # - official_matches 已结算
@@ -31,31 +29,19 @@ def run(dry_run: bool = False) -> dict[str, Any]:
         cur.execute("""
             SELECT
                 m.id AS match_id,
-                t1.id AS home_team_id,
-                t2.id AS away_team_id,
+                t1.team_id AS home_team_id,
+                t2.team_id AS away_team_id,
                 DATE(m.kickoff_time)::text AS match_date,
                 r.full_home_goals AS home_goals,
                 r.full_away_goals AS away_goals,
-                t1.team_name_cn AS home_name,
-                t2.team_name_cn AS away_name,
+                m.home_team_name AS home_name,
+                m.away_team_name AS away_name,
                 m.league_name AS season,
                 NULL AS league_tier
             FROM official_matches m
             JOIN official_results r ON r.match_id = m.id
-            JOIN LATERAL (
-                SELECT candidate.id, candidate.team_name_cn
-                FROM teams candidate
-                WHERE candidate.team_name_cn = m.home_team_name
-                ORDER BY candidate.id
-                LIMIT 1
-            ) t1 ON true
-            JOIN LATERAL (
-                SELECT candidate.id, candidate.team_name_cn
-                FROM teams candidate
-                WHERE candidate.team_name_cn = m.away_team_name
-                ORDER BY candidate.id
-                LIMIT 1
-            ) t2 ON true
+            LEFT JOIN team_aliases t1 ON t1.source_name='sporttery' AND t1.alias_name=BTRIM(m.home_team_name)
+            LEFT JOIN team_aliases t2 ON t2.source_name='sporttery' AND t2.alias_name=BTRIM(m.away_team_name)
             LEFT JOIN elo_update_logs el ON el.match_id = m.id
             WHERE r.full_home_goals IS NOT NULL
               AND r.full_away_goals IS NOT NULL
@@ -69,7 +55,7 @@ def run(dry_run: bool = False) -> dict[str, Any]:
             return {
                 "status": "ok",
                 "updated": 0,
-                "teams_created": teams_created,
+                "teams_created": 0,
                 "note": "no new settled matches",
             }
 
@@ -92,6 +78,8 @@ def run(dry_run: bool = False) -> dict[str, Any]:
             ) = row
 
             try:
+                if home_team_id is None or away_team_id is None or home_team_id == away_team_id:
+                    raise ValueError("missing or conflicting Sporttery team mapping")
                 update_elo_ratings(
                     conn,
                     home_team_id=home_team_id,
@@ -116,7 +104,7 @@ def run(dry_run: bool = False) -> dict[str, Any]:
             "status": status,
             "updated": updated,
             "errors": errors,
-            "teams_created": teams_created,
+            "teams_created": 0,
             "total_matches_processed": len(matches),
             "error_samples": error_samples,
         }

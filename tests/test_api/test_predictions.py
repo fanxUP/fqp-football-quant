@@ -60,10 +60,11 @@ class TestPredictionsEndpoint:
 
         assert resp.status_code == 200
         sql = mock_cur.execute.call_args.args[0]
-        assert "m.sale_status = 'selling'" not in sql
-        assert "m.kickoff_time > timezone('Asia/Shanghai', NOW())" in sql
+        assert "m.sale_status = 'selling'" in sql
+        assert "m.kickoff_time > timezone('Asia/Shanghai', statement_timestamp())" in sql
         assert "mp.predict_time < m.kickoff_time" in sql
-        assert "m.sale_stop_time" not in sql
+        assert "m.sale_stop_time > timezone('Asia/Shanghai', statement_timestamp())" in sql
+        assert mock_cur.execute.call_args.args[1]["sales_open"] is True
         assert "mp.odds_snapshot_id IS NOT NULL" in sql
         assert "mp.feature_snapshot_id IS NOT NULL" in sql
         assert "mp.validation_status = 'valid'" in sql
@@ -82,7 +83,7 @@ class TestPredictionsEndpoint:
         normalized = " ".join(sql.split())
         assert (
             "(st.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai')::date "
-            "= timezone('Asia/Shanghai', NOW())::date"
+            "= timezone('Asia/Shanghai', statement_timestamp())::date"
         ) in normalized
         assert "st.ticket_status IN ('generated', 'activated', 'purchased')" in normalized
         assert "CASE WHEN sti.play_type IN ('spf', 'rqspf') THEN CASE sti.option_code" in normalized
@@ -631,7 +632,7 @@ class TestPredictionModelOverviewEndpoint:
 
         assert response.status_code == 200
         data = response.json()
-        assert data["catalogVersion"] == "2026-12-11"
+        assert data["catalogVersion"] == "2026-12-15"
         assert data["total"] == 8
         assert [item["code"] for item in data["models"]] == [
             "market_baseline",

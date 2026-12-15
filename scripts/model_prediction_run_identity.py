@@ -55,6 +55,15 @@ def content_sha256(value: Any) -> str:
     return hashlib.sha256(canonical_json_bytes(value)).hexdigest()
 
 
+def prediction_time_json(value: datetime | str) -> str:
+    """Match PostgreSQL's JSON encoding of the local prediction timestamp."""
+    timestamp = value if isinstance(value, datetime) else datetime.fromisoformat(value)
+    if timestamp.utcoffset() is not None:
+        raise ValueError("prediction time must be a local timestamp without an offset")
+    encoded = timestamp.isoformat()
+    return encoded.rstrip("0") if timestamp.microsecond else encoded
+
+
 def _is_sha256(value: Any) -> bool:
     return (
         isinstance(value, str)
@@ -325,11 +334,7 @@ def verify_prediction_group_output_manifest(
         label="prediction output manifest",
     )
     expected = sorted(str(option) for option in expected_options)
-    expected_predict_time = (
-        (predict_time.isoformat() if hasattr(predict_time, "isoformat") else str(predict_time))
-        if predict_time is not None
-        else None
-    )
+    expected_predict_time = prediction_time_json(predict_time) if predict_time is not None else None
     if (
         output_manifest.get("match_id") != match_id
         or output_manifest.get("model_version_id") != model_version_id

@@ -293,13 +293,17 @@ def store_odds_snapshots(
     match_id: int,
     market_id: int | None,
     snapshots: list[dict],
+    *,
+    commit: bool = True,
 ) -> dict[str, Any]:
-    """Insert odds snapshots (append-only, never overwrite).
+    """Append a complete write batch or roll it all back.
 
-    Each snapshot dict must have:
-      play_type, option_code, option_name, sp_value, snapshot_time
+    With commit=False, the caller commits the snapshots together with its capture
+    receipt. The connection must contain no unrelated pending writes.
     """
-    inserted, errors = 0, []
+    if conn.autocommit is True:
+        raise RuntimeError("Odds batch writes require a transaction")
+
     sql = """
         INSERT INTO official_odds_snapshots (
             match_id, market_id, snapshot_time, snapshot_label,
@@ -313,9 +317,11 @@ def store_odds_snapshots(
             %(raw_json)s, %(raw_hash)s, now()
         )
     """
-    with conn.cursor() as cur:
-        for snap in snapshots:
-            try:
+    option_code = None
+    try:
+        with conn.cursor() as cur:
+            for snap in snapshots:
+                option_code = snap.get("option_code")
                 raw = snap.get("raw_json", {})
                 cur.execute(
                     sql,
@@ -336,11 +342,13 @@ def store_odds_snapshots(
                         "raw_hash": _hash_raw(raw),
                     },
                 )
-                inserted += 1
-            except Exception as e:
-                errors.append({"option_code": snap.get("option_code"), "error": str(e)})
-    conn.commit()
-    return {"inserted": inserted, "errors": errors}
+        option_code = None
+        if commit:
+            conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        return {"inserted": 0, "errors": [{"option_code": option_code, "error": str(exc)}]}
+    return {"inserted": len(snapshots), "errors": []}
 
 
 # ---------------------------------------------------------------------------

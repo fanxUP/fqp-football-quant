@@ -16,6 +16,7 @@ import {
   PLAY_TYPES,
   createSlipItem,
   findMatchingOption,
+  selectionNotes,
   selectedMatchCount,
   selectionKey,
   toCalculateItems,
@@ -29,6 +30,7 @@ import { useLanguage } from '../app/LanguageContext';
 import '../features/betting-terminal/SportteryBettingTerminal.css';
 
 interface ConfirmationState {
+  real: boolean;
   ticketUid: string;
   calculation: CalculationResult;
   selections: BetSlipItem[];
@@ -38,6 +40,10 @@ interface ConfirmationState {
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof ApiError ? error.message : error instanceof Error ? error.message : fallback;
+}
+
+function initialDetailsOpen() {
+  return !window.matchMedia?.('(max-width: 760px)').matches;
 }
 
 function autoPassTypes(availablePassTypes: string[]): string[] {
@@ -51,6 +57,8 @@ function autoPassTypes(availablePassTypes: string[]): string[] {
 export default function BettingTerminalPage() {
   const { translate } = useLanguage();
   const toast = useToast();
+  const [requested] = useState(() => new URLSearchParams(window.location.hash.split('?')[1]).get('prediction'));
+  const [balance, setBalance] = useState<number | null>(null);
   const [matches, setMatches] = useState<BettingMatch[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -73,7 +81,7 @@ export default function BettingTerminalPage() {
   const [calculating, setCalculating] = useState(false);
   const [calculationWarning, setCalculationWarning] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [detailsOpen, setDetailsOpen] = useState(true);
+  const [detailsOpen, setDetailsOpen] = useState(initialDetailsOpen);
   const [activeMatchId, setActiveMatchId] = useState<number | null>(null);
   const [showRules, setShowRules] = useState(false);
   const [showFilter, setShowFilter] = useState(false);
@@ -82,6 +90,15 @@ export default function BettingTerminalPage() {
   const [confirmation, setConfirmation] = useState<ConfirmationState | null>(null);
   const calculateRequestRef = useRef(0);
   const matchRequestRef = useRef(0);
+
+  useEffect(() => {
+    let active = true;
+    setBalance(null);
+    api.simulator.bankroll.summary().then(data => {
+      if (active && Number.isFinite(data.current_balance)) setBalance(data.current_balance);
+    }).catch(() => { /* Submission still validates the balance on the server. */ });
+    return () => { active = false; };
+  }, [confirmation, loading]);
 
   const resetBetSlip = useCallback(() => {
     calculateRequestRef.current += 1;
@@ -92,7 +109,7 @@ export default function BettingTerminalPage() {
     setCalculation(null);
     setCalculating(false);
     setCalculationWarning('');
-    setDetailsOpen(true);
+    setDetailsOpen(initialDetailsOpen());
   }, []);
 
   const fetchMatches = useCallback(() => {
@@ -126,26 +143,29 @@ export default function BettingTerminalPage() {
 
   useEffect(() => {
     if (!timeMachineMode) return;
+    let active = true;
+    setTimeMachineMatches([]);
     setTimeMachineLoading(true);
     setTimeMachineError('');
-    api.betting.timeMachineDates()
-      .then((response) => {
-        const dates = response.dates || [];
-        setTimeMachineDates(dates);
-        setTimeMachineDate((current) => current || dates[0]?.businessDate || '');
-      })
-      .catch((error) => setTimeMachineError(errorMessage(error, translate('历史业务日加载失败'))))
-      .finally(() => setTimeMachineLoading(false));
-  }, [timeMachineMode]);
-
-  useEffect(() => {
-    if (!timeMachineMode || !timeMachineDate) return;
-    setTimeMachineLoading(true);
-    setTimeMachineError('');
-    api.betting.timeMachineMatches(timeMachineDate)
-      .then((response) => setTimeMachineMatches(response.matches || []))
-      .catch((error) => setTimeMachineError(errorMessage(error, translate('历史官方比赛加载失败'))))
-      .finally(() => setTimeMachineLoading(false));
+    async function loadHistorical() {
+      try {
+        if (!timeMachineDate) {
+          const { dates } = await api.betting.timeMachineDates();
+          if (!active) return;
+          setTimeMachineDates(dates);
+          setTimeMachineDate(dates[0]?.businessDate ?? '');
+        } else {
+          const response = await api.betting.timeMachineMatches(timeMachineDate);
+          if (active) setTimeMachineMatches(response.matches || []);
+        }
+      } catch (error) {
+        if (active) setTimeMachineError(errorMessage(error, translate('历史官方比赛加载失败')));
+      } finally {
+        if (active) setTimeMachineLoading(false);
+      }
+    }
+    void loadHistorical();
+    return () => { active = false; };
   }, [timeMachineDate, timeMachineMode, timeMachineRefreshToken]);
 
   useEffect(() => {
@@ -155,16 +175,22 @@ export default function BettingTerminalPage() {
   useEffect(() => {
     setRecommendationsLoading(true);
     setRecommendationsError('');
-    api.liveRecommendations({ limit: 12, min_ev: -1, min_confidence: 0 })
+    api.liveRecommendations({ limit: requested ? 500 : 12, min_ev: -1, min_confidence: 0 })
       .then((response) => setRecommendations(response.recommendations || []))
       .catch((error) => setRecommendationsError(errorMessage(error, translate('推荐投注加载失败'))))
       .finally(() => setRecommendationsLoading(false));
-  }, []);
+  }, [requested]);
 
+  const focused = recommendations.find(item => String(item.prediction_id) === requested);
+  const visibleRecommendations = focused
+    ? [focused, ...recommendations.filter(item => item !== focused)].slice(0, 12)
+    : recommendations.slice(0, 12);
   const activeMatches = timeMachineMode ? timeMachineMatches : matches;
   const activeMatch = activeMatches.find((match) => match.match_id === activeMatchId);
   const isResting = !timeMachineMode && salesWindow?.is_open === false;
-  const bettingClosed = !timeMachineMode && (isResting || loading || Boolean(loadError));
+  const bettingClosed = submitting || !!confirmation || (timeMachineMode
+    ? timeMachineLoading || !!timeMachineError || !timeMachineDate
+    : isResting || loading || !!loadError);
 
   const leagues = useMemo(
     () => [...new Set(activeMatches.map((match) => match.league_name).filter(Boolean))].sort(),
@@ -196,23 +222,22 @@ export default function BettingTerminalPage() {
   );
   const matchCount = useMemo(() => selectedMatchCount(selections), [selections]);
   const encodedPassTypes = selectedPassTypes.join(',');
-  const availableRecommendationIds = useMemo(() => {
-    const ids = new Set<number>();
-    if (bettingClosed) return ids;
-    recommendations.forEach((recommendation) => {
-      const playType = recommendation.play_type as SportteryPlayType;
-      if (!PLAY_TYPES.includes(playType)) return;
-      const match = activeMatches.find((item) => item.match_id === recommendation.match_id);
-      const market = match?.odds[playType];
-      const option = market
-        ? findMatchingOption(playType, market.options, recommendation.option_code)
-        : undefined;
-      if (match && market && option && (market.is_single_allowed || market.is_pass_allowed)) {
-        ids.add(recommendation.prediction_id);
+  const officialPicks = new Map<number, BetSlipItem>();
+  if (!bettingClosed && !timeMachineMode) {
+    for (const rec of visibleRecommendations) {
+      const play = rec.play_type as SportteryPlayType;
+      const match = matches.find(item => item.match_id === rec.match_id);
+      if (!match || !PLAY_TYPES.includes(play)) continue;
+      const market = match.odds[play];
+      if (!market || !(market.is_single_allowed || market.is_pass_allowed)) continue;
+      if (play === 'rqspf') {
+        const line = rec.option_name.match(/\(([+-]?\d+(?:\.\d+)?)\)$/)?.[1];
+        if (!line || Number(line) !== market.handicap) continue;
       }
-    });
-    return ids;
-  }, [activeMatches, bettingClosed, recommendations]);
+      const option = findMatchingOption(play, market.options, rec.option_code);
+      if (option && option.sp_value > 0) officialPicks.set(rec.prediction_id, createSlipItem(match, play, option));
+    }
+  }
 
   useEffect(() => {
     if (selections.length === 0) {
@@ -236,9 +261,11 @@ export default function BettingTerminalPage() {
     if (selectedPassTypes.length === 0 || selections.length === 0) {
       setCalculation(null);
       setCalculating(false);
-      setCalculationWarning(selections.length > 0 ? '请选择可用的过关方式' : '');
+      setCalculationWarning(!selections.length ? '' : availablePassTypes.length ? '请打开“核对票单”，选择每注的场数。'
+        : matchCount === 1 ? '这场不能单独计算，请再选一场支持过关的比赛。' : '当前选项无法组合，请检查过关条件。');
       return;
     }
+    setCalculation(null);
     setCalculating(true);
     setCalculationWarning('');
     api.bettingTerminal.calculate({ items: toCalculateItems(selections), pass_type: encodedPassTypes, multiple })
@@ -253,7 +280,7 @@ export default function BettingTerminalPage() {
       .finally(() => {
         if (requestId === calculateRequestRef.current) setCalculating(false);
       });
-  }, [encodedPassTypes, multiple, selections, selectedPassTypes.length]);
+  }, [availablePassTypes, encodedPassTypes, matchCount, multiple, selections, selectedPassTypes.length]);
 
   const toggleSelection = (match: BettingMatch, playType: SportteryPlayType, option: BettingOddsOption) => {
     if (bettingClosed) return;
@@ -269,20 +296,13 @@ export default function BettingTerminalPage() {
 
   const addRecommendation = (recommendation: LiveRecommendation) => {
     if (bettingClosed) return;
-    const playType = recommendation.play_type as SportteryPlayType;
-    const match = matches.find((item) => item.match_id === recommendation.match_id);
-    const market = PLAY_TYPES.includes(playType) ? match?.odds[playType] : undefined;
-    const option = market
-      ? findMatchingOption(playType, market.options, recommendation.option_code)
-      : undefined;
-    if (!match || !market || !option || (!market.is_single_allowed && !market.is_pass_allowed)) {
-      toast.warning('该推荐当前没有对应的官方可售选项，未加入投注器。');
-      return;
-    }
+    const pick = officialPicks.get(recommendation.prediction_id);
+    if (!pick) return;
     const nextItem: BetSlipItem = {
-      ...createSlipItem(match, playType, option),
+      ...pick,
       basis: {
         source: 'recommendation',
+        modelName: recommendation.model_name,
         modelProbability: recommendation.model_probability,
         marketProbability: recommendation.market_probability,
         edge: recommendation.edge,
@@ -322,28 +342,34 @@ export default function BettingTerminalPage() {
     resetBetSlip();
   };
 
-  const confirmTicket = async () => {
-    if (bettingClosed || selectedPassTypes.length === 0 || !calculation || calculation.total_cost > MAX_TICKET_COST || calculationWarning) return;
+  const confirmTicket = async (real = timeMachineMode) => {
+    if (bettingClosed || calculating || selectedPassTypes.length === 0 || !calculation || calculation.total_cost > MAX_TICKET_COST || calculationWarning) return;
+    if (real && !window.confirm(`仅限已在线下购买的彩票。请核对票面，这笔 ${calculation.total_cost.toFixed(2)} 元将计入实票盈亏。确认记录实票？`)) return;
     setSubmitting(true);
     try {
-      const result = timeMachineMode
-        ? await api.betting.createTimeMachineTicket({
+      const body = {
+        play_type: getTicketPlayType(selections),
+        pass_type: encodedPassTypes,
+        multiple,
+        items: toCalculateItems(selections),
+      };
+      let ticketUid: string;
+      if (timeMachineMode) {
+        const result = await api.betting.createTimeMachineTicket({
           business_date: timeMachineDate,
           pass_type: encodedPassTypes,
           multiple,
-          selections: selections.map((item) => ({
-            match_id: item.match_id, play_type: item.play_type, option_code: item.option_code,
-          })),
-        })
-        : await api.betting.createTicket({
-          source: 'real-user',
-          play_type: getTicketPlayType(selections),
-          pass_type: encodedPassTypes,
-          multiple,
-          items: toCalculateItems(selections),
+          selections: selections.map(({ match_id, play_type, option_code }) => ({ match_id, play_type, option_code })),
         });
-      setConfirmation({ ticketUid: result.ticketUid, calculation, selections: [...selections], passTypes: [...selectedPassTypes], multiple });
-      toast.success(timeMachineMode ? '历史彩票已补录，并已纳入我的盈亏。' : '投注已保存到我的彩票。');
+        ticketUid = result.ticketUid;
+      } else if (real) {
+        ticketUid = (await api.betting.createTicket({ ...body, source: 'real-user' })).ticketUid;
+      } else {
+        const { ticket } = await api.simulator.tickets.create({ ...body, notes: selectionNotes(selections) });
+        ticketUid = `simulator:${ticket.id}`;
+      }
+      setConfirmation({ real, ticketUid, calculation, selections: [...selections], passTypes: [...selectedPassTypes], multiple });
+      toast.success(real ? '已记录实票，计入实票盈亏。' : '已保存模拟票，仅扣除虚拟余额。');
     } catch (error) {
       toast.error(errorMessage(error, '投注保存失败'));
     } finally {
@@ -353,25 +379,26 @@ export default function BettingTerminalPage() {
 
   return (
     <div className="betting-terminal betting-desktop-workbench">
-      <div className="betting-workbench">
+      <div className="betting-workbench" inert={submitting || !!confirmation}>
         {timeMachineMode ? (
           <aside className="fqp-card time-machine-guide" aria-label={translate('时光机补录说明')}>
-            <h3>{translate('时光机补录')}</h3>
+            <h3>{translate('补录历史实票')}</h3>
             <p>{translate('使用体彩官方历史赔率。缺少停售时间时展示开球前快照，补录后请核对票面。')}</p>
           </aside>
         ) : (
           <RecommendationPanel
-            recommendations={recommendations}
+            recommendations={visibleRecommendations}
+            requested={requested}
             loading={recommendationsLoading}
             error={recommendationsError}
-            availableRecommendationIds={availableRecommendationIds}
+            officialPicks={officialPicks}
             onAdd={addRecommendation}
           />
         )}
 
         <section className="betting-market sporttery-widget-column" aria-label={translate('投注器')}>
           <div className="betting-slip-head betting-market-head">
-            <div><h3>{timeMachineMode ? translate('历史投注器') : translate('投注器')}</h3><span>{timeMachineMode ? translate('按官方历史赔率重新录入真实彩票') : translate('可手工选号，也可接收左侧推荐投注')}</span></div>
+            <div><h3>{timeMachineMode ? translate('历史投注器') : translate('投注器')}</h3><span>{timeMachineMode ? translate('按官方历史赔率重新录入真实彩票') : translate('可手工选择或加入模型预测。保存模拟票只扣虚拟余额。')}</span></div>
           </div>
           <section className="sporttery-terminal" role="region" aria-label={translate('竞彩足球模拟试玩投注器')}>
       <div className="sporttery-main">
@@ -382,16 +409,16 @@ export default function BettingTerminalPage() {
               type="button"
               className="sporttery-toolbar-action sporttery-time-machine-action"
               aria-pressed={timeMachineMode}
-              onClick={() => { resetBetSlip(); setTimeMachineMode((value) => !value); }}
+              onClick={() => { resetBetSlip(); setTimeMachineDate(''); setTimeMachineDates([]); setTimeMachineMode((value) => !value); }}
             >
-              <span aria-hidden="true">◷</span> {translate('时光机补录')}
+              <span aria-hidden="true">◷</span> {translate(timeMachineMode ? '返回模拟选号' : '补录历史实票')}
             </button>
             <button
               type="button"
               className="sporttery-toolbar-action"
               aria-label={translate('刷新赔率')}
               aria-busy={timeMachineMode ? timeMachineLoading : loading}
-              onClick={timeMachineMode ? () => setTimeMachineRefreshToken((value) => value + 1) : refresh}
+              onClick={timeMachineMode ? () => { resetBetSlip(); setTimeMachineRefreshToken((value) => value + 1); } : refresh}
             >
               <span className={timeMachineMode ? timeMachineLoading ? 'is-spinning' : '' : loading ? 'is-spinning' : ''} aria-hidden="true">↻</span> {translate('刷新')}
             </button>
@@ -420,6 +447,7 @@ export default function BettingTerminalPage() {
           calculating={calculating}
           submitting={submitting}
           warning={calculationWarning}
+          onRemove={removeSelection}
           detailsOpen={detailsOpen}
           onTogglePassType={(value) => {
             setPassTouched(true);
@@ -429,11 +457,14 @@ export default function BettingTerminalPage() {
           }}
           onMultiple={setMultiple}
           onToggleDetails={() => setDetailsOpen((current) => !current)}
-          onConfirm={confirmTicket}
+          historical={timeMachineMode}
+          balance={balance}
+          blocked={bettingClosed}
+          onConfirm={() => confirmTicket()}
         />
 
         {(timeMachineMode ? timeMachineLoading : loading) && <div className="sporttery-status" role="status">{timeMachineMode ? translate('正在读取历史官方比赛…') : translate('正在读取官方比赛与赔率…')}</div>}
-        {(timeMachineMode ? timeMachineError : loadError) && <div className="sporttery-status is-error" role="alert">{timeMachineMode ? timeMachineError : loadError}<button type="button" onClick={timeMachineMode ? () => setTimeMachineRefreshToken((value) => value + 1) : fetchMatches}>{translate('重试')}</button></div>}
+        {(timeMachineMode ? timeMachineError : loadError) && <div className="sporttery-status is-error" role="alert">{timeMachineMode ? timeMachineError : loadError}<button type="button" onClick={timeMachineMode ? () => { resetBetSlip(); setTimeMachineRefreshToken((value) => value + 1); } : fetchMatches}>{translate('重试')}</button></div>}
         {!loading && !loadError && isResting && (
           <div className="sporttery-status" role="status"><div>{salesWindow.message}</div><div>{translate('休市期间，赛程和赔率仅供查看，暂不可选号。')}</div></div>
         )}
@@ -473,14 +504,18 @@ export default function BettingTerminalPage() {
           submitting={submitting}
           warning={calculationWarning}
           onRemove={removeSelection}
-          onConfirm={confirmTicket}
+          onReal={() => confirmTicket(true)}
+          historical={timeMachineMode}
+          balance={balance}
+          blocked={bettingClosed}
+          onConfirm={() => confirmTicket()}
         />
       </div>
 
       {activeMatch && <AllGamesDialog match={activeMatch} selections={selections} onToggle={toggleSelection} onClose={() => setActiveMatchId(null)} bettingClosed={bettingClosed} />}
       {showRules && <RulesDialog onClose={() => setShowRules(false)} />}
       {showFilter && <FilterDialog leagues={leagues} league={league} singleOnly={singleOnly} onLeague={setLeague} onSingleOnly={setSingleOnly} onClose={() => setShowFilter(false)} />}
-      {confirmation && <ConfirmationDialog selections={confirmation.selections} passTypes={confirmation.passTypes} multiple={confirmation.multiple} betCount={confirmation.calculation.bet_count} stake={confirmation.calculation.total_cost} prize={confirmation.calculation.max_prize} ticketUid={confirmation.ticketUid} onClose={completeConfirmation} />}
+      {confirmation && <ConfirmationDialog real={confirmation.real} selections={confirmation.selections} passTypes={confirmation.passTypes} multiple={confirmation.multiple} betCount={confirmation.calculation.bet_count} stake={confirmation.calculation.total_cost} prize={confirmation.calculation.max_prize} ticketUid={confirmation.ticketUid} onClose={completeConfirmation} />}
     </div>
   );
 }

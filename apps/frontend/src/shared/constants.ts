@@ -248,24 +248,6 @@ export function agentLabel(code: string): string {
   return AGENT_LABELS[code] || code;
 }
 
-const AGENT_TYPE_LABELS: Record<string, string> = {
-  orchestrator: '任务编排', data: '数据维护', feature: '特征构建', model: '模型维护',
-  backtest: '回测评估', recommendation: '推荐生成', risk: '风险控制', review: '赛后复盘',
-  qa: '质量验证', devops: '运维部署', docs: '文档维护',
-};
-
-export function agentTypeLabel(code: string): string {
-  return AGENT_TYPE_LABELS[code] || code;
-}
-
-const PERMISSION_LEVEL_LABELS: Record<string, string> = {
-  P1: 'P1-只读', P2: 'P2-受限操作', P3_controlled: 'P3-受控执行',
-};
-
-export function permissionLevelLabel(code: string): string {
-  return PERMISSION_LEVEL_LABELS[code] || code;
-}
-
 export const REVIEW_STATUS_LABELS: Record<string, string> = {
   pending: '待审核',
   approved: '已批准',

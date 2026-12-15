@@ -37,6 +37,7 @@ from scripts.backtest_job_execution import (  # noqa: E402
     reconcile_backtest_job,
 )
 from scripts.business_time import business_today  # noqa: E402
+from scripts.model_signal_policy import INACTIVE_MODELS  # noqa: E402
 
 _LOG = logging.getLogger(__name__)
 
@@ -71,7 +72,7 @@ def _get_active_model_names(conn: Any) -> list[str]:
     """获取所有活跃模型的名称。"""
     with conn.cursor() as cur:
         cur.execute("SELECT model_name FROM model_versions WHERE is_active = true")
-        return [row[0] for row in cur.fetchall()]
+        return [row[0] for row in cur.fetchall() if row[0] not in INACTIVE_MODELS]
 
 
 def run_full_backtest(

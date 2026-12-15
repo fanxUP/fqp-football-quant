@@ -11,7 +11,7 @@
 .mr-panel label { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .mr-panel .mr-field { flex-direction: column; align-items: stretch; min-width: 0; }
 .mr-history { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); align-items: end; gap: 12px; margin-top: 14px; }
-.mr-modes, .mr-controls, .mr-nodes, .mr-read-status { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+.mr-modes, .mr-controls, .mr-read-status { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
 .mr-read-status { font-size: 13px; }
 .mr-read-status p { flex-basis: 100%; margin: 0; }
 .mr-layout { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 2fr); gap: 20px; }
@@ -25,28 +25,32 @@
 .mr-options button { overflow-wrap: anywhere; }
 .mr-fallbacks { border-top: 1px solid var(--fqp-border); }
 .mr-fallback > strong { display: block; margin: 0 12px 8px; overflow-wrap: anywhere; }
-.mr-agents { padding-inline-start: 24px; overflow-wrap: anywhere; }
 .mr-list small, .mr-list span { color: var(--fqp-text-muted); }
-.mr-legend { font-size: 13px; }
-.mr-canvas { height: clamp(320px, 38vw, 500px); background: var(--fqp-bg); border: 1px solid var(--fqp-border); border-radius: 10px; overflow: hidden; }
-.mr-panel .cc-scene-fallback { padding: 20px; min-height: 100px; background: var(--fqp-bg); border-radius: 10px; }
-.mr-panel .cc-scene-mode { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
-.mr-selection { margin-top: 12px; padding: 14px; border: 1px solid var(--fqp-accent); border-radius: 10px; overflow-wrap: anywhere; }
-.mr-selection p { margin-bottom: 0; }
 .mr-panel table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .mr-panel td, .mr-panel th { padding: 10px 6px; border-bottom: 1px solid var(--fqp-border); text-align: left; overflow-wrap: anywhere; }
 .mr-comparison { border-top: 1px solid var(--fqp-border); margin-top: 20px; }
 .mr-table-scroll { overflow: auto; }
 .mr-run-context { border: 1px solid var(--fqp-border); border-radius: 10px; background: var(--fqp-panel-2); margin-top: 18px; padding: 14px; min-width: 0; }
-.mr-run-context h3 { margin-top: 0; }
-.mr-context-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 10px; margin: 12px 0; }
-.mr-context-grid > div { min-width: 0; padding: 10px; border: 1px solid var(--fqp-border); border-radius: 8px; background: var(--fqp-panel); }
-.mr-context-grid dt { color: var(--fqp-text-muted); font-size: 13px; margin-bottom: 5px; }
-.mr-context-grid dd { margin: 0; color: var(--fqp-text); overflow-wrap: anywhere; }
-.mr-context-boundary { border-left: 3px solid var(--fqp-accent); padding-left: 10px; }
-@media (max-width: 850px) { .mr-layout { grid-template-columns: minmax(0,1fr); } .mr-panel { padding: 14px; } .mr-canvas { height: 340px; } }
+@media (max-width: 850px) { .mr-layout { grid-template-columns: minmax(0,1fr); } .mr-panel { padding: 14px; } }
 
 .mr-panel a { color: var(--fqp-text); text-decoration: underline; text-underline-offset: 4px; }
 .mr-panel a:focus-visible { outline: 2px solid var(--fqp-accent); outline-offset: 3px; }
 /* Keep the host grid within the available width so its existing metric tables scroll locally. */
 .models-page:has(> .mr-panel) { grid-template-columns: minmax(0, 1fr); }
+
+.mr-reading {
+  padding: 16px;
+  background: var(--fqp-panel-2);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.mr-reading h3 { margin: 12px 0 4px; }
+.mr-reading span, .mr-reading dt, .mr-reading p { color: var(--fqp-text-muted); font-size: 13px; }
+.mr-reading dl { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.mr-reading dd { margin: 4px 0 0; font-size: 22px; font-variant-numeric: tabular-nums; }
+.mr-reading p { margin: 8px 0 0; }
+.mr-run-context > summary { cursor: pointer; padding: 12px 0; line-height: 1.5; }
+.mr-run-context { padding-block: 2px; }
+@media (max-width: 850px) {
+  .mr-panel .mr-list { max-height: 40vh; overflow-y: auto; padding: 5px; }
+}

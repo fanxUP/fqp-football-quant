@@ -51,9 +51,9 @@ describe('bettingTickets', () => {
   it('labels owners and ticket kinds for the lottery ledger', () => {
     expect(ticketOwnerLabel('me')).toBe('我的彩票');
     expect(ticketOwnerLabel('agent')).toBe('智能代理的彩票');
-    expect(ticketKindLabel(ticket({ kind: 'real' }))).toBe('彩票');
-    expect(ticketKindLabel(ticket({ kind: 'simulation' }))).toBe('投注票');
-    expect(ticketKindLabel(ticket({ source: 'agent_recommendation' }))).toBe('智能代理推荐票');
+    expect(ticketKindLabel(ticket({ kind: 'real' }))).toBe('线下实票');
+    expect(ticketKindLabel(ticket({ kind: 'simulation' }))).toBe('个人模拟票');
+    expect(ticketKindLabel(ticket({ source: 'agent_recommendation' }))).toBe('AI 模拟票');
   });
 
   it('groups tickets by date newest first', () => {
@@ -81,12 +81,16 @@ describe('bettingTickets', () => {
     const lost = ticket({ status: 'settled', isWon: false, profitLoss: -10 });
     const pending = ticket({ status: 'pending', profitLoss: null });
 
+    expect(ticketOutcomeLabel({ ...won, profitLoss: -0.25 })).toBe('亏');
+    expect(ticketOutcomeLabel({ ...won, profitLoss: 0 })).toBe('持平');
+    expect(ticketOutcomeLabel({ ...won, profitLoss: null })).toBe('盈亏未知');
+    expect(ticketOutcomeLabel({ ...pending, status: 'cancelled' })).toBe('已取消');
     expect(ticketOutcome(won)).toBe('won');
     expect(ticketOutcome(lost)).toBe('lost');
     expect(ticketOutcome(pending)).toBe('pending');
-    expect(ticketOutcomeLabel(won)).toBe('赢');
-    expect(ticketOutcomeWatermark(lost)).toBe('输');
-    expect(ticketOutcomeLabel(pending)).toBe('未结算');
+    expect(ticketOutcomeLabel(won)).toBe('赚');
+    expect(ticketOutcomeWatermark(lost)).toBe('亏');
+    expect(ticketOutcomeLabel(pending)).toBe('待结算');
   });
 
   it('labels ticket sources for card metadata', () => {

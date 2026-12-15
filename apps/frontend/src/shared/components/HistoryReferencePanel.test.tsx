@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { Profiler } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { HistoryReference } from '../../core/types';
 import HistoryReferencePanel from './HistoryReferencePanel';
@@ -59,12 +60,30 @@ it('uses resolved odds timestamps despite false raw JSON flags', async () => {
   expect(screen.getByText('主 0 · 中 3.2 · 客 4')).toBeInTheDocument();
 });
 
-it('rejects a foreign pinned batch and retries without discarding current evidence', async () => {
-  render(<HistoryReferencePanel matchId={90} />); await screen.findByText('射正');
-  const other = fixture(); other.batch!.id = 4; mocks.history.mockResolvedValueOnce(other);
-  fireEvent.click(screen.getByRole('button', { name: '刷新历史参考' }));
+it('rejects a foreign batch on immediate refresh and retries with the pinned evidence', async () => {
+  const first = fixture();
+  mocks.history.mockResolvedValueOnce(first).mockResolvedValueOnce(fixture({ batch: { ...first.batch!, id: 4 } }));
+  let refreshed = false;
+  render(<Profiler id="history" onRender={() => {
+    // Click as soon as the first batch is committed, before passive effects run.
+    if (!refreshed && screen.queryByText('射正')) {
+      refreshed = true;
+      screen.getByRole('button', { name: '刷新历史参考' }).click();
+    }
+  }}><HistoryReferencePanel matchId={90} /></Profiler>);
+
   expect(await screen.findByRole('alert')).toHaveTextContent('历史参考与所选比赛、批次或分页不一致');
   expect(screen.getByText('射正')).toBeInTheDocument();
+  const query = { domain: 'match_stats', batch_id: 3, limit: 50, offset: 0 };
+  expect(mocks.history).toHaveBeenNthCalledWith(2, 90, query);
+
+  const updated = fixture();
+  updated.rows[0].value.stat_key = '控球率';
+  mocks.history.mockResolvedValueOnce(updated);
+  fireEvent.click(screen.getByRole('button', { name: '刷新历史参考' }));
+  expect(await screen.findByText('控球率')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(mocks.history).toHaveBeenNthCalledWith(3, 90, query);
 });
 
 it('ignores late old-match data and starts the next match without its batch', async () => {

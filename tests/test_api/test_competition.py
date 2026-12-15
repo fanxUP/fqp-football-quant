@@ -20,3 +20,9 @@ def test_decisions_endpoint_returns_recent_agent_decisions(monkeypatch):
         "decisions": expected,
         "total": 1,
     }
+
+
+def test_only_read_only_decision_history_remains():
+    assert [(route.path, route.methods) for route in competition.router.routes] == [
+        ("/api/competition/decisions", {"GET"})
+    ]

@@ -10,7 +10,7 @@ agents:
   - name: feature_agent
     type: feature
     permission_level: P3_controlled
-    description: 构建赛季、球队、球员、伤停、天气、战意、赛制博弈特征。
+    description: 归集官方赔率、球队历史、首发和伤停记录。
   - name: model_agent
     type: model
     permission_level: P3_controlled

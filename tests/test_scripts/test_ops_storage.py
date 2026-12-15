@@ -13,7 +13,7 @@ from scripts.ops_storage import (
 def test_health_snapshot_defaults_to_utc_audit_time():
     conn = MagicMock()
     cur = conn.cursor.return_value.__enter__.return_value
-    cur.fetchone.side_effect = [None, [7]]
+    cur.fetchone.return_value = [7]
 
     with patch(
         "scripts.ops_storage.utc_now_iso",
@@ -22,7 +22,9 @@ def test_health_snapshot_defaults_to_utc_audit_time():
         result = store_health_snapshot(conn, {"snapshot_date": "2026-07-22"})
 
     assert result == 7
-    insert_params = cur.execute.call_args_list[1].args[1]
+    cur.execute.assert_called_once()
+    sql, insert_params = cur.execute.call_args.args
+    assert "ON CONFLICT (snapshot_date) DO UPDATE" in sql
     assert insert_params["snapshot_time"] == "2026-07-22T10:30:00"
 
 

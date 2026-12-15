@@ -92,62 +92,14 @@ def test_detail_route_returns_404_and_rejects_invalid_ids(client):
         assert client.get("/api/ai-jobs/nope").status_code == 422
 
 
-def test_overview_route_limit_validation_and_metadata(client):
-    overview = {"agents": [], "jobs": [], "tasks": [], "observed_at": "2026-10-08T00:00:00Z"}
-    with (
-        patch("apps.backend.src.routers.agents.get_db", return_value=MagicMock()),
-        patch(
-            "apps.backend.src.routers.agents._execution_overview", return_value=overview
-        ) as query,
-    ):
-        response = client.get("/api/agent-execution-overview?limit=100")
-        assert response.status_code == 200
-        assert response.json()["limit"] == 100
-        assert response.json()["observed_at"] == overview["observed_at"]
-        assert client.get("/api/agent-execution-overview?limit=201").status_code == 422
-        assert client.get("/api/agent-execution-overview?limit=0").status_code == 422
-        assert query.call_count == 1
-
-
-@pytest.mark.parametrize("path", ["/api/agent-execution-overview", "/api/ai-jobs/9"])
-def test_new_routes_require_authentication(monkeypatch, path):
+def test_detail_requires_authentication(monkeypatch):
     from fastapi.testclient import TestClient
 
     from apps.backend.src.app import create_app
 
     monkeypatch.setenv("FQP_AUTH_MODE", "session")
     with TestClient(create_app()) as authenticated_client:
-        assert authenticated_client.get(path).status_code == 401
-
-
-def test_overview_drops_raw_logs_and_payloads():
-    from apps.backend.src.services.execution_evidence import get_execution_overview
-
-    row = {
-        "id": 1,
-        "job_code": "model_prediction",
-        "job_name": "模型预测",
-        "owner_agent": "model_agent",
-        "status": "running",
-        "started_at": None,
-        "finished_at": None,
-        "retry_count": 0,
-        "error_message": "secret",
-        "input_refs": {"api_key": "secret"},
-    }
-    with (
-        patch("apps.backend.src.services.execution_evidence.list_agents", return_value=[]),
-        patch("apps.backend.src.services.execution_evidence.list_agent_tasks", return_value=[]),
-        patch("apps.backend.src.services.execution_evidence.list_job_runs", return_value=[row]),
-        patch(
-            "apps.backend.src.services.execution_evidence.get_scheduler_status",
-            return_value={"running": False, "pid": "secret"},
-        ),
-    ):
-        data = get_execution_overview(MagicMock(), limit=100)
-    assert data["jobs"][0]["status"] == "running"
-    assert "secret" not in str(data)
-    assert data["scheduler"] == {"running": False, "heartbeat_at": None}
+        assert authenticated_client.get("/api/ai-jobs/9").status_code == 401
 
 
 def test_unbounded_numbers_and_nested_payloads_are_not_exported():

@@ -22,7 +22,7 @@ describe('AutomaticReportArchivePanel', () => {
     expect(await screen.findByText('自动赛后报告')).toBeInTheDocument();
     expect(screen.getByText('复盘结论')).toBeInTheDocument();
     expect(screen.getByText('模型输出仅供人工核验')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '前往智能工作台核验' })).toHaveAttribute('href', '#/agent-workspace');
+    expect(screen.getByRole('link', { name: '前往AI 分析助手核验' })).toHaveAttribute('href', '#/agent-workspace');
     expect(apiMocks.archive).toHaveBeenCalledWith('post_daily', '2026-08-09');
   });
 
@@ -47,7 +47,7 @@ describe('AutomaticReportArchivePanel', () => {
     await screen.findByRole('alert'); fireEvent.click(screen.getByRole('button',{name:'刷新自动报告归档'}));
     await screen.findByText('复盘结论'); apiMocks.archive.mockRejectedValueOnce(new Error('网络失败'));
     fireEvent.click(screen.getByRole('button',{name:'刷新自动报告归档'}));
-    expect(await screen.findByRole('alert')).toHaveTextContent('保留本查询上次成功数据');
+    expect(await screen.findByRole('alert')).toHaveTextContent('仍显示上次的结果，可能已过时');
     expect(screen.getByText('复盘结论')).toBeInTheDocument();
   });
   it('clears old-period text when new period fails', async () => {
@@ -80,4 +80,31 @@ describe('AutomaticReportArchivePanel', () => {
     expect(screen.getByText('复盘结论')).toBeInTheDocument();
   });
 
+  it('优先显示盈亏和核验项目，保留依据、核验备注和原文', async () => {
+    const response = '## 一、已确认事实\n记录 3 场\n## 二、模型与市场\n样本有限\n## 三、结果与盈亏\n实票净亏 12 元\n## 四、异常与证据缺口\n缺一场赔率\n## 五、待人工核验\n核对结算日';
+    apiMocks.archive.mockResolvedValueOnce({ task: {
+      id: 42, response, prompt: '材料因长度限制已截断。', reviewedAt: '2026-08-10T10:00:00Z', reviewNote: '已对照票单',
+      sourceType: 'post_weekly', sourceRef: '2026-08-03',
+    } });
+    render(<AutomaticReportArchivePanel sourceType="post_weekly" sourceRef="2026-08-03" />);
+    expect(await screen.findByText('实票净亏 12 元')).toBeVisible();
+    expect(screen.getByText('核对结算日')).toBeVisible();
+    expect(screen.getByText(/已对照票单/)).toBeVisible();
+    expect(screen.getByText(/只提供了部分材料/)).toBeVisible();
+    expect(screen.getByText('记录 3 场')).not.toBeVisible();
+    fireEvent.click(screen.getByText('本期有哪些记录'));
+    expect(screen.getByText('记录 3 场')).toBeVisible();
+    fireEvent.click(screen.getByText('查看 AI 报告原文'));
+    expect(screen.getByText(/## 一、已确认事实/).textContent).toBe(response);
+    expect(apiMocks.archive).toHaveBeenCalledTimes(1);
+  });
+
+  it('残缺报告完整保留原文，内容只作为文字显示', async () => {
+    const response = '## 一、已确认事实\n<img src="example">\n## 二、模型与市场';
+    apiMocks.archive.mockResolvedValueOnce({ task: { id: 22, response } });
+    render(<AutomaticReportArchivePanel sourceType="post_daily" sourceRef="2026-08-09" />);
+    expect((await screen.findByText(/<img/)).textContent).toBe(response);
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(screen.queryByText('本期赚了还是亏了')).not.toBeInTheDocument();
+  });
 });

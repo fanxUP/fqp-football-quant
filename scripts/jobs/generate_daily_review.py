@@ -11,10 +11,6 @@ from typing import Any
 
 from apps.backend.src.db import get_db
 from apps.backend.src.services.match_review import build_match_review_cards
-from apps.backend.src.services.report_automation import (
-    maybe_generate_post_match_report,
-    retry_completed_report_interpretation,
-)
 from apps.backend.src.services.report_snapshot import build_daily_report_snapshot
 from scripts.agents.task_queue import finish_tracked_job, start_tracked_job
 from scripts.business_time import business_yesterday
@@ -26,7 +22,6 @@ from scripts.jobs.report_generation import (
 from scripts.prediction_statistics import canonical_prediction_rows_ctes
 from scripts.real_ticket_storage import upsert_daily_review
 from scripts.review_generator import daily_summary
-from scripts.upset.reports import generate_report
 
 DAILY_RECOMMENDED_MATCH_COUNT_SQL = f"""
     WITH RECURSIVE review_matches AS MATERIALIZED (
@@ -49,15 +44,17 @@ def _yesterday(now: datetime | None = None) -> str:
 def _settlement_totals(rows: list[tuple]) -> dict[str, dict[str, float]]:
     """Aggregate settlement P&L using weighted ROI instead of averaging ticket ROI."""
     totals = {
-        "simulation": {"prize": 0.0, "profit_loss": 0.0, "roi": 0.0},
-        "real": {"prize": 0.0, "profit_loss": 0.0, "roi": 0.0},
+        "simulation": {"stake": 0.0, "loss": 0.0, "prize": 0.0, "profit_loss": 0.0, "roi": 0.0},
+        "real": {"stake": 0.0, "loss": 0.0, "prize": 0.0, "profit_loss": 0.0, "roi": 0.0},
     }
-    for source, stake, prize, profit_loss, _average_roi in rows:
+    for source, stake, prize, profit_loss, worst in rows:
         if source not in totals:
             continue
         stake_value = float(stake or 0)
         profit_value = float(profit_loss or 0)
         totals[source] = {
+            "stake": stake_value,
+            "loss": float(worst or 0),
             "prize": float(prize or 0),
             "profit_loss": profit_value,
             "roi": profit_value / stake_value if stake_value > 0 else 0.0,
@@ -79,12 +76,6 @@ def _run_impl(review_date: str | None = None, dry_run: bool = False) -> dict[str
             report_type="daily",
             period_key=date,
         ):
-            retry_completed_report_interpretation(
-                conn,
-                source_type="post_daily",
-                source_ref=date,
-                title=f"自动赛后日报：{date}",
-            )
             return {
                 "status": "skipped",
                 "review_date": date,
@@ -126,7 +117,7 @@ def _run_impl(review_date: str | None = None, dry_run: bool = False) -> dict[str
             )
             analyzable_count = cur.fetchone()[0] or 0
 
-        # 3. Count recommended matches (have predictions)
+        # 3. Count matches with valid predictions (legacy column name)
         with conn.cursor() as cur:
             cur.execute(
                 DAILY_RECOMMENDED_MATCH_COUNT_SQL,
@@ -147,32 +138,14 @@ def _run_impl(review_date: str | None = None, dry_run: bool = False) -> dict[str
         # 5. Count real tickets purchased on this date
         with conn.cursor() as cur:
             cur.execute(
-                """SELECT COUNT(*) FROM real_tickets
+                """SELECT COUNT(*), COALESCE(SUM(total_amount), 0) FROM real_tickets
                    WHERE (purchase_time AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai')::date = %s""",
                 (date,),
             )
-            real_ticket_count = cur.fetchone()[0] or 0
+            real_ticket_count, amount = cur.fetchone()
+            actual_stake = float(amount)
 
-        # 6. Get suggested stakes (sum of simulation tickets)
-        with conn.cursor() as cur:
-            cur.execute(
-                """SELECT COALESCE(SUM(suggested_stake), 0) FROM simulation_tickets
-                   WHERE (created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai')::date = %s
-                     AND ticket_status IN ('generated', 'activated', 'settled')""",
-                (date,),
-            )
-            suggested_stake = float(cur.fetchone()[0] or 0)
-
-        # 7. Get actual stakes (sum of real tickets)
-        with conn.cursor() as cur:
-            cur.execute(
-                """SELECT COALESCE(SUM(total_amount), 0) FROM real_tickets
-                   WHERE (purchase_time AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai')::date = %s""",
-                (date,),
-            )
-            actual_stake = float(cur.fetchone()[0] or 0)
-
-        # 8. Get settlement P&L for the date
+        # 6. Get settlement P&L for the date
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -180,7 +153,7 @@ def _run_impl(review_date: str | None = None, dry_run: bool = False) -> dict[str
                        COALESCE(SUM(stake_amount), 0),
                        COALESCE(SUM(prize_amount), 0),
                        COALESCE(SUM(profit_loss), 0),
-                       AVG(roi)
+                       LEAST(MIN(profit_loss), 0)
                 FROM ticket_settlements
                 WHERE (settle_time AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai')::date = %s
                 GROUP BY ticket_source
@@ -199,66 +172,7 @@ def _run_impl(review_date: str | None = None, dry_run: bool = False) -> dict[str
         real_pl = real["profit_loss"]
         real_roi = real["roi"]
 
-        # 9. Budget usage rate (daily budget = 500)
-        budget_usage_rate = actual_stake / 500.0 if actual_stake > 0 else 0.0
-
-        # 10. Max single ticket loss
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT COALESCE(MIN(profit_loss), 0)
-                FROM ticket_settlements
-                WHERE (settle_time AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai')::date = %s
-                """,
-                (date,),
-            )
-            max_loss = float(cur.fetchone()[0] or 0)
-
-        # 11. User deviation rate
-        if suggested_stake > 0:
-            deviation_rate = abs(actual_stake - suggested_stake) / suggested_stake
-        else:
-            deviation_rate = 0.0
-
-        # 12. Get top error types for the date
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT error_type, COUNT(*) AS cnt
-                FROM prediction_error_analysis pea
-                JOIN official_matches m ON m.id = pea.match_id
-                WHERE m.business_date = %s
-                GROUP BY error_type
-                ORDER BY cnt DESC
-                LIMIT 3
-                """,
-                (date,),
-            )
-            error_rows = cur.fetchall()
-        top_errors = ", ".join(f"{r[0]}×{r[1]}" for r in error_rows) if error_rows else ""
-
-        # 13. Generate summary text
-        summary = daily_summary(
-            {
-                "review_date": date,
-                "official_match_count": official_count,
-                "analyzable_match_count": analyzable_count,
-                "recommended_match_count": recommended_count,
-                "simulation_ticket_count": sim_ticket_count,
-                "real_ticket_count": real_ticket_count,
-                "suggested_stake": suggested_stake,
-                "actual_stake": actual_stake,
-                "simulation_profit_loss": sim_pl,
-                "real_profit_loss": real_pl,
-                "simulation_roi": sim_roi,
-                "real_roi": real_roi,
-                "budget_usage_rate": budget_usage_rate,
-                "deviation_rate": deviation_rate,
-                "top_error_types": top_errors,
-            }
-        )
-
-        # 14. Upsert daily review
+        max_loss = real["loss"]
         review_payload = {
             "review_date": date,
             "official_match_count": official_count,
@@ -266,7 +180,6 @@ def _run_impl(review_date: str | None = None, dry_run: bool = False) -> dict[str
             "recommended_match_count": recommended_count,
             "simulation_ticket_count": sim_ticket_count,
             "real_ticket_count": real_ticket_count,
-            "suggested_stake": suggested_stake,
             "actual_stake": actual_stake,
             "simulation_prize": sim_prize,
             "real_prize": real_prize,
@@ -274,19 +187,10 @@ def _run_impl(review_date: str | None = None, dry_run: bool = False) -> dict[str
             "real_profit_loss": real_pl,
             "simulation_roi": sim_roi,
             "real_roi": real_roi,
-            "budget_usage_rate": budget_usage_rate,
             "max_single_ticket_loss": max_loss,
-            "max_single_match_exposure": 0,
-            "summary_text": summary,
-            "next_day_adjustment": "",
         }
+        summary = review_payload["summary_text"] = daily_summary(review_payload)
         review_id = upsert_daily_review(conn, review_payload)
-        upset_report = generate_report(
-            conn,
-            report_type="daily",
-            start=date,
-            end=date,
-        )
         source_snapshot = build_daily_report_snapshot(
             review={
                 "reviewId": review_id,
@@ -296,7 +200,7 @@ def _run_impl(review_date: str | None = None, dry_run: bool = False) -> dict[str
                 "recommendedMatchCount": recommended_count,
                 "simulationTicketCount": sim_ticket_count,
                 "realTicketCount": real_ticket_count,
-                "suggestedStake": suggested_stake,
+                "settledStake": real["stake"],
                 "actualStake": actual_stake,
                 "simulationPrize": sim_prize,
                 "realPrize": real_prize,
@@ -304,11 +208,9 @@ def _run_impl(review_date: str | None = None, dry_run: bool = False) -> dict[str
                 "realProfitLoss": real_pl,
                 "simulationRoi": sim_roi,
                 "realRoi": real_roi,
-                "budgetUsageRate": budget_usage_rate,
                 "maxSingleTicketLoss": max_loss,
                 "summary": summary,
             },
-            upset_report=upset_report,
             match_cards=build_match_review_cards(conn, date),
         )
         upsert_report_generation_run(
@@ -317,13 +219,6 @@ def _run_impl(review_date: str | None = None, dry_run: bool = False) -> dict[str
             period_key=date,
             status="completed",
             readiness=readiness,
-            snapshot=source_snapshot,
-        )
-        maybe_generate_post_match_report(
-            conn,
-            source_type="post_daily",
-            source_ref=date,
-            title=f"自动赛后日报：{date}",
             snapshot=source_snapshot,
         )
 
@@ -335,7 +230,6 @@ def _run_impl(review_date: str | None = None, dry_run: bool = False) -> dict[str
         "simulation_ticket_count": sim_ticket_count,
         "real_ticket_count": real_ticket_count,
         "summary": summary,
-        "upset_report": upset_report,
     }
 
 

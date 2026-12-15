@@ -118,10 +118,11 @@ def test_due_collector_fetches_once_and_records_complete_offered_play():
     client.get_uniform_match_calculator.assert_called_once_with()
     store_cutoff.assert_called_once_with(connection, candidate.match_id, source_match)
     store_odds.assert_called_once()
+    assert store_odds.call_args.kwargs["commit"] is False
     stored_snapshots = store_odds.call_args.kwargs["snapshots"]
     assert all(
         snapshot["raw_json"]["_collector_timezone"] == "Asia/Shanghai"
         for snapshot in stored_snapshots
     )
     finish_batch.assert_called_once_with(connection, 99, "complete", ("spf",), 3, None)
-    update_health.assert_called_once_with(connection, "sporttery", "odds", "ok", 0)
+    update_health.assert_called_once_with(connection, "sporttery", "odds", "ok", 0, None)

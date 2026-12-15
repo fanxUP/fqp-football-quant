@@ -1,84 +1,63 @@
 from unittest.mock import MagicMock, patch
 
-from scripts.features.build_injury_impact import build_injury_features
-from scripts.features.build_lineup_strength import build_lineup_features
-from scripts.features.build_motivation_score import build_motivation_features
-from scripts.features.build_tournament_incentive import build_tournament_incentive_features
+import pytest
+
+from scripts.jobs import run_feature_snapshot_build as job
 
 
-def test_injury_coverage_requires_actual_source_rows_not_only_team_ids():
+@pytest.mark.parametrize(
+    "report, coverage",
+    [
+        (None, 0),
+        ({"injured_players_count": 0}, 0),
+        (
+            {"injured_players_count": 0, "suspended_players_count": 0, "doubtful_players_count": 0},
+            0.5,
+        ),
+        (
+            {"injured_players_count": 1, "suspended_players_count": 0, "doubtful_players_count": 0},
+            0.5,
+        ),
+    ],
+)
+def test_report_coverage_does_not_imply_key_player_status(report, coverage):
     with (
-        patch(
-            "scripts.features.build_injury_impact.get_injuries_for_match",
-            side_effect=[[], []],
-        ),
-        patch(
-            "scripts.features.build_injury_impact.get_injury_observation_for_match",
-            side_effect=[None, None],
-        ),
+        patch.object(job, "get_injury_observation_for_match", side_effect=[report, None]),
+        patch.object(job, "get_lineup_for_match", return_value=None),
     ):
-        result = build_injury_features(MagicMock(), 7, 11, 12)
-
-    assert result["home_absence_impact_score"] is None
-    assert result["away_absence_impact_score"] is None
-    assert result["has_injury_data"] is False
-    assert result["covered_team_count"] == 0
+        assert job._player_facts(MagicMock(), 7, 11, 12) == ({}, 0, coverage)
 
 
-def test_injury_coverage_accepts_fresh_zero_absence_observations_for_both_teams():
+def test_partial_lineup_preserves_confirmation_without_legacy_scores_or_invented_away_data():
+    conn = MagicMock()
     with (
-        patch(
-            "scripts.features.build_injury_impact.get_injuries_for_match",
-            side_effect=[[], []],
+        patch.object(
+            job,
+            "get_lineup_for_match",
+            side_effect=[
+                dict(lineup_type="confirmed", lineup_strength_score=50, rotation_risk_score=5),
+                None,
+            ],
         ),
-        patch(
-            "scripts.features.build_injury_impact.get_injury_observation_for_match",
-            side_effect=[{"injured_players_count": 0}, {"injured_players_count": 0}],
+        patch.object(
+            job, "get_injury_observation_for_match", side_effect=[RuntimeError("read failed"), None]
         ),
     ):
-        result = build_injury_features(MagicMock(), 7, 11, 12)
-
-    assert result["home_absence_impact_score"] == 0
-    assert result["away_absence_impact_score"] == 0
-    assert result["absence_impact_diff"] == 0
-    assert result["has_injury_data"] is True
-    assert result["covered_team_count"] == 2
+        assert job._player_facts(conn, 7, 11, 12) == ({"home_lineup_confirmed": True}, 0.5, 0)
+    conn.rollback.assert_called_once()
 
 
-def test_lineup_coverage_is_partial_until_both_teams_have_rows():
-    with patch(
-        "scripts.features.build_lineup_strength.get_lineup_for_match",
-        side_effect=[{"lineup_type": "confirmed"}, None],
-    ):
-        result = build_lineup_features(MagicMock(), 7, 11, 12)
-
-    assert result["has_lineup_data"] is False
-    assert result["covered_team_count"] == 1
-
-
-def test_motivation_defaults_are_not_reported_as_source_backed_without_standings():
-    with (
-        patch(
-            "scripts.features.build_motivation_score.get_latest_standings",
-            return_value=[],
-        ),
-        patch("scripts.features.build_motivation_score.store_team_motivation_snapshot"),
-    ):
-        result = build_motivation_features(MagicMock(), 7, 11, 12, 99)
-
-    assert result["home_motivation_score"] is None
-    assert result["away_motivation_score"] is None
-    assert result["has_motivation_data"] is False
-    assert result["used_default_estimate"] is True
-
-
-def test_tournament_defaults_are_not_emitted_without_motivation_evidence():
-    with patch(
-        "scripts.features.build_tournament_incentive.get_motivation_for_match",
-        return_value=[],
-    ):
-        result = build_tournament_incentive_features(MagicMock(), 7, 11, 12)
-
-    assert result["home_tanking_risk_score"] is None
-    assert result["away_tanking_risk_score"] is None
-    assert result["has_tournament_incentive_data"] is False
+@pytest.mark.parametrize(
+    "metadata", [None, {}, {"coverage_complete": False}, {"coverage_complete": "true"}]
+)
+def test_legacy_or_partial_empty_queries_do_not_count_as_complete(metadata):
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value.fetchone.return_value = (
+        0,
+        0,
+        0,
+        0.95,
+        None,
+        metadata,
+    )
+    assert job.get_injury_observation_for_match(conn, 7, 11) is None

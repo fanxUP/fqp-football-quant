@@ -9,12 +9,12 @@ from __future__ import annotations
 from typing import Any
 
 from apps.backend.src.db import get_db
+from scripts.team_registry import resolve_team_alias, store_verified_alias
 
 # ── Manual mapping: Chinese name → API-Football English name ──
 # These are derived from comparing our official_matches data against
 # API-Football /teams responses.
 MANUAL_ALIASES: dict[str, list[str]] = {
-    # 新闻检索常用国际名称；与体彩中文名共同进入可审计别名表。
     "巴黎圣日尔曼": ["Paris Saint-Germain", "Paris Saint Germain", "PSG"],
     "阿斯顿维拉": ["Aston Villa", "Aston Villa FC"],
     "普拉滕斯": ["Platense", "Club Atletico Platense", "Club Atlético Platense"],
@@ -135,55 +135,17 @@ def run(dry_run: bool = False) -> dict[str, Any]:
 
     with get_db() as conn:
         for cn_name, en_names in MANUAL_ALIASES.items():
-            # Find internal team by Chinese name
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT t.id, t.team_name_cn
-                    FROM teams t
-                    JOIN team_aliases ta ON ta.team_id = t.id
-                    WHERE ta.alias_name = %(cn)s
-                      AND ta.source_name = 'sporttery'
-                    LIMIT 1
-                    """,
-                    {"cn": cn_name},
-                )
-                row = cur.fetchone()
-
-            if not row:
-                print(f"[seed_aliases] WARNING: no internal team for '{cn_name}', skipping")
+            team_id = resolve_team_alias(conn, cn_name, source_name="sporttery").resolved_id
+            if team_id is None:
                 continue
-
-            team_id = row[0]
             teams_matched += 1
-
-            # Add each English alias
-            for en_name in en_names:
-                try:
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            """
-                            INSERT INTO team_aliases (
-                                team_id, source_name, alias_name, language,
-                                confidence, is_verified
-                            )
-                            VALUES (%(tid)s, 'apifootball', %(alias)s, 'en', 1.0, true)
-                            ON CONFLICT (source_name, alias_name) DO UPDATE SET
-                                team_id = EXCLUDED.team_id,
-                                language = EXCLUDED.language,
-                                confidence = EXCLUDED.confidence,
-                                is_verified = EXCLUDED.is_verified
-                            RETURNING id, (xmax = 0) AS is_inserted
-                            """,
-                            {"tid": team_id, "alias": en_name},
-                        )
-                        alias_row = cur.fetchone()
-                        if alias_row and alias_row[1]:
-                            aliases_added += 1
-                        elif alias_row:
-                            aliases_updated += 1
-                except Exception as e:
-                    print(f"[seed_aliases] error adding '{en_name}' for '{cn_name}': {e}")
+            if dry_run:
+                continue
+            with conn.cursor() as cur:
+                for en_name in en_names:
+                    added, updated = store_verified_alias(cur, team_id, "apifootball", en_name)
+                    aliases_added += added
+                    aliases_updated += updated
 
         if not dry_run:
             conn.commit()

@@ -147,7 +147,7 @@ describe('MatchDetailDrawer section reads', () => {
     await screen.findByText('比赛近况');
     mocks.detailSection.mockRejectedValueOnce(new Error('刷新失败'));
     fireEvent.click(screen.getByRole('button', { name: '刷新赛况' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('保留本查询上次成功数据');
+    expect(await screen.findByRole('alert')).toHaveTextContent('仍显示上次的结果，可能已过时');
     expect(screen.getByText('比赛近况')).toBeInTheDocument();
   });
 

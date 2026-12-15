@@ -13,7 +13,79 @@ from scripts.result_codes import (
     total_goals_result_sql,
 )
 
-_PERFORMANCE_HISTORY_SQL = f"""
+_HISTORY_AGGREGATES_SQL = """
+    ordered_picks AS (
+        SELECT *, ROW_NUMBER() OVER (
+            PARTITION BY play_type, model_name
+            ORDER BY business_date DESC, match_id DESC, original_play DESC
+        ) AS recency
+        FROM evaluation_scopes
+    ),
+    scope_summaries AS (
+        SELECT
+            play_type,
+            model_name,
+            COUNT(*) AS total_samples,
+            COUNT(DISTINCT business_date) AS settled_dates,
+            MIN(business_date) AS first_date,
+            MAX(business_date) AS last_date,
+            SUM(is_correct) AS total_hits,
+            SUM(is_correct) FILTER (WHERE recency <= %(preceding)s + 1) AS recent_hits,
+            SUM(is_correct) FILTER (
+                WHERE recency BETWEEN %(preceding)s + 2 AND 2 * (%(preceding)s + 1)
+            ) AS previous_hits
+        FROM ordered_picks
+        GROUP BY play_type, model_name
+    ),
+    rolling_scores AS (
+        SELECT
+            match_id,
+            business_date,
+            model_name,
+            play_type,
+            original_play,
+            AVG(is_correct::numeric) OVER (
+                PARTITION BY play_type, model_name
+                ORDER BY business_date, match_id, original_play
+                ROWS BETWEEN %(preceding)s PRECEDING AND CURRENT ROW
+            ) AS hit_rate,
+            COUNT(*) OVER (
+                PARTITION BY play_type, model_name
+                ORDER BY business_date, match_id, original_play
+                ROWS BETWEEN %(preceding)s PRECEDING AND CURRENT ROW
+            ) AS sample_size
+        FROM evaluation_scopes
+    ),
+    daily_points AS (
+        SELECT DISTINCT ON (play_type, model_name, business_date)
+            business_date,
+            play_type,
+            model_name,
+            hit_rate,
+            sample_size
+        FROM rolling_scores
+        ORDER BY play_type, model_name, business_date, match_id DESC, original_play DESC
+    )
+    SELECT
+        daily_points.business_date,
+        daily_points.play_type,
+        daily_points.model_name,
+        daily_points.hit_rate,
+        daily_points.sample_size,
+        scope_summaries.total_samples,
+        scope_summaries.settled_dates,
+        scope_summaries.first_date,
+        scope_summaries.last_date,
+        scope_summaries.total_hits,
+        scope_summaries.recent_hits,
+        scope_summaries.previous_hits
+    FROM daily_points
+    JOIN scope_summaries USING (play_type, model_name)
+    ORDER BY daily_points.play_type, daily_points.business_date, daily_points.model_name
+"""
+
+_PERFORMANCE_HISTORY_SQL = (
+    f"""
     WITH RECURSIVE settled_matches AS MATERIALIZED (
         SELECT
             m.id AS match_id,
@@ -129,12 +201,12 @@ _PERFORMANCE_HISTORY_SQL = f"""
             rp.play_type,
             rp.option_code,
             {
-    rqspf_result_sql(
-        "rp.full_home_goals",
-        "rp.full_away_goals",
-        "COALESCE(bound_rq.handicap, legacy_rq.handicap)",
-    )
-} AS actual_option
+        rqspf_result_sql(
+            "rp.full_home_goals",
+            "rp.full_away_goals",
+            "COALESCE(bound_rq.handicap, legacy_rq.handicap)",
+        )
+    } AS actual_option
         FROM ranked_predictions rp
         {prediction_handicap_quote_join_sql("rp")}
         WHERE rp.choice_rank = 1
@@ -161,7 +233,7 @@ _PERFORMANCE_HISTORY_SQL = f"""
             business_date,
             model_name,
             play_type,
-            is_correct
+            is_correct, play_type AS original_play
         FROM scored_picks
         UNION ALL
         SELECT
@@ -169,129 +241,30 @@ _PERFORMANCE_HISTORY_SQL = f"""
             business_date,
             model_name,
             'all' AS play_type,
-            is_correct
+            is_correct, play_type AS original_play
         FROM scored_picks
     ),
-    scope_summaries AS (
-        SELECT
-            play_type,
-            model_name,
-            COUNT(*) AS total_samples,
-            COUNT(DISTINCT business_date) AS settled_dates,
-            MIN(business_date) AS first_date,
-            MAX(business_date) AS last_date
-        FROM evaluation_scopes
-        GROUP BY play_type, model_name
-    ),
-    rolling_scores AS (
-        SELECT
-            match_id,
-            business_date,
-            model_name,
-            play_type,
-            AVG(is_correct::numeric) OVER (
-                PARTITION BY play_type, model_name
-                ORDER BY business_date, match_id
-                ROWS BETWEEN %(preceding)s PRECEDING AND CURRENT ROW
-            ) AS hit_rate,
-            COUNT(*) OVER (
-                PARTITION BY play_type, model_name
-                ORDER BY business_date, match_id
-                ROWS BETWEEN %(preceding)s PRECEDING AND CURRENT ROW
-            ) AS sample_size
-        FROM evaluation_scopes
-    ),
-    daily_points AS (
-        SELECT DISTINCT ON (play_type, model_name, business_date)
-            business_date,
-            play_type,
-            model_name,
-            hit_rate,
-            sample_size
-        FROM rolling_scores
-        ORDER BY play_type, model_name, business_date, match_id DESC
-    )
-    SELECT
-        daily_points.business_date,
-        daily_points.play_type,
-        daily_points.model_name,
-        daily_points.hit_rate,
-        daily_points.sample_size,
-        scope_summaries.total_samples,
-        scope_summaries.settled_dates,
-        scope_summaries.first_date,
-        scope_summaries.last_date
-    FROM daily_points
-    JOIN scope_summaries USING (play_type, model_name)
-    ORDER BY daily_points.play_type, daily_points.business_date, daily_points.model_name
 """
+    + _HISTORY_AGGREGATES_SQL
+)
 
-_PERFORMANCE_HISTORY_FROM_SCORED_PICKS_SQL = """
+_PERFORMANCE_HISTORY_FROM_SCORED_PICKS_SQL = (
+    """
     WITH scoped_picks AS MATERIALIZED (
         SELECT match_id, business_date, model_name, play_type, is_correct
         FROM model_performance_scored_picks
         WHERE business_date >= CURRENT_DATE - %(days)s
     ),
     evaluation_scopes AS (
-        SELECT match_id, business_date, model_name, play_type, is_correct
+        SELECT match_id, business_date, model_name, play_type, is_correct, play_type AS original_play
         FROM scoped_picks
         UNION ALL
-        SELECT match_id, business_date, model_name, 'all' AS play_type, is_correct
+        SELECT match_id, business_date, model_name, 'all' AS play_type, is_correct, play_type AS original_play
         FROM scoped_picks
     ),
-    scope_summaries AS (
-        SELECT
-            play_type,
-            model_name,
-            COUNT(*) AS total_samples,
-            COUNT(DISTINCT business_date) AS settled_dates,
-            MIN(business_date) AS first_date,
-            MAX(business_date) AS last_date
-        FROM evaluation_scopes
-        GROUP BY play_type, model_name
-    ),
-    rolling_scores AS (
-        SELECT
-            match_id,
-            business_date,
-            model_name,
-            play_type,
-            AVG(is_correct::numeric) OVER (
-                PARTITION BY play_type, model_name
-                ORDER BY business_date, match_id
-                ROWS BETWEEN %(preceding)s PRECEDING AND CURRENT ROW
-            ) AS hit_rate,
-            COUNT(*) OVER (
-                PARTITION BY play_type, model_name
-                ORDER BY business_date, match_id
-                ROWS BETWEEN %(preceding)s PRECEDING AND CURRENT ROW
-            ) AS sample_size
-        FROM evaluation_scopes
-    ),
-    daily_points AS (
-        SELECT DISTINCT ON (play_type, model_name, business_date)
-            business_date,
-            play_type,
-            model_name,
-            hit_rate,
-            sample_size
-        FROM rolling_scores
-        ORDER BY play_type, model_name, business_date, match_id DESC
-    )
-    SELECT
-        daily_points.business_date,
-        daily_points.play_type,
-        daily_points.model_name,
-        daily_points.hit_rate,
-        daily_points.sample_size,
-        scope_summaries.total_samples,
-        scope_summaries.settled_dates,
-        scope_summaries.first_date,
-        scope_summaries.last_date
-    FROM daily_points
-    JOIN scope_summaries USING (play_type, model_name)
-    ORDER BY daily_points.play_type, daily_points.business_date, daily_points.model_name
 """
+    + _HISTORY_AGGREGATES_SQL
+)
 
 
 # Reuse the exact prediction normalization/ranking/scoring CTEs from the
@@ -584,6 +557,9 @@ def _history_payload(rows: list[tuple[Any, ...]], *, window: int, days: int) -> 
             "play_type": row[1],
             "model_name": row[2],
             "total_samples": int(row[5]),
+            "total_hits": int(row[9]),
+            "recent_hits": int(row[10]) if row[5] >= window else None,
+            "previous_hits": int(row[11]) if row[5] >= 2 * window and row[1] != "all" else None,
             "settled_dates": int(row[6]),
             "first_date": _iso_date(row[7]),
             "last_date": _iso_date(row[8]),

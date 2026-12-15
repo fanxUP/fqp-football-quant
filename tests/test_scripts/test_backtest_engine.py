@@ -1,10 +1,6 @@
-import math
-import random
 from dataclasses import replace
-from datetime import UTC, date, datetime, time, timedelta
-from types import SimpleNamespace
+from datetime import date
 from unittest.mock import MagicMock, patch
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -12,18 +8,8 @@ from scripts.backtest_engine import (
     BacktestConfig,
     BacktestEngine,
     BetRecord,
-    ResearchEvaluationConfig,
-    ResearchMatch,
-    _research_fixed_window_brier_bound,
-    _research_paired_metric_comparison,
-    _research_source_snapshot,
-    build_research_time_splits,
-    compare_prediction_replay_reports,
-    evaluate_research_reconstruction,
-    load_research_matches,
     run_backtest_from_config,
 )
-from scripts.training_manifest import CandidateMatch, ResultLabelObservation
 
 
 @pytest.mark.parametrize(
@@ -315,962 +301,6 @@ def test_backtest_run_is_marked_failed_when_execution_crashes() -> None:
     conn.rollback.assert_called_once()
 
 
-def _research_rows() -> list[ResearchMatch]:
-    rows: list[ResearchMatch] = []
-    fixtures = ((1, 2), (2, 3), (3, 1))
-    first_date = date(2025, 1, 1)
-    match_id = 1
-    for day_index in range(30):
-        business_date = first_date + timedelta(days=day_index)
-        for fixture_index, (home_team_id, away_team_id) in enumerate(fixtures):
-            kickoff = datetime.combine(business_date, time(20, 0))
-            prediction_lead = 30 if day_index == 29 and fixture_index == 1 else 60
-            prediction_as_of = kickoff - timedelta(minutes=prediction_lead)
-            candidate = CandidateMatch(
-                match_id=match_id,
-                result_id=match_id + 1000,
-                kickoff_at=kickoff,
-                home_team_id=home_team_id,
-                away_team_id=away_team_id,
-                home_goals=(day_index + fixture_index) % 3,
-                away_goals=(day_index * 2 + fixture_index) % 2,
-                match_status="Settled",
-                official_publish_time=(
-                    datetime.combine(date(2025, 1, 16), time.min)
-                    if day_index == 14 and fixture_index == 0
-                    else kickoff + timedelta(hours=3)
-                ),
-                label_observations=(
-                    ResultLabelObservation(
-                        revision_id=match_id + 5000,
-                        result_id=match_id + 1000,
-                        fact_status="value",
-                        home_goals=(day_index + fixture_index) % 3,
-                        away_goals=(day_index * 2 + fixture_index) % 2,
-                        published_at=(
-                            datetime.combine(date(2025, 1, 16), time.min)
-                            if day_index == 14 and fixture_index == 0
-                            else kickoff + timedelta(hours=3)
-                        )
-                        .replace(tzinfo=ZoneInfo("Asia/Shanghai"))
-                        .astimezone(UTC),
-                        first_acquired_at=(
-                            (
-                                datetime.combine(date(2025, 1, 16), time.min)
-                                if day_index == 14 and fixture_index == 0
-                                else kickoff + timedelta(hours=3)
-                            )
-                            .replace(tzinfo=ZoneInfo("Asia/Shanghai"))
-                            .astimezone(UTC)
-                            + timedelta(minutes=5)
-                        ),
-                        available_at=(
-                            (
-                                datetime.combine(date(2025, 1, 16), time.min)
-                                if day_index == 14 and fixture_index == 0
-                                else kickoff + timedelta(hours=3)
-                            )
-                            .replace(tzinfo=ZoneInfo("Asia/Shanghai"))
-                            .astimezone(UTC)
-                            + timedelta(minutes=10)
-                        ),
-                    ),
-                ),
-            )
-            snapshot_at = prediction_as_of - timedelta(minutes=10)
-            odds = {"3": 2.1, "1": 3.2, "0": 3.7}
-            snapshot_times = {option: snapshot_at for option in odds}
-            if day_index == 27 and fixture_index == 0:
-                snapshot_times = {
-                    option: prediction_as_of + timedelta(minutes=1) for option in odds
-                }
-            if day_index == 28 and fixture_index == 0:
-                odds = {"3": 2.1, "1": 3.2}
-                snapshot_times = {option: snapshot_at for option in odds}
-            rows.append(
-                ResearchMatch(
-                    candidate=candidate,
-                    business_date=business_date,
-                    prediction_as_of=prediction_as_of,
-                    odds_by_option=odds,
-                    odds_snapshot_times=snapshot_times,
-                    odds_snapshot_ids={option: match_id * 10 + i for i, option in enumerate(odds)},
-                    competition_season_id=20252026,
-                    result_status=("pending" if day_index == 9 and fixture_index == 0 else "final"),
-                )
-            )
-            match_id += 1
-    return rows
-
-
-def test_research_paired_metric_comparison_is_date_blocked_and_reproducible() -> None:
-    rows = []
-    deltas = tuple(-0.1 - (index % 3) / 100 for index in range(30))
-    for index, delta in enumerate(deltas):
-        model_brier = 0.2 + index / 100
-        rows.append(
-            {
-                "match_id": index + 1,
-                "business_date": (date(2025, 1, 1) + timedelta(days=index)).isoformat(),
-                "metrics": {
-                    "model": {
-                        "brier_score": model_brier,
-                        "log_loss": 0.8 + index / 100,
-                        "rps": 0.3 + index / 100,
-                    },
-                    "market_baseline": {
-                        "brier_score": model_brier - delta,
-                        "log_loss": 0.9 + index / 100,
-                        "rps": 0.4 + index / 100,
-                    },
-                },
-            }
-        )
-
-    comparison = _research_paired_metric_comparison(rows)
-    reversed_comparison = _research_paired_metric_comparison(list(reversed(rows)))
-
-    assert comparison == reversed_comparison
-    assert comparison["status"] == "descriptive_only"
-    assert comparison["sample_count"] == 30
-    assert comparison["business_date_cluster_count"] == 30
-    assert comparison["decision_eligible"] is False
-    assert comparison["promotion_eligible"] is False
-    assert comparison["serial_dependence_accounted_for"] is False
-    assert comparison["method"] == "paired_mean_by_business_date/v1"
-    assert comparison["interval_status"] == "not_computed_serial_dependence_not_modeled"
-    assert comparison["serial_dependence_accounted_for"] is False
-    assert "bootstrap_seed_sha256" not in comparison
-    brier = comparison["metrics"]["brier_score"]
-    assert brier["mean_delta"] == pytest.approx(sum(deltas) / len(deltas))
-    assert "descriptive_bootstrap_lower" not in brier
-    assert "descriptive_bootstrap_upper" not in brier
-
-
-def test_research_paired_metric_comparison_never_promotes_from_date_count() -> None:
-    rows = []
-    for index, business_date in enumerate(("2025-01-01", "2025-01-02", "2025-01-03")):
-        rows.append(
-            {
-                "match_id": index + 1,
-                "business_date": business_date,
-                "metrics": {
-                    "model": {"brier_score": 0.1, "log_loss": 0.2, "rps": 0.3},
-                    "market_baseline": {
-                        "brier_score": 0.2,
-                        "log_loss": 0.3,
-                        "rps": 0.4,
-                    },
-                },
-            }
-        )
-
-    comparison = _research_paired_metric_comparison(rows)
-
-    assert comparison["status"] == "descriptive_only"
-    assert comparison["decision_eligible"] is False
-    assert comparison["promotion_eligible"] is False
-    assert comparison["business_date_cluster_count"] == 3
-    assert comparison["interval_status"] == "not_computed_serial_dependence_not_modeled"
-    assert "descriptive_bootstrap_lower" not in comparison["metrics"]["brier_score"]
-
-
-def test_research_paired_metric_comparison_does_not_infer_interval_from_one_date() -> None:
-    row = {
-        "match_id": 1,
-        "business_date": "2025-01-01",
-        "metrics": {
-            "model": {"brier_score": 0.1, "log_loss": 0.2, "rps": 0.3},
-            "market_baseline": {"brier_score": 0.2, "log_loss": 0.3, "rps": 0.4},
-        },
-    }
-
-    comparison = _research_paired_metric_comparison([row])
-
-    assert comparison["status"] == "insufficient_date_clusters"
-    assert comparison["sample_count"] == 1
-    assert comparison["business_date_cluster_count"] == 1
-    assert comparison["promotion_eligible"] is False
-    assert comparison["metrics"]["brier_score"]["mean_delta"] == pytest.approx(-0.1)
-    assert comparison["interval_status"] == "not_computed_serial_dependence_not_modeled"
-    assert "descriptive_bootstrap_lower" not in comparison["metrics"]["brier_score"]
-    assert "descriptive_bootstrap_upper" not in comparison["metrics"]["brier_score"]
-
-
-def test_research_paired_metric_comparison_requires_a_predeclared_fixed_window_for_bound():
-    rows = []
-    for index in range(20):
-        rows.append(
-            {
-                "match_id": index + 1,
-                "business_date": (date(2025, 1, 1) + timedelta(days=index // 2)).isoformat(),
-                "metrics": {
-                    "model": {"brier_score": 0.4, "log_loss": 0.2, "rps": 0.3},
-                    "market_baseline": {
-                        "brier_score": 0.5,
-                        "log_loss": 0.3,
-                        "rps": 0.4,
-                    },
-                },
-            }
-        )
-
-    exploratory = _research_paired_metric_comparison(rows)
-    fixed_window = _research_paired_metric_comparison(rows, predeclared_window=True)
-
-    assert exploratory["fixed_horizon_brier_bound"]["status"] == (
-        "not_computed_window_not_predeclared"
-    )
-    bound = fixed_window["fixed_horizon_brier_bound"]
-    assert bound["status"] == "computed_fixed_horizon"
-    assert bound["method"] == "date_cluster_azuma_hoeffding/v1"
-    assert bound["sample_count"] == 20
-    assert bound["date_cluster_count"] == 10
-    assert bound["effective_date_cluster_count"] == pytest.approx(10)
-    assert bound["mean_delta"] == pytest.approx(-0.1)
-    expected_radius = 4 * math.sqrt(math.log(2 / 0.05) / (2 * 10))
-    assert bound["radius"] == pytest.approx(expected_radius)
-    assert bound["lower"] == pytest.approx(-0.1 - expected_radius)
-    assert bound["upper"] == pytest.approx(-0.1 + expected_radius)
-    assert bound["decision_eligible"] is False
-    assert bound["promotion_eligible"] is False
-
-
-def test_fixed_window_brier_bound_targets_match_weighted_daily_conditional_mean():
-    rows = [
-        (date(2025, 1, 1), 2.0),
-        (date(2025, 1, 2), -1.0),
-        (date(2025, 1, 2), -1.0),
-        (date(2025, 1, 2), -1.0),
-    ]
-
-    bound = _research_fixed_window_brier_bound(rows)
-
-    assert bound["sample_count"] == 4
-    assert bound["date_cluster_count"] == 2
-    assert bound["mean_delta"] == pytest.approx(-0.25)
-    assert bound["target"] == (
-        "match_weighted_mean_date_conditional_expected_brier_delta_in_fixed_window"
-    )
-
-
-def test_date_cluster_azuma_hoeffding_bound_covers_correlated_synthetic_sequence():
-    rng = random.Random(20261111)
-    n = 100
-    rho = 0.6
-    covered = 0
-    repetitions = 500
-
-    for _ in range(repetitions):
-        rows = []
-        conditional_means = []
-        previous = None
-        for index in range(n):
-            if previous is None:
-                state = 1 if rng.random() < 0.5 else -1
-                conditional_mean = 0.0
-            else:
-                conditional_mean = rho * previous
-                state = previous if rng.random() < 0.8 else -previous
-            rows.append((date(2025, 1, 1) + timedelta(days=index), 2 * state))
-            conditional_means.append(2 * conditional_mean)
-            previous = state
-
-        bound = _research_fixed_window_brier_bound(rows, alpha=0.05)
-        target = math.fsum(conditional_means) / n
-        covered += bound["lower"] <= target <= bound["upper"]
-
-    assert covered / repetitions >= 0.95
-
-
-def test_research_paired_metric_comparison_reports_empty_input_without_interval() -> None:
-    comparison = _research_paired_metric_comparison([])
-
-    assert comparison["status"] == "no_paired_observations"
-    assert comparison["sample_count"] == 0
-    assert comparison["business_date_cluster_count"] == 0
-    assert comparison["decision_eligible"] is False
-    assert comparison["promotion_eligible"] is False
-    assert comparison["metrics"]["brier_score"]["mean_delta"] is None
-    assert comparison["interval_status"] == "not_computed_serial_dependence_not_modeled"
-    assert "descriptive_bootstrap_lower" not in comparison["metrics"]["brier_score"]
-    assert "descriptive_bootstrap_upper" not in comparison["metrics"]["brier_score"]
-
-
-def test_research_paired_metric_comparison_rejects_duplicate_match_ids() -> None:
-    row = {
-        "match_id": 1,
-        "business_date": "2025-01-01",
-        "metrics": {
-            "model": {"brier_score": 0.1, "log_loss": 0.2, "rps": 0.3},
-            "market_baseline": {"brier_score": 0.2, "log_loss": 0.3, "rps": 0.4},
-        },
-    }
-
-    with pytest.raises(ValueError, match="unique match IDs"):
-        _research_paired_metric_comparison([row, row])
-
-
-def test_research_paired_metric_comparison_requires_explicit_business_date() -> None:
-    row = {
-        "match_id": 1,
-        "business_date": datetime(2025, 1, 1, tzinfo=UTC),
-        "metrics": {
-            "model": {"brier_score": 0.1, "log_loss": 0.2, "rps": 0.3},
-            "market_baseline": {"brier_score": 0.2, "log_loss": 0.3, "rps": 0.4},
-        },
-    }
-
-    with pytest.raises(ValueError, match="ISO business date"):
-        _research_paired_metric_comparison([row])
-
-
-def _replay_report(run_id: str, model_version_id: int, rows: list[dict]) -> dict:
-    return {
-        "schema_version": "fqp.model-time-split-evaluation/v1",
-        "evaluation_mode": "prediction_replay",
-        "prediction_run_id": run_id,
-        "prediction_run_manifest_sha256": f"{model_version_id:064x}",
-        "model_manifest_sha256": f"{model_version_id + 1:064x}",
-        "input_manifest_sha256": f"{model_version_id + 2:064x}",
-        "replay_observed_at": "2026-01-02T00:00:00+00:00",
-        "official_prediction_writes": 0,
-        "predictions": [
-            {
-                "match_id": row["match_id"],
-                "model_version_id": model_version_id,
-                "model_name": row.get(
-                    "model_name",
-                    "dynamic_team_poisson_shadow" if model_version_id == 501 else "formal_model",
-                ),
-                "model_is_active": row.get("model_is_active", model_version_id != 501),
-                "competition_season_id": row.get("competition_season_id", 20262027),
-                "play_type": "spf",
-                "business_date": row.get("business_date", "2026-01-01"),
-                "predict_time": row.get("predict_time", "2026-01-01T18:00:00"),
-                "result_id": row.get("result_id", 100 + row["match_id"]),
-                "actual_result": row.get("actual_result", "3"),
-                "output_sha256": f"{row['match_id']:064x}",
-                "artifact_identity": {
-                    "model_name": "dynamic_team_poisson_shadow"
-                    if model_version_id == 501
-                    else "formal_model",
-                    "identity_sha256": f"{model_version_id + 3:064x}",
-                    "provenance_status": "complete",
-                },
-                "odds_snapshot_ids": row.get("odds_snapshot_ids", {"3": 11, "1": 12, "0": 13}),
-                "odds_snapshot_times": row.get(
-                    "odds_snapshot_times",
-                    {option: "2026-01-01T17:50:00" for option in ("3", "1", "0")},
-                ),
-                "model_probabilities": {"3": 0.5, "1": 0.3, "0": 0.2},
-                "market_probabilities": {"3": 0.4, "1": 0.35, "0": 0.25},
-                "metrics": {
-                    "model": {"brier_score": 0.2, "log_loss": 0.8, "rps": 0.1},
-                    "market_baseline": {
-                        "brier_score": 0.3,
-                        "log_loss": 0.9,
-                        "rps": 0.2,
-                    },
-                },
-            }
-            for row in rows
-        ],
-    }
-
-
-def test_replay_pairs_only_matching_time_result_and_market():
-    challenger = _replay_report(
-        "candidate-run",
-        501,
-        [
-            {"match_id": 1},
-            {"match_id": 2},
-            {"match_id": 3},
-            {"match_id": 4},
-        ],
-    )
-    incumbent = _replay_report(
-        "incumbent-run",
-        10,
-        [
-            {"match_id": 1},
-            {"match_id": 2, "predict_time": "2026-01-01T18:01:00"},
-            {"match_id": 3, "odds_snapshot_ids": {"3": 21, "1": 22, "0": 23}},
-            {"match_id": 4, "result_id": 999},
-        ],
-    )
-
-    report = compare_prediction_replay_reports(
-        challenger,
-        incumbent,
-        incumbent_model_version_id=10,
-    )
-
-    assert report["evaluation_mode"] == "paired_prediction_replay"
-    assert report["paired_match_ids"] == [1]
-    assert report["sample_count"] == 1
-    assert report["official_prediction_writes"] == 0
-    assert report["decision_eligible"] is False
-    assert report["promotion_eligible"] is False
-    assert (
-        report["metrics"]["paired_challenger_incumbent"]["metrics"]["brier_score"]["mean_delta"]
-        == 0.0
-    )
-    assert {row["reason"] for row in report["excluded"]} == {
-        "prediction_as_of_mismatch",
-        "market_snapshot_mismatch",
-        "result_identity_mismatch",
-    }
-
-
-def test_replay_pair_requires_model_id_for_multi_model_incumbent():
-    challenger = _replay_report("candidate-run", 501, [{"match_id": 1}])
-    incumbent = _replay_report("incumbent-run", 10, [{"match_id": 1}])
-    incumbent["predictions"].append({**incumbent["predictions"][0], "model_version_id": 11})
-
-    with pytest.raises(ValueError, match="incumbent_model_version_id"):
-        compare_prediction_replay_reports(challenger, incumbent)
-
-
-def test_prediction_replay_pair_rejects_duplicate_match_rows() -> None:
-    challenger = _replay_report("candidate-run", 501, [{"match_id": 1}, {"match_id": 1}])
-    incumbent = _replay_report("incumbent-run", 10, [{"match_id": 1}])
-
-    with pytest.raises(ValueError, match="duplicate match IDs"):
-        compare_prediction_replay_reports(
-            challenger,
-            incumbent,
-            incumbent_model_version_id=10,
-        )
-
-
-def test_prediction_replay_pair_can_require_active_incumbent_attestation() -> None:
-    challenger = _replay_report("candidate-run", 501, [{"match_id": 1}])
-    incumbent = _replay_report("incumbent-run", 10, [{"match_id": 1, "model_is_active": False}])
-
-    with pytest.raises(ValueError, match="does not attest an active model"):
-        compare_prediction_replay_reports(
-            challenger,
-            incumbent,
-            incumbent_model_version_id=10,
-            require_active_incumbent=True,
-        )
-
-
-def test_prediction_replay_pair_excludes_missing_or_cross_season_identity() -> None:
-    challenger = _replay_report("candidate-run", 501, [{"match_id": 1}, {"match_id": 2}])
-    incumbent = _replay_report(
-        "incumbent-run",
-        10,
-        [
-            {"match_id": 1, "competition_season_id": None},
-            {"match_id": 2, "competition_season_id": 20252026},
-        ],
-    )
-
-    report = compare_prediction_replay_reports(
-        challenger,
-        incumbent,
-        incumbent_model_version_id=10,
-    )
-
-    assert report["sample_count"] == 0
-    assert {item["reason"] for item in report["excluded"]} == {
-        "season_identity_missing",
-        "competition_season_mismatch",
-    }
-
-
-def test_prediction_replay_pair_requires_timestamped_source_attestation() -> None:
-    challenger = _replay_report("candidate-run", 501, [{"match_id": 1}])
-    incumbent = _replay_report("incumbent-run", 10, [{"match_id": 1}])
-    incumbent.pop("replay_observed_at")
-
-    with pytest.raises(ValueError, match="replay_observed_at"):
-        compare_prediction_replay_reports(
-            challenger,
-            incumbent,
-            incumbent_model_version_id=10,
-            require_active_incumbent=True,
-        )
-
-
-def test_research_splits_keep_business_dates_whole_and_reserve_latest_holdout() -> None:
-    rows = _research_rows()
-
-    splits = build_research_time_splits(
-        rows,
-        ResearchEvaluationConfig(fold_count=2, test_window_days=5, holdout_days=5),
-    )
-
-    assert len(splits) == 3
-    folds, holdout = splits[:-1], splits[-1]
-    assert [(fold.test_start, fold.test_end) for fold in folds] == [
-        (date(2025, 1, 16), date(2025, 1, 20)),
-        (date(2025, 1, 21), date(2025, 1, 25)),
-    ]
-    assert (holdout.test_start, holdout.test_end) == (
-        date(2025, 1, 26),
-        date(2025, 1, 30),
-    )
-    assert holdout.final_holdout is False
-    assert folds[0].test_end < folds[1].test_start < holdout.test_start
-
-
-def test_predeclared_absolute_final_window_does_not_move_with_later_results() -> None:
-    rows = _research_rows()
-    config = ResearchEvaluationConfig(
-        fold_count=2,
-        test_window_days=5,
-        holdout_days=5,
-        predeclared_final_window_start=date(2025, 1, 26),
-        predeclared_final_window_end=date(2025, 1, 30),
-    )
-
-    expected = build_research_time_splits(rows, config)
-    later_result = SimpleNamespace(business_date=date(2025, 2, 5), result_status="final")
-    actual = build_research_time_splits([*rows, later_result], config)
-
-    assert actual == expected
-    assert actual[-1].final_holdout is True
-    assert (actual[-1].test_start, actual[-1].test_end) == (
-        date(2025, 1, 26),
-        date(2025, 1, 30),
-    )
-
-
-def test_predeclared_final_window_requires_valid_absolute_boundaries() -> None:
-    rows = _research_rows()
-
-    with pytest.raises(ValueError, match="both start and end dates"):
-        build_research_time_splits(
-            rows,
-            ResearchEvaluationConfig(
-                fold_count=2,
-                test_window_days=5,
-                holdout_days=5,
-                predeclared_final_window_start=date(2025, 1, 26),
-            ),
-        )
-
-    with pytest.raises(ValueError, match="length must equal holdout_days"):
-        build_research_time_splits(
-            rows,
-            ResearchEvaluationConfig(
-                fold_count=2,
-                test_window_days=5,
-                holdout_days=5,
-                predeclared_final_window_start=date(2025, 1, 25),
-                predeclared_final_window_end=date(2025, 1, 30),
-            ),
-        )
-
-
-def test_predeclared_final_window_rejects_unresolved_results() -> None:
-    rows = _research_rows()
-    config = ResearchEvaluationConfig(
-        fold_count=2,
-        test_window_days=5,
-        holdout_days=5,
-        predeclared_final_window_start=date(2025, 1, 26),
-        predeclared_final_window_end=date(2025, 1, 30),
-    )
-
-    with pytest.raises(ValueError, match="contains unresolved results"):
-        build_research_time_splits(
-            [
-                *rows,
-                SimpleNamespace(business_date=date(2025, 1, 28), result_status="pending"),
-            ],
-            config,
-        )
-
-
-@pytest.mark.parametrize(
-    "missing_field",
-    ("home_goals", "result_id", "label_observations"),
-)
-def test_predeclared_final_window_rejects_terminal_status_without_complete_result_evidence(
-    missing_field: str,
-) -> None:
-    rows = _research_rows()
-    config = ResearchEvaluationConfig(
-        fold_count=2,
-        test_window_days=5,
-        holdout_days=5,
-        predeclared_final_window_start=date(2025, 1, 26),
-        predeclared_final_window_end=date(2025, 1, 30),
-    )
-    target_index = 25 * 3
-    target = rows[target_index]
-    if missing_field == "label_observations":
-        candidate = replace(target.candidate, label_observations=())
-    else:
-        candidate = replace(target.candidate, **{missing_field: None})
-    rows[target_index] = replace(target, candidate=candidate, result_status="confirmed")
-
-    with pytest.raises(ValueError, match="contains unresolved results"):
-        build_research_time_splits(rows, config)
-
-
-def test_predeclared_final_window_accepts_database_json_receipt_mappings() -> None:
-    rows = _research_rows()
-    config = ResearchEvaluationConfig(
-        fold_count=2,
-        test_window_days=5,
-        holdout_days=5,
-        predeclared_final_window_start=date(2025, 1, 26),
-        predeclared_final_window_end=date(2025, 1, 30),
-    )
-    target_index = 25 * 3
-    target = rows[target_index]
-    observation = target.candidate.label_observations[0]
-    rows[target_index] = replace(
-        target,
-        candidate=replace(
-            target.candidate,
-            label_observations=(
-                {
-                    "revision_id": observation.revision_id,
-                    "result_id": observation.result_id,
-                    "fact_status": observation.fact_status,
-                    "home_goals": observation.home_goals,
-                    "away_goals": observation.away_goals,
-                    "published_at": observation.published_at.isoformat(),
-                    "first_acquired_at": observation.first_acquired_at.isoformat(),
-                    "available_at": observation.available_at.isoformat(),
-                },
-            ),
-        ),
-        result_status="confirmed",
-    )
-
-    report = evaluate_research_reconstruction(rows, config)
-
-    assert report["final_holdout"]["evaluation_count"] == 1
-    assert report["final_holdout"]["sample_count"] > 0
-
-
-def test_database_loader_json_receipts_reach_predeclared_final_window() -> None:
-    source_rows = []
-    for research_row in _research_rows():
-        candidate = research_row.candidate
-        observation = candidate.label_observations[0]
-        label_observations = [
-            {
-                "revision_id": observation.revision_id,
-                "result_id": observation.result_id,
-                "fact_status": observation.fact_status,
-                "home_goals": observation.home_goals,
-                "away_goals": observation.away_goals,
-                "published_at": observation.published_at.isoformat(),
-                "first_acquired_at": observation.first_acquired_at.isoformat(),
-                "available_at": observation.available_at.isoformat(),
-            }
-        ]
-        for option_index, (option_code, odds) in enumerate((("3", 2.5), ("1", 3.2), ("0", 2.8))):
-            source_rows.append(
-                {
-                    "match_id": candidate.match_id,
-                    "business_date": research_row.business_date,
-                    "kickoff_time": candidate.kickoff_at,
-                    "match_status": candidate.match_status,
-                    "home_team_name": f"Team {candidate.home_team_id}",
-                    "away_team_name": f"Team {candidate.away_team_id}",
-                    "result_id": candidate.result_id,
-                    "official_publish_time": candidate.official_publish_time,
-                    "home_goals": candidate.home_goals,
-                    "away_goals": candidate.away_goals,
-                    "result_status": research_row.result_status,
-                    "home_team_id": candidate.home_team_id,
-                    "home_team_name_match_count": 1,
-                    "home_team_candidate_team_ids": [candidate.home_team_id],
-                    "away_team_id": candidate.away_team_id,
-                    "away_team_name_match_count": 1,
-                    "away_team_candidate_team_ids": [candidate.away_team_id],
-                    "label_observations": label_observations,
-                    "odds_snapshot_id": candidate.match_id * 10 + option_index,
-                    "option_code": option_code,
-                    "sp_value": odds,
-                    "snapshot_time": research_row.candidate.kickoff_at - timedelta(minutes=60),
-                }
-            )
-
-    season_ids = {row["match_id"]: 20252026 for row in source_rows}
-    with (
-        patch("scripts.backtest_engine._execute_read_only_snapshot", return_value=source_rows),
-        patch(
-            "scripts.backtest_engine._load_verified_competition_season_ids",
-            return_value=season_ids,
-        ),
-    ):
-        matches = load_research_matches(object(), max_matches=5000)
-
-    assert matches
-    assert isinstance(matches[0].candidate.label_observations[0], ResultLabelObservation)
-    report = evaluate_research_reconstruction(
-        matches,
-        ResearchEvaluationConfig(
-            fold_count=2,
-            test_window_days=5,
-            holdout_days=5,
-            predeclared_final_window_start=date(2025, 1, 26),
-            predeclared_final_window_end=date(2025, 1, 30),
-        ),
-    )
-
-    assert report["final_holdout"]["evaluation_count"] == 1
-    assert report["final_holdout"]["sample_count"] > 0
-
-
-def test_research_splits_ignore_unsettled_later_dates_for_holdout_boundary() -> None:
-    rows = _research_rows()
-    config = ResearchEvaluationConfig(fold_count=2, test_window_days=5, holdout_days=5)
-    expected = build_research_time_splits(rows, config)
-    last = rows[-1]
-    later_unsettled = replace(
-        last,
-        candidate=replace(
-            last.candidate,
-            match_id=9999,
-            kickoff_at=datetime(2025, 2, 28, 20, 0),
-            label_observations=(),
-        ),
-        business_date=date(2025, 2, 28),
-        result_status="pending",
-    )
-
-    actual = build_research_time_splits([*rows, later_unsettled], config)
-
-    assert actual == expected
-
-
-def test_research_reconstruction_refuses_to_pool_verified_seasons() -> None:
-    rows = _research_rows()
-    rows[0] = replace(rows[0], competition_season_id=20252026)
-    rows[1] = replace(rows[1], competition_season_id=20262027)
-
-    report = evaluate_research_reconstruction(
-        rows,
-        ResearchEvaluationConfig(fold_count=2, test_window_days=5, holdout_days=5),
-    )
-
-    assert report["status"] == "not_evaluable"
-    assert report["season_scope_status"] == "multiple_verified_seasons"
-    assert report["not_evaluable_reason"] == (
-        "multiple_verified_seasons_require_separate_evaluations"
-    )
-    assert report["official_prediction_writes"] == 0
-
-
-def test_research_reconstruction_rejects_missing_season_identity() -> None:
-    rows = [replace(row, competition_season_id=None) for row in _research_rows()]
-
-    report = evaluate_research_reconstruction(
-        rows,
-        ResearchEvaluationConfig(fold_count=2, test_window_days=5, holdout_days=5),
-    )
-
-    assert report["status"] == "not_evaluable"
-    assert report["season_scope_status"] == "season_identity_incomplete"
-    assert report["not_evaluable_reason"] == "verified_season_identity_required"
-    assert report["official_prediction_writes"] == 0
-
-
-def test_research_reconstruction_can_select_one_verified_season() -> None:
-    rows = _research_rows()
-    rows = [
-        replace(
-            row,
-            competition_season_id=(20252026 if row.business_date < date(2025, 1, 6) else 20262027),
-        )
-        for row in rows
-    ]
-
-    report = evaluate_research_reconstruction(
-        rows,
-        ResearchEvaluationConfig(
-            fold_count=2,
-            test_window_days=5,
-            holdout_days=5,
-            competition_season_id=20262027,
-        ),
-    )
-
-    assert report["competition_season_id"] == 20262027
-    assert report["season_scope_status"] == "verified_requested_season"
-    assert report["season_scope_excluded_match_count"] > 0
-    assert all(
-        prediction["competition_season_id"] == 20262027
-        for window in [*report["folds"], report["final_holdout"]]
-        for prediction in window["predictions"]
-    )
-
-
-def test_research_splits_accept_prevalidated_date_only_labels() -> None:
-    labels = [SimpleNamespace(business_date=date(2025, 1, day)) for day in (1, 2, 3)]
-
-    splits = build_research_time_splits(
-        labels,
-        ResearchEvaluationConfig(fold_count=1, test_window_days=1, holdout_days=1),
-    )
-
-    assert [(split.test_start, split.test_end) for split in splits] == [
-        (date(2025, 1, 2), date(2025, 1, 2)),
-        (date(2025, 1, 3), date(2025, 1, 3)),
-    ]
-
-
-def test_research_source_snapshot_binds_label_revision_and_availability_times() -> None:
-    row = _research_rows()[0]
-    observation = row.candidate.label_observations[0]
-    changed_observation = replace(
-        observation,
-        available_at=observation.available_at + timedelta(seconds=1),
-    )
-    changed = replace(
-        row,
-        candidate=replace(row.candidate, label_observations=(changed_observation,)),
-    )
-
-    assert _research_source_snapshot([row]) != _research_source_snapshot([changed])
-
-
-def test_research_reconstruction_refits_each_fold_and_pairs_same_asof_market() -> None:
-    rows = _research_rows()
-
-    report = evaluate_research_reconstruction(
-        list(reversed(rows)),
-        ResearchEvaluationConfig(
-            fold_count=2,
-            test_window_days=5,
-            holdout_days=5,
-            predeclared_final_window_start=date(2025, 1, 26),
-            predeclared_final_window_end=date(2025, 1, 30),
-        ),
-    )
-
-    assert report["evaluation_mode"] == "research_reconstruction"
-    assert report["schema_version"] == "fqp.model-time-split-evaluation/v3"
-    assert report["final_holdout"]["evaluation_count"] == 1
-    assert report["final_holdout"]["test_start"] == "2025-01-26"
-    assert len(report["folds"]) == 2
-    assert report["excluded_by_reason"]["incomplete_market_vector"] == 1
-    assert report["excluded_by_reason"]["odds_snapshot_after_prediction_as_of"] == 1
-    assert report["excluded_by_reason"]["prediction_as_of_does_not_match_config"] == 1
-
-    for fold in [*report["folds"], report["final_holdout"]]:
-        assert fold["training_manifest_sha256"]
-        assert fold["artifact_identity_sha256"]
-        assert fold["train_cutoff"] < f"{fold['test_start']}T00:00:00"
-        assert fold["model_market_match_ids"] == fold["model_match_ids"]
-        assert fold["model_match_ids"] == fold["market_match_ids"]
-        assert fold["sample_count"] > 0
-        assert set(fold["metrics"]["model"]) >= {"brier_score", "log_loss", "rps"}
-        assert set(fold["metrics"]["market_baseline"]) >= {
-            "brier_score",
-            "log_loss",
-            "rps",
-        }
-        paired = fold["metrics"]["paired_model_market"]
-        assert paired["promotion_eligible"] is False
-        assert paired["decision_eligible"] is False
-        assert paired["sample_count"] == fold["sample_count"]
-        assert paired["business_date_cluster_count"] == len(
-            {row["business_date"] for row in fold["predictions"]}
-        )
-        assert set(paired["metrics"]) == {"brier_score", "log_loss", "rps"}
-        assert paired["fixed_horizon_brier_bound"]["status"] == (
-            "computed_fixed_horizon"
-            if fold["final_holdout"]
-            else "not_computed_window_not_predeclared"
-        )
-        assert "ci_lower" not in paired["metrics"]["brier_score"]
-
-    assert report["final_holdout"]["test_start"] == "2025-01-26"
-    assert report["final_holdout"]["window_role"] == "predeclared_final_holdout"
-    assert report["config"]["predeclared_final_window_start"] == "2025-01-26"
-    assert report["config"]["predeclared_final_window_end"] == "2025-01-30"
-    assert report["folds"][-1]["test_end"] < report["final_holdout"]["test_start"]
-    assert report["folds"][0]["training_excluded_by_reason"]["result_observation_missing"] == 1
-    assert report["folds"][0]["training_match_count"] == 44
-    assert "official_result_not_final" not in report["folds"][0]["training_excluded_by_reason"]
-
-
-def test_rolling_latest_diagnostic_never_emits_formal_brier_bound() -> None:
-    report = evaluate_research_reconstruction(
-        _research_rows(),
-        ResearchEvaluationConfig(fold_count=2, test_window_days=5, holdout_days=5),
-    )
-
-    latest_window = report["final_holdout"]
-    paired = latest_window["metrics"]["paired_model_market"]
-    assert latest_window["window_role"] == "rolling_latest_diagnostic"
-    assert latest_window["final_holdout"] is False
-    assert paired["fixed_horizon_brier_bound"]["status"] == ("not_computed_window_not_predeclared")
-
-
-def test_research_reconstruction_reports_missing_result_history_as_not_evaluable():
-    rows = [
-        replace(row, candidate=replace(row.candidate, label_observations=()))
-        for row in _research_rows()
-    ]
-
-    report = evaluate_research_reconstruction(
-        rows,
-        ResearchEvaluationConfig(fold_count=2, test_window_days=5, holdout_days=5),
-    )
-
-    assert report["status"] == "not_evaluable"
-    assert report["not_evaluable_reason"] == "no_source_observed_training_labels_before_cutoff"
-    assert report["final_holdout"]["evaluation_count"] == 0
-    assert report["final_holdout"]["sample_count"] == 0
-    assert report["final_holdout"]["metrics"]["model"]["brier_score"] is None
-    assert report["folds"][0]["training_excluded_by_reason"]["result_observation_missing"] > 0
-    assert report["claims_model_beats_market"] is False
-
-
-def test_research_report_exposes_ambiguous_team_identity() -> None:
-    rows = _research_rows()
-    target = next(
-        row
-        for row in rows
-        if row.business_date == date(2025, 1, 30) and row.candidate.match_id == 88
-    )
-    ambiguous = replace(
-        target,
-        candidate=replace(target.candidate, home_team_id=None),
-        team_identity={
-            "home": {
-                "team_name": "同名球队",
-                "selected_team_id": None,
-                "name_match_count": 2,
-                "candidate_team_ids": [1, 7],
-            },
-            "away": {
-                "team_name": "对手",
-                "selected_team_id": 2,
-                "name_match_count": 1,
-                "candidate_team_ids": [2],
-            },
-        },
-    )
-    rows[rows.index(target)] = ambiguous
-
-    report = evaluate_research_reconstruction(
-        rows,
-        ResearchEvaluationConfig(fold_count=2, test_window_days=5, holdout_days=5),
-    )
-
-    excluded = next(row for row in report["final_holdout"]["excluded"] if row["match_id"] == 88)
-    assert excluded["reason"] == "team_identity_ambiguous"
-    assert excluded["team_identity"]["home"]["candidate_team_ids"] == [1, 7]
-    audit = next(item for item in report["team_identity_audit"] if item["match_id"] == 88)
-    assert audit["home"]["team_name"] == "同名球队"
-    assert audit["home"]["selected_team_id"] is None
-
-
 @pytest.mark.parametrize(
     "confidence",
     [None, float("nan"), float("inf"), float("-inf"), -0.1, 1.1, 0.49, True],
@@ -1288,3 +318,119 @@ def test_explicit_confidence_min_includes_valid_boundary(confidence):
     bets = engine._simulate_bets([row], "2026-07-01", "2026-07-31")
     assert len(bets) == 1
     assert bets[0].confidence == confidence
+
+
+def test_market_comparison_uses_only_paired_options_and_counts_distinct_matches():
+    win = BetRecord(1, "2026-07-01", "elo", "3", 0.8, 0.5, 3.0, 1.0, "3", 2.0, 0.1, 0.8)
+    loss = replace(
+        win, play_type="rqspf", model_prob=0.4, market_prob=0.0, actual_result="0", profit=-1
+    )
+    missing = replace(win, match_id=2, model_prob=0.1, market_prob=None)
+    metrics = BacktestEngine.compute_metrics([win, loss, missing])
+    assert metrics["market_comparison"] == {
+        "count": 2,
+        "matches": 1,
+        "model_brier": 0.1,
+        "market_brier": 0.125,
+    }
+    assert metrics["brier_score"] == 0.3367
+    assert BacktestEngine.compute_metrics([missing])["market_comparison"] == {
+        "count": 0,
+        "matches": 0,
+        "model_brier": None,
+        "market_brier": None,
+    }
+
+
+def test_segments_keep_missing_market_in_profit_and_separate_spf_options():
+    from scripts.backtest_engine import _backtest_segments
+
+    win = BetRecord(
+        1, "2026-07-01", "elo", "3", 0.8, 0.5, 2.0, 1.0, "3", 1.0, 0.1, 0.8, league_name=" 英超 "
+    )
+    loss = replace(
+        win, play_type="rqspf", odds=1.99, actual_result="0", profit=-1, market_prob=None
+    )
+    draw = replace(
+        win, match_id=2, league_name=None, odds=3, option_code="1", actual_result="1", profit=2
+    )
+    groups = _backtest_segments([win, loss, draw])
+    assert groups["league"][0] == {
+        "key": "英超",
+        "n_matches": 1,
+        "n_bets": 2,
+        "n_hits": 1,
+        "roi": 0,
+        "count": 1,
+        "matches": 1,
+        "model_brier": 0.04,
+        "market_brier": 0.25,
+    }
+    assert groups["league"][1]["key"] == "联赛未知"
+    assert {r["key"]: r["roi"] for r in groups["odds"]} == {"lt2": -1, "lt3": 1, "gte3": 2}
+    assert [(r["key"], r["n_bets"]) for r in groups["option"]] == [("3", 1), ("1", 1)]
+
+
+def test_segments_use_selected_bets_once_across_overlapping_windows():
+    engine = BacktestEngine(MagicMock(), BacktestConfig())
+    row = dict(
+        match_date="2026-07-01",
+        league_name="西甲",
+        model_name="elo",
+        match_id=1,
+        option_code="3",
+        actual_result="3",
+        sp_value=2.0,
+        model_probability=0.6,
+        market_probability=0.5,
+        ev=0.2,
+    )
+    window = dict(test_start=row["match_date"], test_end=row["match_date"], window_index=0)
+    with (
+        patch.object(engine, "load_data", return_value=[row, dict(row, option_code="0", ev=0.1)]),
+        patch.object(engine, "_build_windows", return_value=[window, dict(window, window_index=1)]),
+    ):
+        result = engine.run()
+    segments = result["aggregate"]["elo"]["market_comparison"]["segments"]
+    assert [(g["key"], g["n_bets"]) for g in segments["league"]] == [("西甲", 1)]
+    assert [g["key"] for g in segments["option"]] == ["3"]
+    assert "segments" not in result["windows"][0]["model_metrics"]["elo"]["market_comparison"]
+
+
+def test_option_review_counts_actual_outcomes_even_without_market():
+    from scripts.backtest_engine import _backtest_segments
+
+    win = BetRecord(1, "2026-07-01", "elo", "3", 0.8, 0.5, 2.0, 1.0, "3", 1.0, 0.1, 0.8)
+    draw = replace(win, match_id=2, model_prob=0.4, actual_result="1", profit=-1, market_prob=None)
+    other = replace(win, play_type="rqspf", actual_result="0", profit=-1)
+    groups = _backtest_segments([win, draw, other])
+    home = groups["option"][0]
+    assert home["outcomes"] == {"3": 1, "1": 1, "0": 0}
+    assert home["mean_probability"] == 0.6
+    assert home["count"] == 1
+    assert "outcomes" not in groups["league"][0]
+    assert "option" not in _backtest_segments([other])
+
+
+def test_rolling_counts_exclude_earlier_matches_and_duplicate_options():
+    engine = BacktestEngine(MagicMock(), BacktestConfig())
+    rows = [
+        dict(_settled_row(option, 0.6, 0.2), match_id=day, match_date=f"2026-07-0{day}")
+        for day in range(1, 6)
+        for option in ("3", "0")
+    ]
+    window = dict(
+        window_index=1,
+        train_start="2026-07-02",
+        train_end="2026-07-03",
+        test_start="2026-07-04",
+        test_end="2026-07-05",
+    )
+    with (
+        patch.object(engine, "load_data", return_value=rows),
+        patch.object(engine, "_build_windows", return_value=[window]),
+    ):
+        result = engine.run()["windows"][0]
+    assert result["n_train_matches"] == 2
+    assert result["n_test_matches"] == 2
+    assert result["n_bets"] == 2

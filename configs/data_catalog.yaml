@@ -42,30 +42,6 @@ sources:
     coverage_verification: unknown
     permission_evidence: verify actual usage plan and field freshness before enabling
     quota_owner: P103
-  newsapi:
-    family: newsapi
-    alias_namespace: null
-    implementation: existing
-    account_verification: unknown
-    coverage_verification: unknown
-    permission_evidence: actual plan and permitted use must be verified
-    quota_owner: P103
-  gnews:
-    family: gnews
-    alias_namespace: null
-    implementation: existing
-    account_verification: unknown
-    coverage_verification: unknown
-    permission_evidence: actual plan and permitted use must be verified
-    quota_owner: P103
-  guardian:
-    family: guardian
-    alias_namespace: null
-    implementation: existing
-    account_verification: unknown
-    coverage_verification: unknown
-    permission_evidence: actual plan and permitted use must be verified
-    quota_owner: P103
 # Internal selection policy, not access authorization, coverage verification,
 # independence or accuracy. Lower rank wins for this field only; equal ranks
 # must agree. Reposts do not vote. No new source is enabled by this section.
@@ -131,7 +107,7 @@ products:
     writer: existing_entity_seed_jobs
     tables: [teams, team_aliases, players, player_aliases, competitions, seasons, competition_seasons]
     purposes: [research, prediction, display, operations]
-    consumers: [feature_build, models, news, enrichment]
+    consumers: [feature_build, models, enrichment]
     availability: model_declared
   match_features:
     contract_owner: P102
@@ -145,7 +121,7 @@ products:
     writer: existing_lineup_injury_collectors
     tables: [match_lineup_snapshots, match_lineup_players, player_availability_snapshots, team_squad_snapshots]
     purposes: [research, prediction, display, operations]
-    consumers: [feature_build, news, lineup_scenarios]
+    consumers: [feature_build, lineup_scenarios]
     availability: optional_until_model_requires
   player_affiliation_candidates:
     contract_owner: P108
@@ -161,13 +137,6 @@ products:
     purposes: [research, display, operations]
     consumers: [source_review, future_player_feature_adapter]
     availability: requires_active_reviewed_authority_and_effective_dated_evidence; missing_or_out_of_scope_facts_return_unknown
-  news_evidence:
-    contract_owner: P104
-    writer: existing_news_review_pipeline
-    tables: [news_articles_raw, news_events, news_event_evidence, match_news_features]
-    purposes: [research, prediction, display, operations]
-    consumers: [news_shadow, approved_news_overlay, review]
-    availability: optional_until_model_requires
   model_runs:
     contract_owner: P106
     writer: existing_model_prediction_and_training_jobs

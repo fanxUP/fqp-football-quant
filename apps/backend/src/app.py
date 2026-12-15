@@ -8,7 +8,6 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from apps.backend.src.auth import AuthMiddleware
 from apps.backend.src.routers import (
-    agent_interpretations,
     agent_workspace,
     agents,
     analysis,
@@ -22,7 +21,6 @@ from apps.backend.src.routers import (
     health,
     league_data,
     model_providers,
-    news_intelligence,
     official,
     ops,
     pool,
@@ -32,8 +30,6 @@ from apps.backend.src.routers import (
     teams,
     tickets,
     time_machine,
-    ui,
-    upsets,
 )
 from apps.backend.src.services.read_performance import ReadPerformanceMiddleware
 
@@ -78,12 +74,10 @@ def create_app() -> FastAPI:
     app.include_router(tickets.router)
     app.include_router(agents.router)
     app.include_router(agent_workspace.router)
-    app.include_router(agent_interpretations.router)
     app.include_router(report_automation.router)
     app.include_router(enrichment.router)
     app.include_router(ops.router)
     app.include_router(model_providers.router)
-    app.include_router(news_intelligence.router)
     app.include_router(backtests.router)
     app.include_router(pool.router)
     app.include_router(analysis.router)
@@ -92,7 +86,5 @@ def create_app() -> FastAPI:
     app.include_router(time_machine.router)
     app.include_router(competition.router)
     app.include_router(dashboard.router)
-    app.include_router(ui.router)
-    app.include_router(upsets.router)
 
     return app

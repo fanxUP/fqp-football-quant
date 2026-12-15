@@ -3,8 +3,10 @@
 The default path is file-only. PostgreSQL writes require ``--apply``, an
 explicit local/loopback ``DATABASE_URL``, and the exact applied migration 128
 checksum. ``--kind new`` inserts missing issue keys; ``--kind fill`` only adds
-source facts to exact existing rosters after live slot identity checks. Neither
-path replaces saved identities, fixture links, or model values.
+source facts to exact existing rosters after live slot identity checks.
+``--kind repair`` additionally allows the explicitly evidenced jq4/14157
+source-slot correction from API match number 10 to normalized order 4. Other
+identities, fixture links, and model values are never replaced.
 """
 
 from __future__ import annotations
@@ -28,6 +30,17 @@ from psycopg2.extras import Json
 CONTRACT = "sporttery-traditional-history-import/v1"
 EXPECTED = {"t14c": (90, 14), "r9": (90, 14), "bqc6": (98, 6), "jq4": (94, 4)}
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+ORDER_REPAIR_KEY = ("jq4", "14157")
+ORDER_REPAIR_EVIDENCE = {
+    "source": "sporttery_official_adjustment_notice",
+    "notice_issue_no": "14157",
+    "notice_pair_order": 4,
+    "notice_match_positions": [7, 8],
+    "notice_home": "费古埃伦斯",
+    "notice_away": "弗拉门戈",
+    "notice_match_date": "2014-10-09",
+    "notice_url": "https://yntc8.cn/news/2014100832780.html",
+}
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -101,6 +114,46 @@ def _notice_evidence(row: dict[str, str]) -> dict[str, Any]:
     }
 
 
+def _source_slot_metadata(
+    row: dict[str, str], *, operation: str
+) -> tuple[int, dict[str, Any] | None]:
+    """Validate and return the source match number and optional official remap."""
+    match_order = int(row["match_order"])
+    source_match_num = _optional_nonnegative_int(
+        row.get("source_match_num", ""), "source match number"
+    )
+    if source_match_num is None:
+        source_match_num = match_order
+    if source_match_num < 1:
+        raise ValueError("source match number must be positive")
+
+    correction = _json_object(row, "order_correction_evidence_json")
+    if source_match_num == match_order:
+        if correction:
+            raise ValueError("order-correction evidence is present without a slot remap")
+        return source_match_num, None
+
+    expected_match = {
+        "game_type": "jq4",
+        "issue_no": "14157",
+        "match_order": 4,
+        "source_match_num": 10,
+        "history_competition": "巴甲",
+        "history_home": "费古埃",
+        "history_away": "弗拉门",
+        "kickoff_date": "2014-10-09",
+    }
+    if operation != "repair" or (row["game_type"], row["issue_no"]) != ORDER_REPAIR_KEY:
+        raise ValueError(
+            "source match number differs from normalized order without an approved repair"
+        )
+    if any(str(row.get(field, "")) != str(expected) for field, expected in expected_match.items()):
+        raise ValueError("jq4/14157 slot remap does not match the approved source row")
+    if correction != ORDER_REPAIR_EVIDENCE:
+        raise ValueError("jq4/14157 slot remap lacks the exact official notice evidence")
+    return source_match_num, correction
+
+
 def _build_issue(
     rows: list[dict[str, str]],
     *,
@@ -126,10 +179,12 @@ def _build_issue(
     expected_state = {
         "new": "missing_issue_key",
         "fill": "existing_issue_matches_source_api",
+        "repair": "existing_issue_requires_official_slot_order_repair",
     }.get(operation)
     expected_readiness = {
         "new": "candidate_new_issue",
         "fill": "candidate_fill_exact_existing_issue",
+        "repair": "candidate_repair_verified_order_correction",
     }.get(operation)
     if expected_state is None:
         raise ValueError(f"unsupported import operation: {operation}")
@@ -139,7 +194,7 @@ def _build_issue(
         raise ValueError(f"{game_type}/{issue_no} manifest readiness disagrees with {operation}")
     if manifest_row.get("blocking_reasons", ""):
         raise ValueError(f"{game_type}/{issue_no} contains manifest blockers")
-    if operation == "fill" and any(
+    if operation in {"fill", "repair"} and any(
         row.get("production_member_slot_exact_team_date") != "true" for row in rows
     ):
         raise ValueError(f"{game_type}/{issue_no} has a non-exact existing production slot")
@@ -148,6 +203,14 @@ def _build_issue(
     orders = [int(row["match_order"]) for row in ordered]
     if len(ordered) != expected_slots or orders != list(range(1, expected_slots + 1)):
         raise ValueError(f"{game_type}/{issue_no} has an incomplete or duplicate API slot order")
+    source_match_nums = [_source_slot_metadata(row, operation=operation)[0] for row in ordered]
+    expected_source_match_nums = list(range(1, expected_slots + 1))
+    if (game_type, issue_no) == ORDER_REPAIR_KEY and operation == "repair":
+        expected_source_match_nums[-1] = 10
+    if source_match_nums != expected_source_match_nums:
+        raise ValueError(
+            f"{game_type}/{issue_no} source match numbers are incomplete or duplicated"
+        )
     if (
         int(manifest_row["preview_rows"]) != len(ordered)
         or int(manifest_row["expected_slots"]) != expected_slots
@@ -179,6 +242,7 @@ def _build_issue(
     matches: list[dict[str, Any]] = []
     source_row_hashes: list[str] = []
     for row in ordered:
+        source_match_num, order_correction = _source_slot_metadata(row, operation=operation)
         if any(
             row.get(key) != first.get(key)
             for key in (
@@ -257,7 +321,8 @@ def _build_issue(
             "source": "sporttery_history_api",
             "source_game_no": expected_source_game_no,
             "issue_no": issue_no,
-            "match_num": int(row["match_order"]),
+            "match_num": source_match_num,
+            "normalized_match_order": int(row["match_order"]),
             "league_name": row.get("history_competition") or None,
             "home_team_name": row["history_home"],
             "away_team_name": row["history_away"],
@@ -272,6 +337,8 @@ def _build_issue(
             "notice_evidence": notice,
             "history_mirror_updated_at": row.get("history_mirror_updated_at") or None,
         }
+        if order_correction is not None:
+            raw_source["match_order_correction"] = order_correction
         kickoff_evidence["source"] = "sporttery_history_api"
         kickoff_evidence["precision"] = "date_only"
         identity_evidence = {
@@ -363,6 +430,11 @@ def load_issue_batch(
     manifest_bytes = manifest_path.read_bytes()
     manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    apply_blockers = summary.get("apply_blockers", [])
+    if not isinstance(apply_blockers, list) or any(
+        not isinstance(item, str) or not item for item in apply_blockers
+    ):
+        raise ValueError("import summary apply_blockers must be a list of nonempty strings")
     if summary.get("input_sha256") != preview_sha256:
         raise ValueError("preview SHA-256 does not match the import manifest")
     if summary.get("manifest_sha256") != manifest_sha256:
@@ -384,6 +456,7 @@ def load_issue_batch(
     readiness = {
         "new": "candidate_new_issue",
         "fill": "candidate_fill_exact_existing_issue",
+        "repair": "candidate_repair_verified_order_correction",
     }.get(kind)
     if readiness is None:
         raise ValueError(f"unsupported import kind: {kind}")
@@ -416,6 +489,7 @@ def load_issue_batch(
         "offset": offset,
         "selected_issue_count": len(issues),
         "selected_member_count": sum(len(issue["matches"]) for issue in issues),
+        "apply_blockers": apply_blockers,
         "first_issue": f"{issues[0]['game_type']}/{issues[0]['issue_no']}" if issues else None,
         "last_issue": f"{issues[-1]['game_type']}/{issues[-1]['issue_no']}" if issues else None,
         "issues": issues,
@@ -600,11 +674,27 @@ def _merge_import_evidence(
     return merged, True
 
 
-def _prepare_fill_member(existing: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
+def _prepare_fill_member(
+    existing: dict[str, Any],
+    source: dict[str, Any],
+    *,
+    allow_slot_order_correction: bool = False,
+) -> dict[str, Any]:
     """Return only source-fact columns to set after live identity checks."""
     label = f"slot {source['match_order']}"
+    updates: dict[str, Any] = {}
     if existing["match_order"] != source["match_order"]:
-        raise ValueError(f"existing {label} order differs from the history API")
+        source_raw = source.get("source_raw_json") or {}
+        correction = source_raw.get("match_order_correction")
+        if not (
+            allow_slot_order_correction
+            and correction == ORDER_REPAIR_EVIDENCE
+            and source.get("match_order") == 4
+            and source_raw.get("match_num") == 10
+            and existing["match_order"] == 10
+        ):
+            raise ValueError(f"existing {label} order differs from the history API")
+        updates["match_order"] = source["match_order"]
     for side in ("home", "away"):
         field = f"{side}_team_name"
         if _normalized_team(existing.get(field)) != _normalized_team(source.get(field)):
@@ -631,7 +721,6 @@ def _prepare_fill_member(existing: dict[str, Any], source: dict[str, Any]) -> di
     ):
         raise ValueError(f"existing {label} source_match_id conflicts with the history API")
 
-    updates: dict[str, Any] = {}
     if stored_date is None:
         updates["kickoff_date"] = expected_date
 
@@ -888,7 +977,12 @@ def _already_imported(cur, issue: dict[str, Any], row: tuple[Any, ...]) -> bool:
     return True
 
 
-def _apply_fill_issue(cur, issue: dict[str, Any]) -> tuple[bool, int]:
+def _apply_fill_issue(
+    cur,
+    issue: dict[str, Any],
+    *,
+    allow_slot_order_correction: bool = False,
+) -> tuple[bool, int]:
     cur.execute(
         """SELECT id,game_type,issue_no,source_game_type,source_game_no,
                   source_game_no_source,sale_start_time::text,sale_stop_time::text,
@@ -929,11 +1023,36 @@ def _apply_fill_issue(cur, issue: dict[str, Any]) -> tuple[bool, int]:
         raise ValueError(
             f"existing {issue['game_type']}/{issue['issue_no']} slot count changed after manifest creation"
         )
+    if allow_slot_order_correction:
+        expected_orders = [member["match_order"] for member in issue["matches"]]
+        correction_rows = [
+            member
+            for member in issue["matches"]
+            if (member.get("source_raw_json") or {}).get("match_order_correction")
+            == ORDER_REPAIR_EVIDENCE
+        ]
+        if (
+            (issue["game_type"], issue["issue_no"]) != ORDER_REPAIR_KEY
+            or len(correction_rows) != 1
+            or correction_rows[0].get("match_order") != 4
+            or (correction_rows[0].get("source_raw_json") or {}).get("match_num") != 10
+        ):
+            raise ValueError("slot order repair is not the approved jq4/14157 correction")
+        before_repair = list(expected_orders)
+        before_repair[correction_rows[0]["match_order"] - 1] = 10
+        after_repair = expected_orders
+        actual_orders = [int(row[1]) for row in member_rows]
+        if actual_orders not in (before_repair, after_repair):
+            raise ValueError("existing jq4/14157 roster differs from the approved slot remap")
     planned_members: list[tuple[int, dict[str, Any]]] = []
     for db_row, source in zip(member_rows, issue["matches"], strict=True):
         membership_id = db_row[0]
         existing = dict(zip(MEMBER_KEYS, db_row[1:], strict=True))
-        updates = _prepare_fill_member(existing, source)
+        updates = _prepare_fill_member(
+            existing,
+            source,
+            allow_slot_order_correction=allow_slot_order_correction,
+        )
         planned_members.append((membership_id, updates))
 
     changed = bool(header_updates) or any(updates for _, updates in planned_members)
@@ -961,12 +1080,25 @@ def _apply_fill_issue(cur, issue: dict[str, Any]) -> tuple[bool, int]:
             f"UPDATE football_pool_issue_matches SET {','.join(assignments)} WHERE id=%s",
             (*values, membership_id),
         )
+    if allow_slot_order_correction:
+        cur.execute(
+            "SELECT count(*),array_agg(match_order ORDER BY match_order) "
+            "FROM football_pool_issue_matches WHERE issue_id=%s",
+            (header["id"],),
+        )
+        count, actual_orders = cur.fetchone()
+        expected_orders = list(range(1, len(issue["matches"]) + 1))
+        if (count, actual_orders) != (len(issue["matches"]), expected_orders):
+            raise ValueError("post-repair slot order check failed for jq4/14157")
     return changed, sum(bool(updates) for _, updates in planned_members)
 
 
 def apply_issue_batch(conn, batch: dict[str, Any]) -> dict[str, int]:
     operation = batch.get("issue_operation", "new")
-    if operation not in {"new", "fill"}:
+    apply_blockers = batch.get("apply_blockers", [])
+    if apply_blockers:
+        raise ValueError(f"import batch is blocked for writes: {'; '.join(apply_blockers)}")
+    if operation not in {"new", "fill", "repair"}:
         raise ValueError(f"unsupported import operation: {operation}")
     if len(batch["issues"]) > 100:
         raise ValueError("an import transaction cannot exceed 100 issue keys")
@@ -984,10 +1116,14 @@ def apply_issue_batch(conn, batch: dict[str, Any]) -> dict[str, int]:
         cur.execute("SET LOCAL statement_timeout = '90s'")
         cur.execute("SELECT pg_advisory_xact_lock(%s)", (IDENTITY_LOCK,))
         _require_migration_128(conn)
-        if operation == "fill":
+        if operation in {"fill", "repair"}:
             filled_issues = filled_members = already_filled = 0
             for issue in batch["issues"]:
-                changed, changed_members = _apply_fill_issue(cur, issue)
+                changed, changed_members = _apply_fill_issue(
+                    cur,
+                    issue,
+                    allow_slot_order_correction=operation == "repair",
+                )
                 if changed:
                     filled_issues += 1
                     filled_members += changed_members
@@ -1091,9 +1227,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--kind",
-        choices=("new", "fill"),
+        choices=("new", "fill", "repair"),
         default="new",
-        help="new missing issues or fill exact existing issues without replacing their identities",
+        help=(
+            "new missing issues, fill exact existing issues, or apply the explicitly "
+            "evidenced jq4/14157 slot-order correction"
+        ),
     )
     parser.add_argument(
         "--apply",
@@ -1110,6 +1249,8 @@ def main(argv: list[str] | None = None) -> int:
         limit=args.limit,
         kind=args.kind,
     )
+    if args.apply and batch.get("apply_blockers"):
+        parser.error("batch is blocked for writes: " + "; ".join(batch["apply_blockers"]))
     report = {key: value for key, value in batch.items() if key != "issues"}
     report["mode"] = "apply" if args.apply else "plan"
     if args.apply and batch["issues"]:
@@ -1117,7 +1258,7 @@ def main(argv: list[str] | None = None) -> int:
         with closing(psycopg2.connect(**params)) as conn, conn:
             report.update(apply_issue_batch(conn, batch))
     elif args.apply:
-        if args.kind == "fill":
+        if args.kind in {"fill", "repair"}:
             report.update({"filled_issues": 0, "filled_members": 0, "already_filled_issues": 0})
         else:
             report.update(

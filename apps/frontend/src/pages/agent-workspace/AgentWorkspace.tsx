@@ -19,6 +19,9 @@ const taskTemplates: Record<string, { label: string; prompt: string; output: str
 };
 
 export default function AgentWorkspace() {
+  const [bindingError, setBindingError] = useState(false);
+  const [archiveLoading, setArchiveLoading] = useState(true);
+  const [archiveError, setArchiveError] = useState(false);
   const [bindings, setBindings] = useState<AgentModelBinding[]>([]);
   const [loading, setLoading] = useState(true);
   const [agentCode, setAgentCode] = useState('');
@@ -26,8 +29,6 @@ export default function AgentWorkspace() {
   const [taskTitle, setTaskTitle] = useState('');
   const [material, setMaterial] = useState('');
   const [running, setRunning] = useState(false);
-  const [comparisonMode, setComparisonMode] = useState(false);
-  const [comparisonAgentCodes, setComparisonAgentCodes] = useState<string[]>([]);
   const [tasks, setTasks] = useState<AgentWorkspaceTask[]>([]);
   const [reviewFilter, setReviewFilter] = useState<'all' | 'reviewed' | 'pending'>('all');
   const [archiveQuery, setArchiveQuery] = useState('');
@@ -39,58 +40,41 @@ export default function AgentWorkspace() {
 
   const loadTasks = useCallback(async (nextReviewFilter: 'all' | 'reviewed' | 'pending', offset = 0, query = '') => {
     const result = await api.agentWorkspace.list({ limit: 20, offset, reviewStatus: nextReviewFilter, query });
+    setArchiveError(false);
     setTasks((current) => offset === 0 ? result.tasks : [...current, ...result.tasks]);
     setTaskTotal(result.pagination.totalItems);
     setHasMoreTasks(result.pagination.hasMore);
   }, []);
 
-  useEffect(() => {
-    Promise.all([api.modelProviders.bindings(), loadTasks('all')])
-      .then(([bindingResult]) => setBindings(bindingResult.bindings))
-      .catch((error: Error) => toast.error(`智能工作台加载失败：${error.message}`))
+  const refresh = useCallback(() => {
+    setLoading(true);
+    setBindingError(false);
+    void api.modelProviders.bindings()
+      .then((result) => setBindings(result.bindings))
+      .catch(() => setBindingError(true))
       .finally(() => setLoading(false));
+  }, []);
+
+  useEffect(refresh, [refresh]);
+  useEffect(() => {
+    void loadTasks('all').catch(() => setArchiveError(true)).finally(() => setArchiveLoading(false));
   }, [loadTasks]);
 
   const availableBindings = useMemo(() => bindings.filter(
-    (binding) => binding.enabled && binding.providerEnabled && binding.providerTestStatus === 'passed',
+    (binding) => taskTemplates[binding.agentCode] && binding.enabled && binding.providerEnabled && binding.providerTestStatus === 'passed',
   ), [bindings]);
   const selected = availableBindings.find((binding) => binding.agentCode === agentCode) ?? availableBindings[0];
   const templates = selected ? taskTemplates[selected.agentCode] ?? [] : [];
   const selectedTemplate = templates.find((template) => template.label === templateLabel) ?? templates[0];
-  const comparisonTargets = availableBindings.filter((binding) => comparisonAgentCodes.includes(binding.agentCode));
-  const taskStats = useMemo(() => ({
-    total: tasks.length,
-    pending: tasks.filter((task) => !task.reviewedAt).length,
-    reviewed: tasks.filter((task) => Boolean(task.reviewedAt)).length,
-  }), [tasks]);
-
   const chooseTemplate = (label: string) => {
     const template = templates.find((item) => item.label === label);
     if (!template) return;
     setTemplateLabel(template.label);
-    setTaskTitle(template.label);
-    setMaterial('');
-  };
-
-  const toggleComparisonMode = (enabled: boolean) => {
-    setComparisonMode(enabled);
-    setComparisonAgentCodes(enabled && selected ? [selected.agentCode] : []);
-  };
-
-  const toggleComparisonTarget = (targetAgentCode: string) => {
-    setComparisonAgentCodes((current) => current.includes(targetAgentCode)
-      ? current.filter((item) => item !== targetAgentCode)
-      : current.length < 3 ? [...current, targetAgentCode] : current,
-    );
   };
 
   const run = async () => {
     if (!selected || !selectedTemplate) {
-      toast.error('请先在模型接入中启用并测试一个智能代理');
-      return;
-    }
-    if (comparisonMode && comparisonTargets.length < 2) {
-      toast.error('多模型对比至少选择两个已启用模型');
+      toast.error('请先在AI 服务配置中启用并测试一个智能代理');
       return;
     }
     const materialText = material.trim();
@@ -105,17 +89,14 @@ export default function AgentWorkspace() {
         title: taskTitle.trim() || selectedTemplate.label,
         prompt: `${selectedTemplate.prompt}${materialText}`,
       };
-      if (comparisonMode) {
-        const result = await api.agentWorkspace.compare({ ...payload, targetAgentCodes: comparisonTargets.map((item) => item.agentCode) });
-        const failed = result.failures.length;
-        toast.success(failed ? `已归档 ${result.tasks.length} 份结果，${failed} 个模型调用失败` : `已归档 ${result.tasks.length} 份对比结果，等待人工核验`);
-      } else {
-        await api.agentWorkspace.create(payload);
-        toast.success('分析已归档，等待人工核验');
-      }
-      await loadTasks(reviewFilter, 0, activeArchiveQuery);
-      setMaterial('');
-      setTaskTitle('');
+      await api.agentWorkspace.create(payload);
+      toast.success('分析已归档，等待人工核验');
+      setMaterial(current => current === material ? '' : current);
+      setTaskTitle(current => current === taskTitle ? '' : current);
+      setReviewFilter('all');
+      setArchiveQuery('');
+      setActiveArchiveQuery('');
+      await loadTasks('all').catch(() => setArchiveError(true));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '模型任务执行失败');
     } finally {
@@ -175,58 +156,51 @@ export default function AgentWorkspace() {
 
   return <section className="agent-workspace" aria-labelledby="agent-workspace-title">
     <div className="agent-workspace-heading">
-      <div><span className="appearance-eyebrow">第三版 · 人工多模型对比</span><h2 id="agent-workspace-title">新建分析任务</h2></div>
-      <span className="agent-workspace-safety">不自动执行 · 不写入业务数据</span>
+      <div><span className="appearance-eyebrow">选择分析方式，核对后提交</span><h2 id="agent-workspace-title">新建分析任务</h2></div>
+      <span className="agent-workspace-safety">不会自动修改票单或预测</span>
     </div>
-    <div className="agent-workspace-stats" aria-label="归档任务概览">
-      <span><b>{taskStats.total}</b>归档任务</span><span><b>{taskStats.pending}</b>待人工确认</span><span><b>{taskStats.reviewed}</b>已人工确认</span>
-    </div>
-    {availableBindings.length === 0 ? <div className="agent-workspace-empty" role="status">
-      <strong>暂无可用模型</strong><p>请先在“模型接入”中保存服务商、完成连通性测试，并为至少一个智能代理开启调用。</p>
+    {bindingError ? <div className="agent-workspace-empty" role="alert">
+      <p>暂时无法读取 AI 服务配置，请重试。</p>
+      <button type="button" className="fqp-btn" onClick={refresh}>重新读取</button>
+    </div> : availableBindings.length === 0 ? <div className="agent-workspace-empty" role="status">
+      <strong>暂无可用模型</strong><p>先添加服务商并测试连接，再为至少一个助手开启调用。</p>
+      <a className="fqp-btn fqp-btn-primary" href="#/model-providers">前往 AI 服务配置</a>
     </div> : <div className="agent-workspace-grid">
       <div className="agent-workspace-form">
-        <label className="fqp-label" htmlFor="workspace-agent">任务职责</label>
+        <label className="fqp-label" htmlFor="workspace-agent">1. 选择助手</label>
         <select id="workspace-agent" className="fqp-input" value={selected?.agentCode ?? ''}
-          onChange={(event) => { setAgentCode(event.target.value); setTemplateLabel(''); setTaskTitle(''); setMaterial(''); setComparisonAgentCodes(comparisonMode ? [event.target.value] : []); }}>
+          onChange={(event) => { setAgentCode(event.target.value); setTemplateLabel(''); }}>
           {availableBindings.map((binding) => <option key={binding.agentCode} value={binding.agentCode}>
             {binding.agentName} · {binding.providerName} · {binding.model}
           </option>)}
         </select>
-        <label className="agent-workspace-comparison-toggle"><input type="checkbox" checked={comparisonMode}
-          onChange={(event) => toggleComparisonMode(event.target.checked)} />多模型对比</label>
-        {comparisonMode && <fieldset className="agent-workspace-comparison-targets">
-          <legend>对比对象（2–3 个）</legend>
-          {availableBindings.map((binding) => <label key={binding.agentCode}>
-            <input type="checkbox" checked={comparisonAgentCodes.includes(binding.agentCode)}
-              disabled={!comparisonAgentCodes.includes(binding.agentCode) && comparisonAgentCodes.length >= 3}
-              onChange={() => toggleComparisonTarget(binding.agentCode)} />
-            {binding.agentName} · {binding.providerName} · {binding.model}
-          </label>)}
-          <p>将对同一材料分别发起 {comparisonTargets.length} 次手动调用；结果独立归档，不会执行任何业务操作。</p>
-        </fieldset>}
+        <span className="fqp-label">2. 想让助手做什么？</span>
         <div className="agent-workspace-template-list" aria-label="任务模板">
           {templates.map((template) => <button type="button" key={template.label}
-            className="agent-workspace-template" data-selected={(selectedTemplate?.label === template.label) || undefined}
+            className="agent-workspace-template" aria-pressed={selectedTemplate?.label === template.label} data-selected={(selectedTemplate?.label === template.label) || undefined}
             onClick={() => chooseTemplate(template.label)}>{template.label}</button>)}
         </div>
-        <label className="fqp-label" htmlFor="workspace-title">归档标题</label>
+        <label className="fqp-label" htmlFor="workspace-title">保存时的标题（选填）</label>
         <input id="workspace-title" className="fqp-input" maxLength={120} value={taskTitle}
           onChange={(event) => setTaskTitle(event.target.value)} placeholder={`默认：${selectedTemplate?.label ?? '任务名称'}`} />
-        <label className="fqp-label" htmlFor="workspace-material">任务材料</label>
+        <label className="fqp-label" htmlFor="workspace-material">3. 粘贴分析材料</label>
         <textarea id="workspace-material" className="fqp-input agent-workspace-input" maxLength={8000}
           value={material} onChange={(event) => setMaterial(event.target.value)}
-          placeholder="选择任务模板后，粘贴需要分析的事实、数据摘要或草稿。" />
-        <div className="agent-workspace-actions"><span>{material.length}/8000</span><button type="button" className="fqp-btn fqp-btn-primary" disabled={running} onClick={() => void run()}>{running ? '分析中…' : comparisonMode ? `运行 ${comparisonTargets.length} 模型对比` : '运行分析'}</button></div>
+          placeholder="例如，贴上赛前预测、实际比分和你想核对的判断。请勿填写密码或密钥。" />
+        <div className="agent-workspace-actions"><span>{material.length}/8000</span><button type="button" className="fqp-btn fqp-btn-primary" disabled={running || !selectedTemplate || !material.trim()} onClick={() => void run()}>{running ? '分析中…' : '运行分析'}</button></div>
       </div>
       <aside className="agent-workspace-brief" aria-label="任务边界">
         <h3>本次任务</h3>
-        <dl><div><dt>调用对象</dt><dd>{selected?.agentName}</dd></div><div><dt>预期产出</dt><dd>{selectedTemplate?.output}</dd></div><div><dt>处理方式</dt><dd>仅在你点击后调用一次模型</dd></div></dl>
+        <dl><div><dt>调用对象</dt><dd>{selected?.agentName}</dd></div><div><dt>预期产出</dt><dd>{selectedTemplate?.output}</dd></div><div><dt>处理方式</dt><dd>{'提交后调用一次模型'}</dd></div></dl>
         <p>模型输出可能出错。请人工核验后，再自行使用其中的结论。</p>
       </aside>
     </div>}
-    <AgentWorkspaceArchive tasks={tasks} totalItems={taskTotal} hasMore={hasMoreTasks} loadingMore={loadingMoreTasks}
+    {archiveLoading ? <p role="status">正在读取历史分析…</p> : archiveError ? <div role="alert" className="agent-workspace-empty">
+      <p>历史分析暂时无法读取。</p>
+      <button type="button" className="fqp-btn" onClick={() => void loadTasks('all').catch(() => setArchiveError(true))}>重试读取历史分析</button>
+    </div> : <AgentWorkspaceArchive tasks={tasks} totalItems={taskTotal} hasMore={hasMoreTasks} loadingMore={loadingMoreTasks}
       reviewFilter={reviewFilter} query={archiveQuery} activeQuery={activeArchiveQuery} busyTaskId={busyTaskId}
       onQueryChange={setArchiveQuery} onSearch={() => void searchArchive()} onReviewFilterChange={(value) => void changeReviewFilter(value)} onLoadMore={() => void loadMoreTasks()}
-      onSetReviewed={(task, reviewNote) => void setReviewed(task, reviewNote)} onRemove={(task) => void removeTask(task)} />
+      onSetReviewed={(task, reviewNote) => void setReviewed(task, reviewNote)} onRemove={(task) => void removeTask(task)} />}
   </section>;
 }

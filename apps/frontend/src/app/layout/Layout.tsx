@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, type ReactNode } from 'react';
+import { useRouter } from '../../core/router';
 import Sidebar from './Sidebar';
 import { LiveStatusProvider } from '../../features/command-center/LiveStatus';
 import GlobalStatusBar from '../../features/command-center/GlobalStatusBar';
@@ -12,6 +13,7 @@ interface LayoutProps {
 
 export default function Layout({ children }: LayoutProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const { currentPath } = useRouter();
   const { logout } = useAuth();
   const { language, setLanguage } = useLanguage();
   const text = shellText(language);
@@ -53,7 +55,7 @@ export default function Layout({ children }: LayoutProps) {
 
       <div className="cc-shell" inert={sidebarOpen}>
       <header className="cc-top-bar">
-      <GlobalStatusBar />
+      <GlobalStatusBar onDashboard={currentPath === '/'} />
       <div className="fqp-top-actions" aria-label={text.accountActions}>
         <label className="fqp-language-select">
           <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="12" cy="12" r="9" /><ellipse cx="12" cy="12" rx="4" ry="9" /><path d="M3 12h18" /></svg>

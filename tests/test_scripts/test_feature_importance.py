@@ -39,7 +39,8 @@ def test_confidence_condition_preserves_uncalibrated_group():
             (0.0, "低信心 (<30%)"),
             (0.4, "中低信心 (30-50%)"),
             (0.6, "中高信心 (50-70%)"),
-            (0.9, "高信心 (>70%)"),
+            (0.7, "高信心 (≥70%)"),
+            (0.9, "高信心 (≥70%)"),
         ):
             actual = db.execute(
                 f"SELECT {case[0]} FROM (SELECT ? AS confidence_score) mp_home", (confidence,)
@@ -286,6 +287,56 @@ def _mock_explanation_artifact(monkeypatch):
     )
 
 
+def test_native_tree_contributions_reconstruct_all_probabilities(monkeypatch):
+    xgb = pytest.importorskip("xgboost")
+    _mock_explanation_artifact(monkeypatch)
+    model = xgb.XGBClassifier(n_estimators=5, max_depth=2, n_jobs=1, random_state=42)
+    labels = np.repeat(np.arange(3), [12, 18, 24])
+    model.fit(labels.reshape(-1, 1), labels)
+    monkeypatch.setattr(feature_importance.explanation_artifact, "load_classifier", lambda _: model)
+    monkeypatch.setattr(feature_importance, "_build_shap_explainer", lambda _: None)
+
+    result = feature_importance.explain_prediction(FakeConnection(), match_id=88)
+    scores = result["shap_values"][0]["outcome_scores"]
+    keys = ["away", "draw", "home"]
+    margins = np.array(result["base_values"]) + [scores[k] for k in keys]
+    weights = np.exp(margins - margins.max())
+    np.testing.assert_allclose(
+        weights / weights.sum(), [result["predicted_probs"][k] for k in keys], atol=0.0001
+    )
+
+
+def test_explanation_names_all_classes_and_preserves_home_score(monkeypatch):
+    _mock_explanation_artifact(monkeypatch)
+    explanation = SimpleNamespace(
+        values=np.array([[[-0.125, 0.375, 0.2500001]]]),
+        base_values=np.array([[0.1, 0.4, 0.5]]),
+    )
+    monkeypatch.setattr(
+        feature_importance, "_build_shap_explainer", lambda model: lambda x: explanation
+    )
+    result = feature_importance.explain_prediction(FakeConnection(), match_id=88)
+    entry = result["shap_values"][0]
+    assert entry["outcome_scores"] == {"away": -0.125, "draw": 0.375, "home": 0.25}
+    assert entry["shap_value"] == 0.25
+    assert entry["shap_abs"] == 0.75
+    assert result["base_values"] == [0.1, 0.4, 0.5]
+
+
+@pytest.mark.parametrize("scores", [[1, 2], [1, 2, np.nan]])
+def test_invalid_class_scores_leave_probabilities_available(monkeypatch, scores):
+    _mock_explanation_artifact(monkeypatch)
+    explanation = SimpleNamespace(
+        values=np.array([[scores]]), base_values=np.array([[0.1, 0.4, 0.5]])
+    )
+    monkeypatch.setattr(
+        feature_importance, "_build_shap_explainer", lambda model: lambda x: explanation
+    )
+    result = feature_importance.explain_prediction(FakeConnection(), match_id=88)
+    assert result["shap_values"] == []
+    assert result["predicted_probs"]["away"] == 0.2
+
+
 def test_prediction_stays_available_when_optional_shap_setup_fails(monkeypatch) -> None:
     _mock_explanation_artifact(monkeypatch)
     monkeypatch.setattr(
@@ -466,3 +517,25 @@ def test_explanation_all_missing_features_returns_friendly_error(monkeypatch):
     assert result["status"] == "error"
     assert "特征" in result["error"]
     factory.assert_not_called()
+
+
+def test_market_probability_unknown_and_boundary():
+    conn = MagicMock()
+    cursor = conn.cursor.return_value.__enter__.return_value
+    cursor.description = []
+    feature_importance.get_condition_performance(conn, dimension="odds_range")
+    case = re.search(
+        r"CASE\s+WHEN mp_home\.market_probability.*?END AS odds_range",
+        cursor.execute.call_args.args[0],
+        re.S,
+    )
+    assert case is not None
+    with sqlite3.connect(":memory:") as db:
+        for value, expected in (
+            (None, "未知"),
+            (0.69, "中高概率 (55-70%)"),
+            (0.7, "高概率 (≥70%)"),
+        ):
+            assert db.execute(
+                f"SELECT {case[0]} FROM (SELECT ? AS market_probability) mp_home", (value,)
+            ).fetchone() == (expected,)

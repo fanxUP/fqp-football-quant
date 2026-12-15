@@ -18,7 +18,6 @@ const RecommendationDetailPage = lazy(() => import('./pages/RecommendationDetail
 const ModelsPage = lazy(() => import('./pages/ModelsPage'));
 const DataHealthPage = lazy(() => import('./pages/DataHealthPage'));
 const EventsPage = lazy(() => import('./pages/EventsPage'));
-const ModulesPage = lazy(() => import('./pages/ModulesPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const ModelProvidersPage = lazy(() => import('./pages/ModelProvidersPage'));
 const AgentWorkspacePage = lazy(() => import('./pages/AgentWorkspacePage'));
@@ -28,9 +27,7 @@ const PoolPage = lazy(() => import('./pages/PoolPage'));
 const AnalysisPage = lazy(() => import('./pages/AnalysisPage'));
 const BettingCenterPage = lazy(() => import('./pages/BettingCenterPage'));
 const OddsMovementPage = lazy(() => import('./pages/OddsMovementPage'));
-const UpsetsPage = lazy(() => import('./pages/UpsetsPage'));
 const ReviewsPage = lazy(() => import('./pages/ReviewsPage'));
-const NewsIntelligencePage = lazy(() => import('./pages/NewsIntelligencePage'));
 
 function RedirectTo({ path, text = '正在进入页面...' }: { path: string; text?: string }) {
   const { translate } = useLanguage();
@@ -57,7 +54,6 @@ const routes = [
   { path: '/models', render: () => <ModelsPage /> },
   { path: '/data-health', render: () => <DataHealthPage /> },
   { path: '/events', render: () => <EventsPage /> },
-  { path: '/modules', render: () => <ModulesPage /> },
   { path: '/settings', render: () => <SettingsPage /> },
   { path: '/model-providers', render: () => <ModelProvidersPage /> },
   { path: '/agent-workspace', render: () => <AgentWorkspacePage /> },
@@ -78,8 +74,6 @@ const routes = [
   { path: '/competition', render: () => <BettingCenterPage initialTab="competition" /> },
   { path: '/competition/history', render: () => <RedirectTo path="/betting?tab=competition" text="正在进入投注中心..." /> },
   { path: '/odds', render: () => <OddsMovementPage /> },
-  { path: '/upsets', render: () => <UpsetsPage /> },
-  { path: '/news-intelligence', render: () => <NewsIntelligencePage /> },
 ];
 
 createRouter(routes);

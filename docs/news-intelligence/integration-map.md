@@ -1,3 +1,5 @@
+> 2026-12-15 已退役新闻采集、事件、影子预测及推荐修正。下文仅供历史追溯。
+
 # 新闻情报集成地图
 
 ## 现有可复用链路
@@ -9,7 +11,7 @@
 | 特征快照 | `scripts/jobs/run_feature_snapshot_build.py` | P3 追加版本化新闻特征面板 |
 | 预测运行 | `scripts/jobs/run_model_prediction.py` | P4 只注册独立影子模型，不修改基线输出 |
 | 模型表现 | `apps/backend/src/routers/predictions.py` | P4 展示新闻影子模型指标 |
-| 冷门证据 | `sql/48_upset_intelligence_schema.sql` | 只引用已验证新闻事件，不复制原文 |
+| 冷门证据 | `sql/48_upset_intelligence_schema.sql` | 已退役，仅保留历史记录 |
 | 比赛复盘证据 | `apps/backend/src/services/match_review.py` | T+120M 证据进入复盘摘要 |
 | 自动报告 | `scripts/jobs/report_generation.py` | 使用冻结证据摘要，不重新抓取历史新闻 |
 | 调度审计 | `scripts/jobs/run_scheduler.py`、`ai_job_runs` | 新任务沿用单调度器与运行审计 |
@@ -24,7 +26,7 @@
 - 官方赛程、赔率和赛果采集。
 - 基线预测与推荐候选生成。
 - 投注、风控、结算和时光机补录。
-- 现有伤停、阵容、冷门和复盘任务。
+- 现有伤停、阵容和复盘任务。
 
 P4 之前 `run_model_prediction.py` 不读取新闻特征。P5 的人工晋升也只能启用一个新的、
 版本锁定的模型版本，并保留一键回退到基线版本的能力。

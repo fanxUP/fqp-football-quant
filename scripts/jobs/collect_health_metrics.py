@@ -1,14 +1,5 @@
 """Operational health metrics collection job.
 
-Stage 8: Daily job (23:55) that computes all 7 Stage 8 KPIs:
-  1. Continuous uptime (days since last restart)
-  2. Official collection success rate (target >= 98%)
-  3. Odds snapshot missing rate (target <= 2%)
-  4. Review generation success rate (target >= 99%)
-  5. Backup success rate (target = 100%)
-  6. Evidence chain completeness (target = 100%)
-  7. Data contamination count (target = 0)
-
 Stores results in operational_health_snapshots for dashboard and alerting.
 """
 
@@ -16,14 +7,12 @@ from __future__ import annotations
 
 import os
 import shutil
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from typing import Any
 
 from apps.backend.src.db import get_db
 from scripts.business_time import business_today
-from scripts.local.scheduler_heartbeat import is_scheduler_alive
-from scripts.local.service_health import is_http_service_alive
-from scripts.local.worker_heartbeat import is_worker_alive
+from scripts.local.service_health import get_live_service_status
 from scripts.ops_storage import (
     get_backup_success_rate,
     get_contamination_stats,
@@ -111,88 +100,6 @@ def _compute_odds_missing_rate(conn: Any) -> dict:
     }
 
 
-def _compute_review_generation_rate(
-    conn: Any,
-    review_end: date | None = None,
-) -> dict:
-    """Compute review success only for dates whose official matches all settled."""
-    end = review_end or (business_today() - timedelta(days=1))
-    start = end - timedelta(days=29)
-    with conn.cursor() as cur:
-        completed_days_sql = """
-            SELECT match.business_date
-            FROM official_matches match
-            LEFT JOIN official_results result ON result.match_id = match.id
-            WHERE match.business_date BETWEEN %(start)s AND %(end)s
-            GROUP BY match.business_date
-            HAVING COUNT(*) > 0
-               AND COUNT(*) = COUNT(*) FILTER (
-                   WHERE result.result_status IN ('confirmed', 'final')
-               )
-        """
-        cur.execute(
-            f"""
-            SELECT COUNT(*)
-            FROM daily_reviews review
-            WHERE review.review_date IN ({completed_days_sql})
-              AND review.summary_text IS NOT NULL
-              AND review.summary_text != ''
-            """,
-            {"start": start, "end": end},
-        )
-        success = cur.fetchone()[0] or 0
-        cur.execute(
-            f"SELECT COUNT(*) FROM ({completed_days_sql}) completed_days",
-            {"start": start, "end": end},
-        )
-        expected = cur.fetchone()[0] or 0
-    rate = round(success / expected, 4) if expected > 0 else 1.0
-    return {
-        "total_reviews_expected": expected,
-        "successful_review_generations": success,
-        "rate": min(rate, 1.0),
-    }
-
-
-def _compute_uptime_days(
-    conn: Any,
-    business_date: date,
-    services: dict[str, bool],
-) -> int:
-    """Count consecutive healthy calendar dates without same-day inflation."""
-    if not all(services.values()):
-        return 0
-    with conn.cursor() as cur:
-        cur.execute(
-            """SELECT snapshot_date, scheduler_running, worker_running,
-                      api_responding, db_responding
-               FROM operational_health_snapshots
-               WHERE snapshot_date < %s
-                 AND snapshot_date >= %s - INTERVAL '366 days'
-               ORDER BY snapshot_date DESC""",
-            (business_date, business_date),
-        )
-        rows = cur.fetchall()
-
-    healthy_dates = {row[0] for row in rows if all(bool(value) for value in row[1:5])}
-    uptime_days = 1
-    expected_date = business_date - timedelta(days=1)
-    while expected_date in healthy_dates:
-        uptime_days += 1
-        expected_date -= timedelta(days=1)
-    return uptime_days
-
-
-def _check_system_services(conn: Any) -> dict:
-    """Check if core services are responding."""
-    return {
-        "scheduler_running": is_scheduler_alive(),
-        "worker_running": is_worker_alive(),
-        "api_responding": is_http_service_alive(),
-        "db_responding": True,
-    }
-
-
 def _get_disk_usage() -> float | None:
     """Get disk usage percentage for the data directory."""
     data_dir = os.environ.get("FQP_DATA_DIR", "./data")
@@ -217,41 +124,29 @@ def _latest_backup_timestamp(latest_backup: dict[str, Any] | None) -> Any:
 
 
 def run(dry_run: bool = False) -> dict[str, Any]:
-    """Collect operational health metrics for today.
-
-    Computes all 7 Stage 8 KPIs and stores a health snapshot.
-
-    Returns:
-        Summary dict with all computed metrics.
-    """
+    """Collect operational health metrics for today."""
     snap_time = _now()
     today = business_today()
 
     with get_db() as conn:
-        # 1. Official collection success rate
+        # Official collection success rate
         official = _compute_official_collection_rate(conn, today)
 
-        # 2. Odds snapshot missing rate
+        # Odds snapshot missing rate
         odds_missing = _compute_odds_missing_rate(conn)
 
-        # 3. Review generation success rate
-        reviews = _compute_review_generation_rate(conn)
-
-        # 4. Backup success rate (last 30 days)
+        # Backup success rate (last 30 days)
         backups = get_backup_success_rate(conn, days=30)
         latest_backup = get_latest_backup_log(conn)
 
-        # 5. Evidence chain completeness
+        # Evidence chain completeness
         evidence = get_evidence_chain_stats(conn, days=30)
 
-        # 6. Data contamination
+        # Data contamination
         contamination = get_contamination_stats(conn, days=30)
 
         # System services
-        services = _check_system_services(conn)
-
-        # 7. Uptime
-        uptime_days = _compute_uptime_days(conn, today, services)
+        services = get_live_service_status()
 
         # Disk usage
         disk_pct = _get_disk_usage()
@@ -259,7 +154,6 @@ def run(dry_run: bool = False) -> dict[str, Any]:
         # Determine overall health status
         official_ok = official["rate"] >= 0.98
         odds_ok = odds_missing["rate"] <= 0.02
-        reviews_ok = reviews["rate"] >= 0.99
         backup_ok = is_latest_backup_healthy(latest_backup)
         evidence_ok = bool(
             evidence["has_data"]
@@ -277,7 +171,6 @@ def run(dry_run: bool = False) -> dict[str, Any]:
             [
                 official_ok,
                 odds_ok,
-                reviews_ok,
                 backup_ok,
                 evidence_ok,
                 contamination_ok,
@@ -288,7 +181,7 @@ def run(dry_run: bool = False) -> dict[str, Any]:
 
         if all_ok:
             overall = "healthy"
-            notes = "All Stage 8 metrics within targets."
+            notes = "采集、备份、审计和服务检查通过。"
         elif any_critical:
             overall = "critical"
             notes_parts = []
@@ -314,8 +207,6 @@ def run(dry_run: bool = False) -> dict[str, Any]:
             notes_parts = []
             if not odds_ok:
                 notes_parts.append(f"赔率缺失率 {odds_missing['rate']:.1%} > 2%")
-            if not reviews_ok:
-                notes_parts.append(f"日报成功率 {reviews['rate']:.1%} < 99%")
             if not backup_ok:
                 notes_parts.append("最近备份超时或未通过恢复校验")
             if not evidence_ok:
@@ -348,10 +239,8 @@ def run(dry_run: bool = False) -> dict[str, Any]:
         snapshot = {
             "snapshot_date": today.isoformat(),
             "snapshot_time": snap_time,
-            "continuous_uptime_days": uptime_days,
             "official_collection_success_rate": official["rate"],
             "odds_snapshot_missing_rate": odds_missing["rate"],
-            "review_generation_success_rate": reviews["rate"],
             "backup_success": backup_ok,
             "evidence_chain_completeness_rate": evidence["completeness_rate"],
             "data_contamination_count": contamination_count,
@@ -359,8 +248,6 @@ def run(dry_run: bool = False) -> dict[str, Any]:
             "successful_official_collections": official["successful_official_collections"],
             "total_odds_snapshots_expected": odds_missing["total_odds_snapshots_expected"],
             "missing_odds_snapshots": odds_missing["missing_odds_snapshots"],
-            "total_reviews_expected": reviews["total_reviews_expected"],
-            "successful_review_generations": reviews["successful_review_generations"],
             "total_recommendations": evidence["unique_recommendations"],
             "recommendations_with_full_chain": evidence["complete_chains"],
             "contamination_issues_found": contamination["contamination_found"],
@@ -375,7 +262,6 @@ def run(dry_run: bool = False) -> dict[str, Any]:
             "raw_details": {
                 "official": official,
                 "odds_missing": odds_missing,
-                "reviews": reviews,
                 "backups": backups,
                 "latest_backup": latest_backup,
                 "evidence": evidence,
@@ -393,11 +279,9 @@ def run(dry_run: bool = False) -> dict[str, Any]:
         "metrics": {
             "official_collection_rate": official["rate"],
             "odds_missing_rate": odds_missing["rate"],
-            "review_generation_rate": reviews["rate"],
             "backup_success_rate": backups["success_rate"],
             "evidence_chain_completeness": evidence["completeness_rate"],
             "data_contamination_count": contamination_count,
-            "uptime_days": uptime_days,
             "disk_usage_pct": disk_pct,
         },
         "notes": notes,

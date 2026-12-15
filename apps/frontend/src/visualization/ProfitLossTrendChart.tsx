@@ -49,22 +49,25 @@ export function buildProfitLossTrendOption(
       valueFormatter: (value: number) => `¥${Number(value).toFixed(2)}`,
     },
     legend: {
-      type: 'scroll',
+      type: 'plain',
+      itemWidth: 16,
+      itemHeight: 10,
+      textStyle: { color: CHART_COLORS.text, fontSize: 12 },
+      formatter: (name: string) => name.replace('智能代理', 'AI ').replace('我的', '我 ').replace('盈亏', ''),
       top: 0,
       left: 0,
       right: 0,
       data: ['我的当日盈亏', '智能代理当日盈亏', '我的累计盈亏', '智能代理累计盈亏'],
     },
-    grid: { left: 18, right: 24, top: 56, bottom: 24, containLabel: true },
+    grid: { left: 18, right: 24, top: 74, bottom: 24, containLabel: true },
     xAxis: {
       type: 'category',
-      name: '时间',
-      nameLocation: 'end',
       boundaryGap: true,
       data: data.map((point) => point.date),
       axisLabel: {
         formatter: (value: string) => value.slice(5),
         hideOverlap: true,
+        color: CHART_COLORS.textMuted,
       },
     },
     yAxis: {
@@ -72,7 +75,8 @@ export function buildProfitLossTrendOption(
       name: '金额（元）',
       min: -amountLimit,
       max: amountLimit,
-      axisLabel: { formatter: (value: number) => `¥${value.toFixed(0)}` },
+      axisLabel: { color: CHART_COLORS.textMuted, formatter: (value: number) => `¥${Number(value.toFixed(2))}` },
+      splitLine: { lineStyle: { color: CHART_COLORS.gridLine } },
       splitNumber: 6,
     },
     series: [
@@ -123,11 +127,11 @@ export default function ProfitLossTrendChart({
   return (
     <ChartCard
       title="每日与累计盈亏趋势"
-      subtitle="从首张含投注明细的彩票开始；柱表示当日盈亏，线表示累计盈亏，0 元为金额中线"
+      subtitle="柱表示当日盈亏，线表示所选时段内的累计盈亏。只显示有结算的日期，单方无结算时当日按零计。"
       option={option}
       height={340}
       empty={data.length === 0}
-      emptyReason="暂无含投注明细的彩票"
+      emptyReason="所选范围暂无结算"
       updatedAt={updatedAt}
     />
   );

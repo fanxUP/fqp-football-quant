@@ -10,6 +10,7 @@ from typing import Any
 FRONTEND_MANIFEST = "apps/frontend/package.json"
 FRONTEND_LOCK = "apps/frontend/package-lock.json"
 ALLOWED_DIRECT_DEV_DEPENDENCIES = {"vite", "vitest"}
+REMOVABLE_SCENE_DEPENDENCIES = {"@react-three/fiber", "three", "@types/three"}
 
 
 def _same_except_key(before: dict[str, Any], after: dict[str, Any], key: str) -> bool:
@@ -141,6 +142,68 @@ def frontend_dev_dependency_change_only(
     return True
 
 
+def frontend_scene_removal_only(
+    old_manifest: dict[str, Any],
+    new_manifest: dict[str, Any],
+    old_lock: dict[str, Any],
+    new_lock: dict[str, Any],
+) -> bool:
+    """Allow removal of the retired scene packages without upgrading other packages."""
+    fields = ("dependencies", "devDependencies")
+    if {k: v for k, v in old_manifest.items() if k not in fields} != {
+        k: v for k, v in new_manifest.items() if k not in fields
+    }:
+        return False
+    removed: set[str] = set()
+    for field in fields:
+        before, after = old_manifest.get(field, {}), new_manifest.get(field, {})
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            return False
+        if any(name not in before or before[name] != version for name, version in after.items()):
+            return False
+        removed.update(before.keys() - after.keys())
+    if not removed or not removed <= REMOVABLE_SCENE_DEPENDENCIES:
+        return False
+    if not _same_except_key(old_lock, new_lock, "packages"):
+        return False
+    before, after = old_lock.get("packages"), new_lock.get("packages")
+    if (
+        not isinstance(before, dict)
+        or not isinstance(after, dict)
+        or not after.keys() <= before.keys()
+    ):
+        return False
+    old_root, new_root = before.get(""), after.get("")
+    if not isinstance(old_root, dict) or not isinstance(new_root, dict):
+        return False
+    for field in fields:
+        if old_root.get(field, {}) != old_manifest.get(field, {}) or new_root.get(
+            field, {}
+        ) != new_manifest.get(field, {}):
+            return False
+    if {k: v for k, v in old_root.items() if k not in fields} != {
+        k: v for k, v in new_root.items() if k not in fields
+    }:
+        return False
+    closure = _dev_dependency_closure(before, removed)
+    if closure is None or not (before.keys() - after.keys()) <= closure:
+        return False
+    for path in (before.keys() & after.keys()) - {""}:
+        if before[path] == after[path]:
+            continue
+        # npm may mark shared dependencies as dev-only after removing a runtime dependency.
+        if (
+            path not in closure
+            or not isinstance(before[path], dict)
+            or not isinstance(after[path], dict)
+            or after[path].get("dev") is not True
+            or {k: v for k, v in after[path].items() if k != "dev"}
+            != {k: v for k, v in before[path].items() if k != "dev"}
+        ):
+            return False
+    return True
+
+
 def _read_json_at_revision(revision: str, path: str) -> dict[str, Any]:
     raw = subprocess.run(
         ["git", "show", f"{revision}:{path}"],
@@ -161,22 +224,25 @@ def main() -> int:
         return 2
     old_sha, new_sha = sys.argv[1:]
     try:
-        allowed = frontend_dev_dependency_change_only(
+        inputs = (
             _read_json_at_revision(old_sha, FRONTEND_MANIFEST),
             _read_json_at_revision(new_sha, FRONTEND_MANIFEST),
             _read_json_at_revision(old_sha, FRONTEND_LOCK),
             _read_json_at_revision(new_sha, FRONTEND_LOCK),
+        )
+        allowed = frontend_dev_dependency_change_only(*inputs) or frontend_scene_removal_only(
+            *inputs
         )
     except (OSError, subprocess.SubprocessError, ValueError, json.JSONDecodeError) as exc:
         print(f"Could not classify frontend dependencies: {exc}", file=sys.stderr)
         return 1
     if not allowed:
         print(
-            "Frontend changes are not limited to Vite/Vitest dev-only dependencies.",
+            "Frontend changes exceed the supported dependency release policies.",
             file=sys.stderr,
         )
         return 1
-    print("Frontend dependency diff is limited to Vite/Vitest dev dependencies.")
+    print("Frontend dependency diff matches a supported release policy.")
     return 0
 
 

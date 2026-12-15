@@ -39,7 +39,6 @@ _BOUNDED_PATHS = {
     "/api/analysis/evaluation/by-condition",
     "/api/analysis/models/compare",
     "/api/dashboard/today",
-    "/api/dashboard/model-performance",
 }
 
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { api } from '../../core/apiClient';
 import type { FixtureSeasonReference, HistoryDomain, HistoryReference } from '../../core/types';
 import useManualEvidence from '../../pages/useManualEvidence';
@@ -81,8 +81,8 @@ function HistoryRows({ matchId, domain, offset, batchRef, onPage }: {
     if (!validSeason(data.fixture_season)) throw new Error('历史参考与所选比赛、批次或分页不一致');
     return data;
   });
-  // A late response from an unmounted query cannot replace the pinned batch.
-  useEffect(() => { if (resource.data?.batch) batchRef.current = resource.data.batch.id; }, [resource.data, batchRef]);
+  // Pin the committed batch before a refresh or tab switch can use it.
+  useLayoutEffect(() => { if (resource.data?.batch) batchRef.current = resource.data.batch.id; }, [resource.data, batchRef]);
   const data = resource.data;
   function rowContent(row: HistoryReference['rows'][number]) {
     const v = row.value;
@@ -109,7 +109,7 @@ function HistoryRows({ matchId, domain, offset, batchRef, onPage }: {
     }
   }
   return <>
-    <ReadEvidenceStatus resource={resource} label="刷新历史参考" note="接收时间不代表来源公布时间" />
+    <ReadEvidenceStatus resource={resource} label="刷新历史参考" note="资料公布时间以原始来源为准" />
     {data && <FixtureSeason season={data.fixture_season} />}
     {data?.status === 'unmatched' && <p>该比赛尚无经过核实的历史资料映射，不能据此判断来源没有数据。</p>}
     {data?.status === 'ambiguous' && <p>该比赛对应多个来源身份，待核实后展示历史资料。</p>}

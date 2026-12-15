@@ -1,29 +1,19 @@
-"""Generate the Agent's daily virtual recommendation portfolio.
-
-The Agent recommends; the user decides whether to place a real bet.  The
-¥500 bankroll in this module is virtual competition capital, so risk and EV
-are displayed as evidence instead of being used as extra veto layers.
-
-Only three hard boundaries remain:
-1. the prediction has independent, valid model evidence;
-2. the bound feature snapshot reaches the minimum evidence score;
-3. the option has valid official odds and a currently open betting route.
-"""
+"""Record up to five positive-EV singles per day, one virtual unit each."""
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
 from datetime import date
-from math import floor
+from math import isfinite
 from typing import Any, NamedTuple
 
 from apps.backend.src.db import get_db
 from scripts.agents.task_queue import finish_tracked_job, start_tracked_job
-from scripts.competition_storage import AGENT_DAILY_BUDGET
-from scripts.daily_decision_storage import upsert_agent_daily_decision
-from scripts.model_storage import MAX_SINGLE_TICKET_MULTIPLE, store_simulation_ticket
+from scripts.daily_decision_storage import AGENT_DAILY_BUDGET, upsert_agent_daily_decision
+from scripts.model_storage import store_simulation_ticket
 from scripts.prediction_input_fence import CURRENT_PREDICTION_INPUT_SQL
+from scripts.recommendation_checks import checks_available, save_check
 from scripts.recommendation_prediction_loader import (
     has_sellable_recommendation_markets,
     load_actionable_predictions,
@@ -35,9 +25,7 @@ from scripts.sporttery_sales import SportterySalesWindow, get_sporttery_sales_wi
 ALL_MODELS = ["market_baseline", "elo_rating", "dixon_coles", "maher_poisson"]
 MIN_EVIDENCE_QUALITY = 30
 STAKE_UNIT = 2.0
-# 体彩单张票最多 50 倍。日预算可分拆为多张票，不限制推荐计划的总倍投。
-MAX_TICKET_STAKE = STAKE_UNIT * MAX_SINGLE_TICKET_MULTIPLE
-MAX_DAILY_SELECTIONS = 5
+MAX_DAILY_SELECTIONS = min(5, int(AGENT_DAILY_BUDGET / STAKE_UNIT))
 logger = logging.getLogger(__name__)
 
 
@@ -46,8 +34,7 @@ class CandidatePool:
     status: str
     note: str
     candidates: list[dict[str, Any]] = field(default_factory=list)
-    single_allowed: set[tuple[int, str]] = field(default_factory=set)
-    pass_allowed: set[tuple[int, str]] = field(default_factory=set)
+    match_check: str | None = None
 
 
 class LockedBudgetPlan(NamedTuple):
@@ -58,15 +45,6 @@ class LockedBudgetPlan(NamedTuple):
     has_tickets: bool
 
 
-def _official_stake(value: float) -> float:
-    """Round virtual stake down to the official two-yuan unit."""
-    return float(floor(max(0.0, value) / STAKE_UNIT) * STAKE_UNIT)
-
-
-def _payout_cap(match_count: int) -> float:
-    return payout_cap(match_count)
-
-
 def _prediction_sp_value(prediction_row: tuple[Any, ...]) -> float:
     """Read SP from the fixed actionable-prediction query layout."""
     value = prediction_row[16]
@@ -75,7 +53,7 @@ def _prediction_sp_value(prediction_row: tuple[Any, ...]) -> float:
 
 def _market_sp_quality(
     predictions: list[tuple[Any, ...]],
-) -> tuple[dict[tuple[int, str], bool], int]:
+) -> dict[tuple[int, str], bool]:
     """Reject missing or obviously duplicated odds within one market."""
     market_values: dict[tuple[int, str], dict[str, float]] = {}
     for prediction in predictions:
@@ -88,10 +66,7 @@ def _market_sp_quality(
         quality[market_key] = not (
             any(value <= 0 for value in values) or (len(values) >= 2 and len(set(values)) == 1)
         )
-    valid_match_count = len(
-        {match_id for (match_id, _play_type), is_valid in quality.items() if is_valid}
-    )
-    return quality, valid_match_count
+    return quality
 
 
 def _load_prediction_feature_quality(
@@ -115,12 +90,7 @@ def _load_prediction_feature_quality(
 
 
 def _select_daily_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Choose one transparent model recommendation per match.
-
-    First retain the highest model probability within each play type, then use
-    EV only to rank the remaining play types for that match. Negative EV is
-    preserved instead of hidden; it is evidence for the user's own decision.
-    """
+    """Check EV only after identifying each market favorite."""
     by_market: dict[tuple[int, str], dict[str, Any]] = {}
     for candidate in candidates:
         key = (candidate["match_id"], candidate["play_type"])
@@ -128,132 +98,46 @@ def _select_daily_candidates(candidates: list[dict[str, Any]]) -> list[dict[str,
         if current is None or candidate["model_probability"] > current["model_probability"]:
             by_market[key] = candidate
 
+    def rank(item: dict[str, Any]) -> tuple[float, float]:
+        return item["ev"], item["model_probability"]
+
     by_match: dict[int, dict[str, Any]] = {}
-    for candidate in by_market.values():
-        match_id = candidate["match_id"]
-        current = by_match.get(match_id)
-        candidate_rank = (candidate["ev"], candidate["model_probability"])
-        current_rank = (
-            (current["ev"], current["model_probability"])
-            if current is not None
-            else (float("-inf"), float("-inf"))
-        )
-        if candidate_rank > current_rank:
-            by_match[match_id] = candidate
-    return sorted(
-        by_match.values(),
-        key=lambda item: (item["ev"], item["model_probability"]),
-        reverse=True,
-    )
+    for item in by_market.values():
+        if not (isfinite(item["ev"]) and item["ev"] > 0):
+            continue
+        current = by_match.get(item["match_id"])
+        if current is None or rank(item) > rank(current):
+            by_match[item["match_id"]] = item
+    return sorted(by_match.values(), key=rank, reverse=True)
 
 
-def _market_allows_pass(raw_json: dict[str, Any] | None) -> bool:
-    pool = (raw_json or {}).get("_pool") or {}
-    for permission_key in ("allUp", "bettingAllup", "cbtAllUp", "intAllUp"):
-        value = pool.get(permission_key)
-        if value is True or value == 1 or value == "1":
-            return True
-    return False
-
-
-def _split_budget(total: float, count: int) -> list[float]:
-    if count <= 0:
+def _build_virtual_recommendation_tickets(pool: CandidatePool) -> list[dict[str, Any]]:
+    if pool.status != "ready":
         return []
-    total_units = int(_official_stake(total) / STAKE_UNIT)
-    base_units, remainder = divmod(total_units, count)
-    return [
-        float((base_units + (1 if index < remainder else 0)) * STAKE_UNIT) for index in range(count)
-    ]
-
-
-def _stake_chunks(stake: float) -> list[float]:
-    chunks: list[float] = []
-    remaining = _official_stake(stake)
-    while remaining > 0:
-        chunk = min(remaining, MAX_TICKET_STAKE)
-        chunks.append(chunk)
-        remaining = round(remaining - chunk, 2)
-    return chunks
-
-
-def _combined_metrics(items: list[dict[str, Any]]) -> tuple[float, float]:
-    combined_sp = 1.0
-    combined_ev = 1.0
-    for item in items:
-        combined_sp *= float(item.get("sp_value") or 0)
-        combined_ev *= float(item.get("ev") or 0) + 1
-    return combined_sp, combined_ev - 1
-
-
-def _ticket_entry(
-    items: list[dict[str, Any]],
-    *,
-    pass_type: str,
-    stake: float,
-) -> dict[str, Any]:
-    combined_sp, combined_ev = _combined_metrics(items)
-    match_count = len(items)
-    return {
-        "ticket": {
+    planned = []
+    for pick in pool.candidates[:MAX_DAILY_SELECTIONS]:
+        sp, ev = pick["sp_value"], pick["ev"]
+        if not (isfinite(sp) and sp > 1 and isfinite(ev) and ev > 0):
+            return []
+        prize = round(min(STAKE_UNIT * sp, payout_cap(1)), 2)
+        ticket = {
             "strategy_pool": "agent_virtual_recommendation",
             "ticket_type": "virtual_recommendation",
-            "pass_type": pass_type,
-            "suggested_stake": stake,
-            "multiple": int(stake / STAKE_UNIT),
+            "pass_type": "single",
             "bet_count": 1,
-            "estimated_return": round(min(stake * combined_sp, _payout_cap(match_count)), 2),
-            "max_return": round(min(stake * combined_sp, _payout_cap(match_count)), 2),
-            "expected_value": round(combined_ev, 4),
+            "multiple": 1,
+            "suggested_stake": STAKE_UNIT,
+            "estimated_return": prize,
+            "max_return": prize,
+            "expected_value": round(ev, 4),
             "risk_level": "reference",
             "ticket_status": "generated",
             "rule_metadata": {
                 "source": "sporttery_rules",
-                "virtual_competition": True,
                 "user_decides_real_purchase": True,
             },
-        },
-        "items": items,
-    }
-
-
-def _build_virtual_recommendation_tickets(
-    candidates: list[dict[str, Any]],
-    *,
-    single_allowed: set[tuple[int, str]],
-    pass_allowed: set[tuple[int, str]],
-    daily_budget: float = AGENT_DAILY_BUDGET,
-) -> list[dict[str, Any]]:
-    """Allocate the full virtual bankroll without risk-based vetoes."""
-    eligible = [candidate for candidate in candidates if float(candidate.get("sp_value") or 0) > 0]
-    singles = [
-        candidate
-        for candidate in eligible
-        if (candidate["match_id"], candidate["play_type"]) in single_allowed
-    ][:MAX_DAILY_SELECTIONS]
-
-    planned: list[dict[str, Any]] = []
-    if singles:
-        for candidate, allocated in zip(
-            singles, _split_budget(daily_budget, len(singles)), strict=True
-        ):
-            for chunk in _stake_chunks(allocated):
-                planned.append(_ticket_entry([candidate], pass_type="single", stake=chunk))
-        return planned
-
-    pass_candidates: list[dict[str, Any]] = []
-    seen_matches: set[int] = set()
-    for candidate in eligible:
-        key = (candidate["match_id"], candidate["play_type"])
-        if key not in pass_allowed or candidate["match_id"] in seen_matches:
-            continue
-        pass_candidates.append(candidate)
-        seen_matches.add(candidate["match_id"])
-        if len(pass_candidates) == 2:
-            break
-    if len(pass_candidates) != 2:
-        return []
-    for chunk in _stake_chunks(daily_budget):
-        planned.append(_ticket_entry(pass_candidates, pass_type="2x1", stake=chunk))
+        }
+        planned.append({"ticket": ticket, "items": [pick]})
     return planned
 
 
@@ -272,19 +156,8 @@ def _option_label(code: str, play_type: str = "spf") -> str:
 
 def _make_item(candidate: dict[str, Any]) -> dict[str, Any]:
     return {
-        "match_id": candidate["match_id"],
-        "odds_snapshot_id": candidate["odds_snapshot_id"],
+        **candidate,
         "model_prediction_id": candidate["prediction_id"],
-        "feature_snapshot_id": candidate.get("feature_snapshot_id"),
-        "play_type": candidate["play_type"],
-        "option_code": candidate["option_code"],
-        "option_name": candidate["option_name"],
-        "sp_value": candidate["sp_value"],
-        "model_probability": candidate["model_probability"],
-        "market_probability": candidate["market_probability"],
-        "ev": candidate["ev"],
-        "confidence_score": candidate["confidence_score"],
-        "risk_score": candidate["risk_score"],
         "odds_source": "official",
     }
 
@@ -386,21 +259,66 @@ def _parse_candidates(
     return candidates
 
 
+def _explain_current_selection(
+    match_id, predictions, market_quality, quality_map, qualified, singles, candidates
+) -> tuple[str, str]:
+    """Explain this read only, using the full pool before API pagination."""
+    rows = [row for row in predictions if row[1] == match_id]
+    if not rows:
+        return "unknown", "未找到同时符合在售、官方赔率和赛前预测要求的记录，无法确定具体缺哪一项。"
+    if not any(item["match_id"] == match_id for item in qualified):
+        valid = [row for row in rows if market_quality.get((match_id, row[3]))]
+        if not valid:
+            return "odds", "本场可查玩法的官方赔率缺失、无效或各选项赔率完全相同，未通过检查。"
+        scores = [quality_map.get(int(row[11])) if row[11] else None for row in valid]
+        if None in scores:
+            return (
+                "quality",
+                f"赔率通过检查，但预测所用的资料评分缺失或低于 {MIN_EVIDENCE_QUALITY} 分。",
+            )
+        return (
+            "quality",
+            f"赔率通过检查，但预测所用的资料最高只有 {max(score for score in scores if score is not None):g} 分，低于 {MIN_EVIDENCE_QUALITY} 分。",
+        )
+    rank = next((n for n, row in enumerate(candidates, 1) if row["match_id"] == match_id), None)
+    if rank is None:
+        if any(item["match_id"] == match_id for item in singles):
+            return "ev", "本场各单关玩法的首选结果均未通过正期望检查。"
+        return "single", "本场通过检查的玩法不支持单关，自动推荐不拼串关。"
+    limit = MAX_DAILY_SELECTIONS
+    outcome = "会选中本场" if rank <= limit else "本场排在名额之外"
+    return ("quota" if rank > limit else "eligible"), (
+        f"本场在 {len(candidates)} 场可单独选择的比赛中排第 {rank}，最多选 {limit} 场，{outcome}。"
+    )
+
+
 def load_recommendation_candidates(
     conn: Any,
     *,
     sales_window: SportterySalesWindow | None = None,
     collection_issues: list[CollectionIssue] | None = None,
+    explain_match_id: int | None = None,
+    archive: dict[int, dict] | None = None,
 ) -> CandidatePool:
     """Read current qualifying predictions with the same rules used for virtual tickets."""
     predictions = load_actionable_predictions(conn, ALL_MODELS)
+    if archive is not None:
+        for row in predictions:
+            archive[row[1]] = {
+                "matchId": row[1],
+                "home": row[12],
+                "away": row[13],
+                "selected": False,
+                "reasonCode": "closed",
+                "reason": "当时可查的预测没有对应的开放玩法。",
+            }
     market_permissions = []
     if predictions:
         match_ids = sorted({prediction[1] for prediction in predictions})
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT match_id, play_type, is_single_allowed, raw_json
+                SELECT match_id, play_type, is_single_allowed
                 FROM official_markets
                 WHERE match_id = ANY(%s) AND is_open = true
                 """,
@@ -421,36 +339,51 @@ def load_recommendation_candidates(
             return CandidatePool("collection_unavailable", f"{note}，暂无法确认推荐条件")
         return CandidatePool("no_sellable_matches", "暂无符合销售条件的官方在售场次")
 
-    market_quality, _valid_match_count = _market_sp_quality(predictions)
+    market_quality = _market_sp_quality(predictions)
     quality_map = _load_prediction_feature_quality(conn, predictions)
     qualified = _parse_candidates(predictions, quality_map, market_quality)
     single_allowed = {(row[0], row[1]) for row in market_permissions if row[2]}
-    pass_allowed = {(row[0], row[1]) for row in market_permissions if _market_allows_pass(row[3])}
     singles = [
         item for item in qualified if (item["match_id"], item["play_type"]) in single_allowed
     ]
-    passes = [item for item in qualified if (item["match_id"], item["play_type"]) in pass_allowed]
-    candidates = _select_daily_candidates(singles or passes)
-    if qualified and not candidates:
-        return CandidatePool("insufficient_conditions", "暂无可投注的单关或串关选项")
-    if not candidates:
-        return CandidatePool(
-            "insufficient_conditions",
-            f"官方赔率不可用或模型证据完整度未达到 {MIN_EVIDENCE_QUALITY} 分",
+    candidates = _select_daily_candidates(singles)
+
+    def explain(match_id: int) -> tuple[str, str]:
+        return _explain_current_selection(
+            match_id, predictions, market_quality, quality_map, qualified, singles, candidates
         )
-    if not singles and len(candidates) < 2:
-        return CandidatePool(
-            "insufficient_conditions",
-            "暂无可用单关，串关需要至少两场符合条件的比赛",
-            candidates,
-        )
-    return CandidatePool(
-        "ready",
-        "",
-        candidates,
-        single_allowed=single_allowed,
-        pass_allowed=pass_allowed,
-    )
+
+    check = explain(explain_match_id)[1] if explain_match_id is not None else None
+    if archive is not None:
+        for match_id in {row[1] for row in predictions}:
+            entry = archive[match_id]
+            entry["reasonCode"], entry["reason"] = explain(match_id)
+        for candidate in candidates:
+            archive[candidate["match_id"]]["pick"] = {
+                key: candidate[key]
+                for key in (
+                    "prediction_id",
+                    "odds_snapshot_id",
+                    "feature_snapshot_id",
+                    "play_type",
+                    "option_code",
+                    "model_name",
+                    "handicap",
+                    "model_probability",
+                    "sp_value",
+                    "ev",
+                    "data_quality",
+                )
+            }
+    if candidates:
+        return CandidatePool("ready", "", candidates, match_check=check)
+    if singles:
+        note = "暂无首选结果预计回报率为正的单关"
+    elif qualified:
+        note = "通过检查的玩法不支持单关"
+    else:
+        note = f"官方赔率不可用或模型证据完整度未达到 {MIN_EVIDENCE_QUALITY} 分"
+    return CandidatePool("insufficient_conditions", note, match_check=check)
 
 
 def _lock_daily_budget_plan(conn: Any, decision_date: date) -> LockedBudgetPlan:
@@ -506,19 +439,33 @@ def _existing_decision(conn: Any, plan: LockedBudgetPlan) -> dict[str, Any] | No
 def _generate_daily_tickets(
     conn: Any, plan_id: int, sales_window: SportterySalesWindow
 ) -> dict[str, Any]:
+    archive: dict[int, dict] | None = {} if checks_available(conn) else None
+    if archive is None:
+        logger.warning("Recommendation checks unavailable: apply migration 142")
+    pool = load_recommendation_candidates(conn, sales_window=sales_window, archive=archive)
+    result = _issue_from_pool(conn, plan_id, sales_window, pool, archive)
+    if archive is not None and result.get("quality_status") != "not_due":
+        save_check(conn, sales_window.current_time, result, list(archive.values()))
+    return result
+
+
+def _issue_from_pool(
+    conn: Any,
+    plan_id: int,
+    sales_window: SportterySalesWindow,
+    pool: CandidatePool,
+    archive: dict[int, dict] | None,
+) -> dict[str, Any]:
     decision_date = sales_window.current_time.date()
-    pool = load_recommendation_candidates(conn, sales_window=sales_window)
     if pool.status != "ready" or not pool.candidates:
         return {"status": "ok", "tickets": 0, "quality_status": pool.status, "note": pool.note}
-    planned = _build_virtual_recommendation_tickets(
-        pool.candidates, single_allowed=pool.single_allowed, pass_allowed=pool.pass_allowed
-    )
+    planned = _build_virtual_recommendation_tickets(pool)
     if not planned:
         return {
             "status": "ok",
             "tickets": 0,
             "quality_status": "insufficient_conditions",
-            "note": "推荐方向当前没有可用单关或过关路径",
+            "note": "单关赔率或预计回报率未通过检查",
         }
 
     current_window = get_sporttery_sales_window()
@@ -534,11 +481,10 @@ def _generate_daily_tickets(
     for entry in planned:
         ticket = entry["ticket"]
         items = [_make_item(candidate) for candidate in entry["items"]]
-        if (
-            store_simulation_ticket(conn, ticket, items, budget_plan_id=plan_id, commit=False)
-            is None
-        ):
-            raise RuntimeError("Agent 虚拟推荐票写入失败")
+        store_simulation_ticket(conn, ticket, items, budget_plan_id=plan_id)
+        if archive is not None:
+            for candidate in entry["items"]:
+                archive[candidate["match_id"]]["selected"] = True
         total_stake += float(ticket["suggested_stake"])
     return {
         "status": "ok",

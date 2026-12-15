@@ -35,7 +35,9 @@ describe('AgentModelBindings', () => {
   it('服务商刚测试通过后立即同步 Agent 就绪状态与最新模型，无需刷新页面', async () => {
     render(<AgentModelBindings providers={[provider]} />);
 
-    expect(await screen.findByRole('option', { name: /复盘 Agent.*deepseek-v4-pro/ })).toBeInTheDocument();
-    expect(screen.queryByText(/暂无可试运行/)).not.toBeInTheDocument();
+    expect(await screen.findByRole('combobox', { name: '复盘 Agent 服务商' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox')).toBeEnabled();
+    expect(screen.getByRole('option', { name: /deepseek-v4-pro/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'AI 分析助手' })).toHaveAttribute('href', '#/agent-workspace');
   });
 });

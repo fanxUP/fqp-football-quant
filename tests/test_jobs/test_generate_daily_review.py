@@ -6,8 +6,8 @@ from scripts.jobs import generate_daily_review
 def test_settlement_roi_uses_total_profit_over_total_stake():
     totals = generate_daily_review._settlement_totals(
         [
-            ("real", 100, 120, 20, 0.9),
-            ("simulation", 40, 30, -10, -0.1),
+            ("real", 100, 120, 20, -2),
+            ("simulation", 40, 30, -10, -10),
         ]
     )
 
@@ -18,12 +18,11 @@ def test_settlement_roi_uses_total_profit_over_total_stake():
 def test_daily_review_only_counts_prematch_features_and_predictions(mock_conn):
     conn, cur = mock_conn
     conn.__enter__.return_value = conn
-    cur.fetchone.side_effect = [(3,), (2,), (2,), (0,), (0,), (100,), (200,), (0,)]
-    cur.fetchall.side_effect = [[("real", 200, 260, 60, 0.3)], []]
+    cur.fetchone.side_effect = [(3,), (2,), (2,), (0,), (1, 200)]
+    cur.fetchall.side_effect = [[("real", 200, 260, 60, 0)]]
 
     with (
         patch.object(generate_daily_review, "get_db", return_value=conn),
-        patch.object(generate_daily_review, "daily_summary", return_value="summary"),
         patch.object(generate_daily_review, "upsert_daily_review", return_value=7),
         patch.object(
             generate_daily_review,
@@ -37,7 +36,6 @@ def test_daily_review_only_counts_prematch_features_and_predictions(mock_conn):
             generate_daily_review,
             "upsert_report_generation_run",
         ) as generation_run,
-        patch.object(generate_daily_review, "generate_report", return_value={}),
         patch.object(
             generate_daily_review,
             "build_match_review_cards",
@@ -53,11 +51,6 @@ def test_daily_review_only_counts_prematch_features_and_predictions(mock_conn):
                 }
             ],
         ),
-        patch.object(
-            generate_daily_review,
-            "maybe_generate_post_match_report",
-            return_value={"status": "skipped", "reason": "automation_disabled"},
-        ) as automatic_report,
     ):
         generate_daily_review._run_impl(review_date="2026-07-14")
 
@@ -65,7 +58,7 @@ def test_daily_review_only_counts_prematch_features_and_predictions(mock_conn):
     feature_query = next(q for q in queries if "FROM match_feature_snapshots fs" in q)
     prediction_query = next(q for q in queries if "FROM canonical_prediction_rows mp" in q)
     ticket_queries = [q for q in queries if "FROM simulation_tickets" in q]
-    error_query = next(q for q in queries if "FROM prediction_error_analysis" in q)
+    assert all("prediction_error_analysis" not in q for q in queries)
 
     assert "fs.snapshot_time < m.kickoff_time" in feature_query
     assert "model_prediction_latest_rows" not in prediction_query
@@ -82,18 +75,17 @@ def test_daily_review_only_counts_prematch_features_and_predictions(mock_conn):
         "ticket_status IN ('generated', 'activated', 'settled')" in query
         for query in ticket_queries
     )
-    assert "JOIN official_matches m ON m.id =" in error_query
-    assert "m.business_date = %s" in error_query
     completed_call = generation_run.call_args_list[-1].kwargs
     archived_match = completed_call["snapshot"]["matches"][0]
     assert archived_match["result"] == {"homeGoals": 1, "awayGoals": 0}
     assert archived_match["modelSignals"] == [{"modelName": "Poisson"}]
     assert archived_match["oddsSignals"] == [{"spValue": 1.9}]
     assert archived_match["evidenceStatus"] == "未查到可靠资料"
+    review = completed_call["snapshot"]["dailyReview"]
+    assert review["settledStake"] == 200
+    assert "预算" not in review["summary"] and "偏离" not in review["summary"]
     metrics = completed_call["snapshot"]["researchMetrics"]
     assert metrics["actualStake"] == 200.0
     assert metrics["realPrize"] == 260.0
     assert metrics["realProfitLoss"] == 60.0
     assert metrics["realRoi"] == 0.3
-    assert automatic_report.call_args.kwargs["source_type"] == "post_daily"
-    assert automatic_report.call_args.kwargs["source_ref"] == "2026-07-14"

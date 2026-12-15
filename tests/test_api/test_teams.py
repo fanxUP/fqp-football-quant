@@ -85,10 +85,23 @@ class TestTeamsEndpoint:
         mock_cur = MagicMock()
         mock_conn.__enter__.return_value = mock_conn
         mock_conn.cursor.return_value.__enter__.return_value = mock_cur
-        mock_cur.fetchall.return_value = []
+        from datetime import datetime
+
+        kickoff = datetime(2026, 12, 12, 20)
+        row = (1, "联赛", "甲", "乙", kickoff, "scheduled", "001", 70, 2, None, None, None)
+        mock_cur.fetchall.return_value = [
+            (*row, datetime(2026, 12, 12, 16), {"lineup": "partial"}),
+            (2, *row[1:7], None, 0, None, None, None, None, None),
+        ]
 
         with patch("apps.backend.src.routers.teams.get_db", return_value=mock_conn):
             response = client.get("/api/matches/today")
+
+        first, second = response.json()["matches"]
+        assert first["dimension_status"] == {"lineup": "partial"}
+        assert first["snapshot_time"] == "2026-12-12T16:00:00"
+        assert second["snapshot_time"] is None
+        assert second["dimension_status"] is None
 
         assert response.status_code == 200
         query = mock_cur.execute.call_args.args[0]
@@ -118,7 +131,7 @@ class TestFeaturesSnapshotsEndpoint:
         #          data_completeness_score, uncertainty_score,
         #          home_rest_days, away_rest_days, rest_days_diff,
         #          home_team_name, away_team_name, league_name,
-        #          official_match_code, kickoff_time, match_num_str
+        #          official_match_code, kickoff_time, match_num_str, dimension_status
         now = datetime(2025, 1, 1, 10, 0, 0)
         mock_conn = MagicMock()
         mock_cur = MagicMock()
@@ -144,6 +157,7 @@ class TestFeaturesSnapshotsEndpoint:
                     "001",
                     now,
                     "周三001",
+                    {"injury": "missing"},
                 ),
             ],
             [
@@ -169,6 +183,7 @@ class TestFeaturesSnapshotsEndpoint:
         data = resp.json()
         assert len(data["snapshots"]) == 1
         s = data["snapshots"][0]
+        assert s["dimension_status"] == {"injury": "missing"}
         assert s["match_id"] == 101
         assert s["home_team_name"] == "曼联"
         assert s["away_team_name"] == "利物浦"
@@ -210,6 +225,7 @@ class TestFeaturesSnapshotsEndpoint:
                     "001",
                     now,
                     "周三001",
+                    None,
                 ),
             ],
             [],

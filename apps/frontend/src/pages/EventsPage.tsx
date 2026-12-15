@@ -20,7 +20,7 @@ const PAGE_SIZE = 50;
 export default function EventsPage() {
   const [state, update] = useEventCenterState();
   return <div>
-    <nav className="events-view-switch" aria-label="赛事中心视图">
+    <nav className="events-view-switch" aria-label="联赛与赛事视图">
       <button type="button" aria-pressed={state.view === 'official'} onClick={() => update({ view: 'official' })}>竞彩比赛</button>
       <button type="button" aria-pressed={state.view === 'league'} onClick={() => update({ view: 'league' })}>联赛资料</button>
     </nav>
@@ -74,7 +74,7 @@ function OfficialEvents() {
 
   if (loading) return (
     <div>
-      <PageHeader title="赛事中心" />
+      <PageHeader title="联赛与赛事" />
       <div style={{ display: 'flex', gap: '16px' }}>
         <div style={{ width: '200px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <Skeleton variant="card" height={56} count={8} />
@@ -87,7 +87,7 @@ function OfficialEvents() {
   );
   if (error) return (
     <div>
-      <PageHeader title="赛事中心" />
+      <PageHeader title="联赛与赛事" />
       <ErrorState message={error} onRetry={() => window.location.reload()} />
     </div>
   );
@@ -150,7 +150,7 @@ function OfficialEvents() {
 
   return (
     <div>
-      <PageHeader title="赛事中心" subtitle={`联赛赛程与赛果 · ${events.length} 个联赛 · ${totalMatches} 场比赛 · 仅展示有官方体彩编号的中国竞彩网比赛`} />
+      <PageHeader title="联赛与赛事" subtitle={`联赛赛程与赛果 · ${events.length} 个联赛 · ${totalMatches} 场比赛 · 仅展示有官方体彩编号的中国竞彩网比赛`} />
 
       <div style={{ display: 'flex', gap: '16px', alignItems: 'flex-start' }}>
         {/* ── Left: league nav ── */}

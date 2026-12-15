@@ -26,6 +26,7 @@ class StartupRecovery:
     ) -> None:
         if not retry_delays or any(delay <= 0 for delay in retry_delays):
             raise ValueError("retry_delays must contain positive seconds")
+        self._terminal_errors: dict[str, str] = {}
         self._tasks = dict(tasks)
         self._states = {name: _TaskState() for name in self._tasks}
         self._retry_delays = retry_delays
@@ -49,6 +50,10 @@ class StartupRecovery:
                     str(result.get("status", "ok")).lower() if isinstance(result, dict) else "ok"
                 )
                 if status in {"error", "failed", "blocked", "recovering"}:
+                    if status == "failed" and result.get("terminal") is True:
+                        state.completed = True
+                        self._terminal_errors[name] = str(result)
+                        continue
                     raise RuntimeError(str(result.get("error") or result.get("message") or result))
             except Exception as exc:
                 delay_index = min(state.attempts - 1, len(self._retry_delays) - 1)
@@ -62,9 +67,13 @@ class StartupRecovery:
 
         pending = [name for name, state in self._states.items() if not state.completed]
         return {
-            "status": "completed" if not pending else "recovering",
+            "status": "recovering"
+            if pending
+            else "failed"
+            if self._terminal_errors
+            else "completed",
             "attempted": attempted,
             "completed": completed,
             "pending": pending,
-            "errors": errors,
+            "errors": self._terminal_errors | errors,
         }

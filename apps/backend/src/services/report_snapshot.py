@@ -279,7 +279,6 @@ def build_periodic_research_metrics(
 def build_daily_report_snapshot(
     *,
     review: Mapping[str, Any],
-    upset_report: Mapping[str, Any],
     match_cards: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     """Freeze read-only facts used for a daily post-match report.
@@ -292,12 +291,6 @@ def build_daily_report_snapshot(
         {field: deepcopy(card.get(field)) for field in _MATCH_CARD_FIELDS} for card in match_cards
     ]
     performance = build_daily_performance(match_cards)
-    upset_metrics = upset_report.get("metrics") if isinstance(upset_report, Mapping) else None
-    upset_summary = (
-        deepcopy(dict(upset_metrics.get("upsets") or {}))
-        if isinstance(upset_metrics, Mapping)
-        else {}
-    )
     return {
         "schemaVersion": 4,
         "sourceNotice": (
@@ -309,6 +302,4 @@ def build_daily_report_snapshot(
         "researchBreakdowns": build_daily_research_breakdowns(match_cards),
         **performance,
         "matches": matches,
-        "upsetReport": deepcopy(dict(upset_report)),
-        "upsetSummary": upset_summary,
     }

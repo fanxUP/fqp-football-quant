@@ -8,8 +8,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from scripts.weather_schedule import WEATHER_COLLECTION_SCHEDULE
-
 
 @dataclass(frozen=True)
 class JobDefinition:
@@ -61,7 +59,7 @@ JOB_DEFINITIONS: dict[str, JobDefinition] = {
         "赛果采集", "每30分钟", "official", max_age=timedelta(minutes=90)
     ),
     "populate_teams_leagues": JobDefinition(
-        "球队联赛映射", "每日 02:00", "official", max_age=timedelta(hours=30)
+        "球队联赛映射", "每日 00:30", "official", max_age=timedelta(hours=30)
     ),
     "seed_api_football_registry": JobDefinition(
         "API-Football 赛事目录同步",
@@ -70,15 +68,8 @@ JOB_DEFINITIONS: dict[str, JobDefinition] = {
         ("seed_api_football_registry_daily",),
         timedelta(hours=30),
     ),
-    "seed_stadium_registry": JobDefinition(
-        "球场目录同步",
-        "每日 02:05",
-        "official",
-        ("seed_stadium_registry_daily",),
-        timedelta(hours=30),
-    ),
     "feature_snapshot_build": JobDefinition(
-        "特征快照构建", "每6小时", "model", ("build_feature_snapshots",), timedelta(hours=8)
+        "特征快照构建", "每30分钟", "model", ("build_feature_snapshots",), timedelta(minutes=90)
     ),
     "collect_standings": JobDefinition(
         "联赛积分榜采集", "每日 03:07", "official", max_age=timedelta(hours=30)
@@ -93,21 +84,11 @@ JOB_DEFINITIONS: dict[str, JobDefinition] = {
         ("collect_lineup_data",),
         timedelta(hours=22),
     ),
-    "weather_collection": JobDefinition(
-        "天气数据采集",
-        WEATHER_COLLECTION_SCHEDULE,
-        "official",
-        ("collect_weather",),
-        timedelta(hours=6),
-    ),
     "mle_train_models": JobDefinition(
         "MLE模型训练", "每周一 02:00", "model", max_age=timedelta(days=8)
     ),
     "update_elo_ratings": JobDefinition(
         "Elo评分更新", "每日 01:00", "model", max_age=timedelta(hours=30)
-    ),
-    "update_glicko2_ratings": JobDefinition(
-        "Glicko-2评分更新", "每日 01:10", "model", max_age=timedelta(hours=30)
     ),
     "model_prediction": JobDefinition(
         "模型预测执行",
@@ -126,18 +107,6 @@ JOB_DEFINITIONS: dict[str, JobDefinition] = {
     "settle_tickets": JobDefinition(
         "票单结算", "每小时 15 分", "official", max_age=timedelta(hours=3)
     ),
-    "detect_upsets": JobDefinition(
-        "冷门比赛识别", "每小时 :20/:50", "review", max_age=timedelta(minutes=90)
-    ),
-    "collect_upset_provider_evidence": JobDefinition(
-        "冷门外部证据采集", "每小时 :21/:51", "review", max_age=timedelta(minutes=90)
-    ),
-    "collect_upset_evidence": JobDefinition(
-        "冷门证据汇总", "每小时 :22/:52", "review", max_age=timedelta(minutes=90)
-    ),
-    "generate_upset_reviews": JobDefinition(
-        "冷门复盘生成", "每小时 :25/:55", "review", max_age=timedelta(minutes=90)
-    ),
     "daily_review": JobDefinition(
         "日报生成", "每日 08:00", "review", ("generate_daily_review",), timedelta(hours=30)
     ),
@@ -146,15 +115,6 @@ JOB_DEFINITIONS: dict[str, JobDefinition] = {
     ),
     "generate_monthly_review": JobDefinition(
         "月报生成", "每月1日 10:00", "review", max_age=timedelta(days=35)
-    ),
-    "analyze_prediction_errors": JobDefinition(
-        "错因分析", "每日 23:45", "review", max_age=timedelta(hours=30)
-    ),
-    "refresh_upset_knowledge": JobDefinition(
-        "冷门知识库刷新", "每日 11:00", "review", max_age=timedelta(hours=30)
-    ),
-    "sync_upset_hypotheses": JobDefinition(
-        "冷门假设同步", "每日 11:05", "review", max_age=timedelta(hours=30)
     ),
     "compute_evaluation_metrics": JobDefinition(
         "模型评估指标计算", "每日 23:40", "model", max_age=timedelta(hours=30)
@@ -168,25 +128,6 @@ JOB_DEFINITIONS: dict[str, JobDefinition] = {
     "train_feature_explanation": JobDefinition(
         "特征解释模型训练", "每日 23:44（启动后3分钟首跑）", "model", max_age=timedelta(hours=30)
     ),
-    "train_negative_binomial_shadow": JobDefinition(
-        "负二项进球模型影子训练", "每日 00:02", "model", max_age=timedelta(hours=30)
-    ),
-    "collect_news_intelligence": JobDefinition(
-        "新闻情报采集",
-        "每日 00:20-22:20 每2小时",
-        "official",
-        max_age=timedelta(hours=3),
-        enabled_env="FQP_NEWS_COLLECTION_ENABLED",
-    ),
-    "extract_news_events": JobDefinition(
-        "新闻事件提取", "每小时 :25", "review", max_age=timedelta(minutes=90)
-    ),
-    "build_news_feature_snapshots": JobDefinition(
-        "新闻特征快照", "每小时 :12/:27/:42/:57", "model", max_age=timedelta(minutes=45)
-    ),
-    "run_news_shadow_model": JobDefinition(
-        "新闻影子模型", "每小时 :32", "model", max_age=timedelta(minutes=90)
-    ),
     "backtest": JobDefinition(
         "全量回测执行", "每周日 04:07", "model", ("run_backtest",), timedelta(days=8)
     ),
@@ -196,15 +137,8 @@ JOB_DEFINITIONS: dict[str, JobDefinition] = {
     "data_contamination_audit": JobDefinition(
         "数据污染审计", "每日 23:45", "review", ("audit_data_contamination",), timedelta(hours=30)
     ),
-    "tag_errors": JobDefinition("错因标签", "每日 23:48", "review", max_age=timedelta(hours=30)),
-    "snapshot_competition": JobDefinition(
-        "竞赛快照", "每日 23:50", "review", max_age=timedelta(hours=30)
-    ),
     "collect_health_metrics": JobDefinition(
         "健康指标采集", "每日 23:55", "review", max_age=timedelta(hours=30)
-    ),
-    "reset_agent_budget": JobDefinition(
-        "竞赛代理资金重置", "每日 23:59", "review", max_age=timedelta(hours=30)
     ),
     "snapshot_runtime": JobDefinition(
         "运行时环境快照", "每周日 00:00", "review", max_age=timedelta(days=8)

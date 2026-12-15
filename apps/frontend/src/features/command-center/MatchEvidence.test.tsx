@@ -73,3 +73,48 @@ describe('MatchEvidence shared by command center and matches', () => {
     expect(screen.queryByText('暂无官方赔率快照')).not.toBeInTheDocument();
   });
 });
+
+function setupComparison(probs = [.55, .25, .2], prices = [3, 3.2, 2], time = '2026-07-12T11:00:00') {
+  const data = response();
+  const [first, second] = data.predictions!.models;
+  data.predictions!.models = [
+    { ...first, play_type: 'bf', predict_time: '2026-07-12T12:00:00' },
+    ...probs.map((model_probability, i) => ({ ...first, option_code: ['3', '1', '0'][i], model_probability })),
+    ...[.1, .3, .6].map((model_probability, i) => ({ ...second, option_code: ['3', '1', '0'][i], model_probability })),
+  ];
+  detail.mockResolvedValue(data);
+  oddsSnapshots.mockResolvedValue({ snapshots: prices.map((sp_value, i) => ({
+    match_id: 11, id: i + 1, play_type: 'had', option_code: ['h', 'd', 'a'][i], sp_value, snapshot_time: time, is_open: true,
+  })) });
+  render(<MatchEvidence match={match} />);
+}
+
+describe('pre-match outlook', () => {
+  it('defaults to SPF, compares each model separately and withdraws a stale comparison', async () => {
+    setupComparison();
+    await screen.findByText('模型和赔率看法不同');
+    expect(screen.getByText(/预测 07\/12 10:00 · 赔率 07\/12 11:00/)).toBeInTheDocument();
+    const select = screen.getByRole('combobox') as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: select.options[2].value } });
+    expect(screen.getByText('两边都更看好客队胜')).toBeInTheDocument();
+    oddsSnapshots.mockRejectedValueOnce(new Error('连接失败'));
+    fireEvent.click(screen.getAllByRole('button', { name: '刷新' })[1]);
+    await screen.findByText('赔率读取失败');
+    expect(screen.queryByText('两边都更看好客队胜')).not.toBeInTheDocument();
+    expect(screen.getByText('2.00')).toBeInTheDocument();
+  });
+  it('does not break ties', async () => {
+    setupComparison([.4, .4, .2]);
+    await screen.findByText('有并列结果');
+    expect(screen.getByText(/主队胜、平局/)).toBeInTheDocument();
+  });
+  it('rejects incomplete odds and invalid totals independently', async () => {
+    setupComparison([.9, .4, .2], [2, 3]);
+    await screen.findByText('三项概率合计异常');
+    expect(screen.getByText('同一时间的三项赔率不全或异常')).toBeInTheDocument();
+  });
+  it('excludes odds at kickoff', async () => {
+    setupComparison(undefined, undefined, match.kickoff_time);
+    await screen.findByText('无法确认赔率记录于赛前');
+  });
+});

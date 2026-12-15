@@ -1,19 +1,13 @@
-"""Controlled configuration resource for optional automatic report interpretation."""
+"""Read-only frozen reports and historical interpretations."""
 
 from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Path
-from pydantic import BaseModel
+from fastapi import APIRouter, Path
 
 from apps.backend.src.db import get_db
 from apps.backend.src.services.agent_workspace_store import get_workspace_task_for_source
-from apps.backend.src.services.report_automation import (
-    POST_MATCH_REPORT_AGENT,
-    get_post_match_report_automation,
-    set_post_match_report_automation,
-)
 
 router = APIRouter(prefix="/api/report-automation", tags=["report-automation"])
 
@@ -22,10 +16,6 @@ _SOURCE_REPORT_TYPES = {
     "post_weekly": "weekly",
     "post_monthly": "monthly",
 }
-
-
-class ReportAutomationUpdateRequest(BaseModel):
-    enabled: bool
 
 
 def get_report_snapshot_for_source(
@@ -66,7 +56,6 @@ def get_report_snapshot_for_source(
         "performanceMetrics": snapshot.get("performanceMetrics"),
         "performanceBreakdowns": snapshot.get("performanceBreakdowns"),
         "evidenceSummary": snapshot.get("evidenceSummary"),
-        "strategySummary": snapshot.get("strategySummary"),
         "upsetSummary": snapshot.get("upsetSummary"),
         "upsetReport": snapshot.get("upsetReport"),
     }
@@ -74,34 +63,12 @@ def get_report_snapshot_for_source(
     report["interpretationRequiresRefresh"] = bool(
         isinstance(backfill, dict) and backfill.get("interpretationRequiresRefresh")
     )
-    error_analysis = snapshot.get("errorAnalysis")
-    if isinstance(error_analysis, dict):
-        report["errorAnalysis"] = {
-            "errorCount": error_analysis.get("errorCount", 0),
-            "byType": error_analysis.get("byType") or [],
-        }
     if source_type == "post_daily":
         report["dailyReview"] = snapshot.get("dailyReview")
     else:
         report["aggregate"] = snapshot.get("aggregate")
         report["dailyReportRefs"] = snapshot.get("dailyReportRefs", [])
     return report
-
-
-@router.get("")
-def get_report_automation():
-    with get_db() as conn:
-        return {"automation": get_post_match_report_automation(conn)}
-
-
-@router.put("")
-def put_report_automation(body: ReportAutomationUpdateRequest):
-    try:
-        with get_db() as conn:
-            automation = set_post_match_report_automation(conn, body.enabled)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"automation": automation}
 
 
 @router.get("/archive/{source_type}/{source_ref}")
@@ -113,7 +80,7 @@ def get_report_automation_archive(
     with get_db() as conn:
         task = get_workspace_task_for_source(
             conn,
-            agent_code=POST_MATCH_REPORT_AGENT,
+            agent_code="post_match_report_agent",
             source_type=source_type,
             source_ref=source_ref,
         )

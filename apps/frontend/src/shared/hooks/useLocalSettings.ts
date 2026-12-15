@@ -1,44 +1,31 @@
-import { useState, useEffect, useCallback } from 'react';
-import type { FqpSettings } from '../../core/types';
-import { DEFAULT_SETTINGS } from '../../core/types';
+import { useState } from 'react';
 
 const STORAGE_KEY = 'fqp-settings';
 
-function load(): FqpSettings {
+function load(): { dailyBudget?: number; pinEnabled?: boolean; pinCode?: string } {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return { ...DEFAULT_SETTINGS, ...parsed };
-    }
+    const value = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}');
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
   } catch {
-    // corrupted — fall through to defaults
+    // Ignore corrupt settings without writing on page load.
   }
-  return { ...DEFAULT_SETTINGS };
-}
-
-function save(settings: FqpSettings) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+  return {};
 }
 
 export function useLocalSettings() {
-  const [settings, setSettings] = useState<FqpSettings>(load);
-
-  useEffect(() => {
-    save(settings);
-  }, [settings]);
-
-  const updateSetting = useCallback(
-    <K extends keyof FqpSettings>(key: K, value: FqpSettings[K]) => {
-      setSettings((prev) => ({ ...prev, [key]: value }));
+  const [saved, setSaved] = useState(load);
+  function update(changes: ReturnType<typeof load>) {
+    const next = { ...load(), ...changes };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    setSaved(next);
+  }
+  return {
+    settings: { dailyBudget: saved.dailyBudget ?? 500, hasPin: Boolean(saved.pinEnabled || saved.pinCode) },
+    setBudget: (dailyBudget: number) => update({ dailyBudget }),
+    clearPin: () => update({ pinEnabled: false, pinCode: '' }),
+    resetSettings: () => {
+      localStorage.removeItem(STORAGE_KEY);
+      setSaved({});
     },
-    [],
-  );
-
-  const resetSettings = useCallback(() => {
-    setSettings({ ...DEFAULT_SETTINGS });
-    localStorage.removeItem(STORAGE_KEY);
-  }, []);
-
-  return { settings, updateSetting, resetSettings };
+  };
 }

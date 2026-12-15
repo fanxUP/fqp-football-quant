@@ -1,8 +1,7 @@
-import { StrictMode } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import Sidebar, { normalizeSidebarIcon } from './Sidebar';
+import Sidebar from './Sidebar';
 
 // ---- Mocks ----------------------------------------------------------------
 
@@ -10,9 +9,6 @@ let mockTheme = 'redline-quant';
 const mockToggleTheme = vi.fn();
 const mockNavigate = vi.fn();
 const mockLogout = vi.fn();
-const { mockRuntimePanels } = vi.hoisted(() => ({
-  mockRuntimePanels: vi.fn(),
-}));
 let mockCurrentPath = '/';
 
 vi.mock('../../app/ThemeContext', () => ({
@@ -25,14 +21,6 @@ vi.mock('../AuthContext', () => ({
 
 vi.mock('../../core/router', () => ({
   useRouter: () => ({ currentPath: mockCurrentPath, navigate: mockNavigate, params: {} }),
-}));
-
-vi.mock('../../core/apiClient', () => ({
-  api: {
-    ui: {
-      panels: mockRuntimePanels,
-    },
-  },
 }));
 
 // ---- Helpers --------------------------------------------------------------
@@ -49,44 +37,34 @@ describe('Sidebar', () => {
     localStorage.clear();
     mockTheme = 'redline-quant';
     mockCurrentPath = '/';
-    mockRuntimePanels.mockRejectedValue(new Error('backend unavailable'));
   });
 
   // ------------------------------------------------------------------
   // Static rendering
   // ------------------------------------------------------------------
   describe('rendering', () => {
-    it.each([
-      ['activity', '📊'],
-      ['upload', '📤'],
-      ['radar', '📡'],
-    ])('maps legacy runtime icon code %s to a display symbol', (icon, expected) => {
-      expect(normalizeSidebarIcon(icon)).toBe(expected);
-    });
-
     it('renders the brand logo', () => {
       renderSidebar();
       expect(screen.getByText('FQP')).toBeTruthy();
     });
 
-    it('renders all navigation items from the panel registry', () => {
+    it('renders all navigation items in the sidebar', () => {
       renderSidebar();
       const labels = [
-        '今日驾驶舱',
-        '比赛中心',
-        '赛事中心',
+        '今日概览',
+        '比赛列表',
+        '联赛与赛事',
         '赔率走势',
         '投注中心',
-        '今日决策分析',
-        '模型接入',
-        '智能工作台',
+        '今日推荐与分析',
+        'AI 服务配置',
+        'AI 分析助手',
         '模型表现',
-        '策略验证',
+        '历史回测',
         '传统足彩玩法',
         '系统监控',
-        '功能模块',
         '系统设置',
-        '智能代理',
+        'AI 任务监控',
       ];
 
       for (const label of labels) {
@@ -99,141 +77,61 @@ describe('Sidebar', () => {
       expect(screen.getByText('切换极地浅色')).toBeTruthy();
     });
 
-    it('hides menu items for disabled modules', () => {
-      localStorage.setItem(
-        'fqp-settings',
-        JSON.stringify({ disabledModules: ['betting_center_module'] }),
-      );
-
-      renderSidebar();
-
-      expect(screen.queryByText('投注中心')).toBeNull();
-      expect(screen.getByText('今日决策分析')).toBeTruthy();
-      expect(screen.getByText('功能模块')).toBeTruthy();
-    });
-
-    it('hides strategy lab items when their module is disabled', () => {
-      localStorage.setItem(
-        'fqp-settings',
-        JSON.stringify({ disabledModules: ['pool_lottery_module'] }),
-      );
-
-      renderSidebar();
-
-      expect(screen.queryByText('传统足彩玩法')).toBeNull();
-      expect(screen.getByText('投注中心')).toBeTruthy();
-    });
-
-    it('uses runtime panels from backend when available', async () => {
-      mockRuntimePanels.mockResolvedValue({
-        total: 1,
-        panels: [
-          {
-            panelCode: 'remote_panel',
-            moduleCode: 'module_runtime_core',
-            panelName: '远程入口',
-            routePath: '/remote',
-            icon: 'remote',
-            order: 1,
-          },
-        ],
-      });
-
-      renderSidebar();
-
-      await waitFor(() => expect(screen.getByText('远程入口')).toBeTruthy());
-      expect(screen.queryByText('今日驾驶舱')).toBeNull();
-    });
-
-    it('renders the runtime system monitor in the maintenance group', async () => {
-      mockRuntimePanels.mockResolvedValue({
-        total: 1,
-        panels: [
-          {
-            panelCode: 'data_health',
-            moduleCode: 'ops_admin',
-            panelName: '系统监控',
-            routePath: '/data-health',
-            menuGroup: '运维设置',
-            category: 'maintenance',
-            icon: 'database',
-            order: 310,
-          },
-        ],
-      });
-
-      renderSidebar();
-
-      expect(await screen.findByRole('button', { name: /系统监控/ })).toBeInTheDocument();
-      expect(screen.getByText('系统管理')).toBeInTheDocument();
-    });
-
-    it('uses semantic buttons for navigation and theme switching', () => {
-      renderSidebar();
-
-      expect(screen.getByRole('button', { name: /今日驾驶舱/ })).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: /切换极地浅色/ })).toBeInTheDocument();
-    });
-
-    it('loads runtime panels once in StrictMode', async () => {
-      render(<StrictMode><Sidebar /></StrictMode>);
-
-      await waitFor(() => expect(mockRuntimePanels).toHaveBeenCalledTimes(1));
-    });
-
-    it('maps runtime icon codes to display symbols', async () => {
-      mockRuntimePanels.mockResolvedValue({
-        total: 1,
-        panels: [
-          {
-            panelCode: 'runtime_ticket',
-            moduleCode: 'betting_center_module',
-            panelName: '彩票台账',
-            routePath: '/betting',
-            icon: 'ticket',
-            order: 1,
-          },
-        ],
-      });
-
-      const { container } = renderSidebar();
-
-      await waitFor(() => expect(screen.getByText('彩票台账')).toBeTruthy());
-      const navItem = screen.getByText('彩票台账').closest('.fqp-nav-item');
-      expect(navItem?.querySelector('.fqp-nav-icon svg')).toBeTruthy();
-      expect(navItem?.querySelector('.fqp-nav-icon')?.textContent).toBe('');
-      expect(container.textContent).not.toContain('ticket彩票台账');
-    });
   });
 
-  // ------------------------------------------------------------------
-  // Navigation
-  // ------------------------------------------------------------------
   describe('navigation', () => {
     it('navigates when a nav item is clicked', async () => {
       const user = userEvent.setup();
       renderSidebar();
-      await user.click(screen.getByText('今日驾驶舱'));
+      await user.click(screen.getByText('今日概览'));
       expect(mockNavigate).toHaveBeenCalledWith('/');
     });
 
-    it('navigates to correct paths', () => {
+    it('keeps the five daily destinations in order and previews analysis tools', async () => {
+      renderSidebar();
+      expect(screen.getAllByRole('button').filter(item => item.matches('.fqp-nav-item')).map(item => item.textContent))
+        .toEqual(['今日概览', '比赛列表', '今日推荐与分析', '投注中心', '复盘与报告']);
+      const analysis = screen.getByRole('button', { name: '深入分析' });
+      expect(analysis).toHaveTextContent('联赛与赛事 · 赔率走势');
+      await userEvent.click(analysis);
+      expect(screen.getByRole('button', { name: 'AI 分析助手' })).toBeVisible();
+      await userEvent.click(analysis);
+      expect(screen.queryByRole('button', { name: 'AI 分析助手' })).toBeNull();
+    });
+
+    it('opens the current tool automatically when following a deep link', () => {
+      mockCurrentPath = '/models';
+      renderSidebar();
+      expect(screen.getByRole('button', { name: '模型表现' })).toHaveAttribute('aria-current', 'page');
+      expect(screen.queryByRole('button', { name: '赔率走势' })).toBeNull();
+    });
+
+    it('navigates to correct paths', async () => {
+      const user = userEvent.setup();
       renderSidebar();
 
+      expect(screen.queryByRole('button', { name: '历史回测' })).toBeNull();
+      await user.click(screen.getByRole('button', { name: '深入分析' }));
+      await user.click(screen.getByRole('button', { name: '专业研究' }));
+      expect(screen.getByRole('button', { name: '历史回测' })).toBeVisible();
+      await user.click(screen.getByRole('button', { name: '系统管理' }));
       const checks: [string, string][] = [
-        ['今日驾驶舱', '/'],
-        ['比赛中心', '/matches'],
-        ['赛事中心', '/events'],
+        ['今日概览', '/'],
+        ['比赛列表', '/matches'],
+        ['联赛与赛事', '/events'],
         ['赔率走势', '/odds'],
         ['投注中心', '/betting'],
-        ['今日决策分析', '/analysis'],
+        ['今日推荐与分析', '/analysis'],
         ['模型表现', '/models'],
-        ['策略验证', '/backtest'],
+        ['历史回测', '/backtest'],
         ['传统足彩玩法', '/pool'],
         ['系统监控', '/data-health'],
-        ['功能模块', '/modules'],
+        ['AI 服务配置', '/model-providers'],
+        ['AI 分析助手', '/agent-workspace'],
+        ['赛前资料完整度', '/feature-snapshots'],
+        ['复盘与报告', '/reports'],
         ['系统设置', '/settings'],
-        ['智能代理', '/agents'],
+        ['AI 任务监控', '/agents'],
       ];
 
       for (const [label, path] of checks) {
@@ -248,7 +146,7 @@ describe('Sidebar', () => {
       const user = userEvent.setup();
       renderSidebar(true, onClose);
 
-      await user.click(screen.getByText('今日驾驶舱'));
+      await user.click(screen.getByText('今日概览'));
       expect(mockNavigate).toHaveBeenCalledWith('/');
       expect(onClose).toHaveBeenCalledTimes(1);
     });
@@ -257,7 +155,7 @@ describe('Sidebar', () => {
       const user = userEvent.setup();
       renderSidebar(false);
       // Should not throw
-      await user.click(screen.getByText('今日驾驶舱'));
+      await user.click(screen.getByText('今日概览'));
     });
   });
 
@@ -268,21 +166,21 @@ describe('Sidebar', () => {
     it('marks current path as active', () => {
       mockCurrentPath = '/matches';
       renderSidebar();
-      const matchItem = screen.getByText('比赛中心').closest('.fqp-nav-item');
+      const matchItem = screen.getByText('比赛列表').closest('.fqp-nav-item');
       expect(matchItem?.classList.contains('active')).toBe(true);
     });
 
     it('does not mark inactive paths', () => {
       mockCurrentPath = '/matches';
       renderSidebar();
-      const otherItem = screen.getByText('今日决策分析').closest('.fqp-nav-item');
+      const otherItem = screen.getByText('今日推荐与分析').closest('.fqp-nav-item');
       expect(otherItem?.classList.contains('active')).toBe(false);
     });
 
     it('handles root path exactly (not prefix-match everything)', () => {
       mockCurrentPath = '/matches';
       renderSidebar();
-      const rootItem = screen.getByText('今日驾驶舱').closest('.fqp-nav-item');
+      const rootItem = screen.getByText('今日概览').closest('.fqp-nav-item');
       // '/' should not be active when currentPath is '/matches'
       expect(rootItem?.classList.contains('active')).toBe(false);
     });
@@ -290,7 +188,7 @@ describe('Sidebar', () => {
     it('marks root active when currentPath is exactly /', () => {
       mockCurrentPath = '/';
       renderSidebar();
-      const rootItem = screen.getByText('今日驾驶舱').closest('.fqp-nav-item');
+      const rootItem = screen.getByText('今日概览').closest('.fqp-nav-item');
       expect(rootItem?.classList.contains('active')).toBe(true);
     });
   });

@@ -21,6 +21,8 @@ from apps.backend.src.db import get_db
 from scripts.business_time import utc_now_iso
 from scripts.ops_storage import store_backup_log
 
+_RESTORE_TIMEOUT_SECONDS = 2 * 60 * 60
+
 
 def _now(value: datetime | None = None) -> str:
     return utc_now_iso(value)
@@ -176,7 +178,7 @@ def _test_restore(filepath: str) -> bool | None:
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
-            timeout=3600,
+            timeout=_RESTORE_TIMEOUT_SECONDS,
         )
         with psycopg2.connect(target, connect_timeout=5) as conn:
             with conn.cursor() as cur:
