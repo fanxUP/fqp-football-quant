@@ -11,4 +11,10 @@ CREATE TABLE IF NOT EXISTS recommendation_checks (
 );
 CREATE INDEX IF NOT EXISTS recommendation_checks_day_idx
     ON recommendation_checks (decision_date, id DESC);
+DO $$ BEGIN
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'fqp') THEN
+        GRANT SELECT, INSERT ON recommendation_checks TO fqp;
+        GRANT USAGE, SELECT ON SEQUENCE recommendation_checks_id_seq TO fqp;
+    END IF;
+END $$;
 COMMIT;
