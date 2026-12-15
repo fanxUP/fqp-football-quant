@@ -2,20 +2,52 @@
 # Invoke as the checkout owner. Default: plan. Apply needs recorded release evidence.
 set -Eeuo pipefail
 main() {
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+if (( EUID == 0 )); then
+    [[ "$(stat -c %U "$SCRIPT_DIR")" == root && "$(stat -c %U "$0")" == root ]] || {
+        echo 'Root releases require a root-owned staged runner' >&2
+        exit 1
+    }
+    for runner_path in "$SCRIPT_DIR" "$SCRIPT_DIR/deploy.sh" "$SCRIPT_DIR/configure_nginx.py"; do
+        runner_mode="$(stat -c %a "$runner_path")"
+        [[ "$(stat -c %U "$runner_path")" == root ]] && (( (8#$runner_mode & 8#022) == 0 )) || {
+            echo 'Runner must be root-owned and writable only by root' >&2
+            exit 1
+        }
+    done
+    runner_parent="$SCRIPT_DIR"
+    while [[ "$runner_parent" != / ]]; do
+        runner_parent="$(dirname "$runner_parent")"
+        parent_mode="$(stat -c %a "$runner_parent")"
+        [[ "$(stat -c %U "$runner_parent")" == root ]] &&
+            (( (8#$parent_mode & 8#022) == 0 || (8#$parent_mode & 8#1000) != 0 )) || {
+            echo 'Runner ancestors must be protected from replacement' >&2
+            exit 1
+        }
+    done
+fi
 # A first rollout runs this new runner from a staged GitHub archive while
 # the live checkout still has the previous code. Select the checkout explicitly.
 PROJECT_ROOT="$(cd "${FQP_PROJECT_ROOT:-$SCRIPT_DIR/../..}" && pwd)"
 cd "$PROJECT_ROOT"
+CHECKOUT_OWNER="$(stat -c %U "$PROJECT_ROOT")"
+as_checkout_owner() {
+    if (( EUID == 0 )); then
+        [[ "$CHECKOUT_OWNER" != root ]] || { echo 'Checkout must have a non-root owner' >&2; return 1; }
+        runuser -u "$CHECKOUT_OWNER" -- "$@"
+    else
+        "$@"
+    fi
+}
 DEPLOYMENT_INSTANCE="$(date -u +%Y%m%dT%H%M%SZ)-$(cat /proc/sys/kernel/random/uuid)"
 write_release_marker() {
     local release_id="$1"
     local marker_dir="$PROJECT_ROOT/.runtime"
     local marker_tmp="$marker_dir/release-id.$$"
-    mkdir -p "$marker_dir"
-    printf '%s\n' "$release_id" > "$marker_tmp"
-    chmod 0644 "$marker_tmp"
-    mv -f "$marker_tmp" "$marker_dir/release-id"
+    as_checkout_owner mkdir -p "$marker_dir"
+    printf '%s\n' "$release_id" | as_checkout_owner tee "$marker_tmp" >/dev/null
+    as_checkout_owner chmod 0644 "$marker_tmp"
+    as_checkout_owner mv -f "$marker_tmp" "$marker_dir/release-id"
 }
 RELEASE_SHA="${1:-}"
 RELEASE_MODE="${2:---plan}"
@@ -27,13 +59,13 @@ if [[ "$RELEASE_MODE" == '--apply-no-backup-recovery' ]]; then
 fi
 [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'Pass the full target commit SHA' >&2; exit 2; }
 [[ "$RELEASE_MODE" == '--plan' || "$RELEASE_MODE" == '--apply' || "$RELEASE_MODE" == '--apply-no-backup' || "$RELEASE_MODE" == '--apply-no-backup-recovery' ]] || exit 2
-[[ -z "$(git status --porcelain)" ]] || { echo 'Checkout must be clean' >&2; exit 1; }
-[[ "$(git branch --show-current)" == 'main' ]] || { echo 'Checkout must be on main' >&2; exit 1; }
+[[ -z "$(as_checkout_owner git status --porcelain)" ]] || { echo 'Checkout must be clean' >&2; exit 1; }
+[[ "$(as_checkout_owner git branch --show-current)" == 'main' ]] || { echo 'Checkout must be on main' >&2; exit 1; }
 [[ -x .venv/bin/python ]] || { echo 'Missing application virtualenv' >&2; exit 1; }
-git fetch --no-tags origin main
-git cat-file -e "$RELEASE_SHA^{commit}"
-[[ "$RELEASE_SHA" == "$(git rev-parse origin/main)" ]] || { echo 'Target must equal current origin/main' >&2; exit 1; }
-ROLLBACK_SHA="$(git rev-parse HEAD)"
+as_checkout_owner git fetch --no-tags origin main
+as_checkout_owner git cat-file -e "$RELEASE_SHA^{commit}"
+[[ "$RELEASE_SHA" == "$(as_checkout_owner git rev-parse origin/main)" ]] || { echo 'Target must equal current origin/main' >&2; exit 1; }
+ROLLBACK_SHA="$(as_checkout_owner git rev-parse HEAD)"
 MIGRATION_APPLY_ATTEMPTED=false
 FRONTEND_DEPENDENCIES_CHANGED=false
 FRONTEND_PUBLISH_ATTEMPTED=false
@@ -53,20 +85,20 @@ has_symlink_component() {
 printf 'Current: %s\nTarget: %s\n' "$ROLLBACK_SHA" "$RELEASE_SHA"
 # Runtime dependency changes still require a separately prepared release. Only
 # supported frontend changes have a matching lockfile rollback path here.
-if ! git diff --quiet "$ROLLBACK_SHA" "$RELEASE_SHA" -- requirements.txt requirements-dev.txt pyproject.toml .python-version .node-version apps/model-bridge/package.json apps/model-bridge/package-lock.json; then
+if ! as_checkout_owner git diff --quiet "$ROLLBACK_SHA" "$RELEASE_SHA" -- requirements.txt requirements-dev.txt pyproject.toml .python-version .node-version apps/model-bridge/package.json apps/model-bridge/package-lock.json; then
     echo 'Dependency/runtime changes require a separately prepared release' >&2
     exit 1
 fi
-if ! git diff --quiet "$ROLLBACK_SHA" "$RELEASE_SHA" -- apps/frontend/package.json apps/frontend/package-lock.json; then
-    if ! .venv/bin/python "$SCRIPT_DIR/release_dependencies.py" "$ROLLBACK_SHA" "$RELEASE_SHA"; then
+if ! as_checkout_owner git diff --quiet "$ROLLBACK_SHA" "$RELEASE_SHA" -- apps/frontend/package.json apps/frontend/package-lock.json; then
+    if ! as_checkout_owner .venv/bin/python "$SCRIPT_DIR/release_dependencies.py" "$ROLLBACK_SHA" "$RELEASE_SHA"; then
         echo 'Frontend dependency changes are outside the supported release policies' >&2
         exit 1
     fi
     FRONTEND_DEPENDENCIES_CHANGED=true
 fi
 if [[ "$RELEASE_MODE" == '--plan' ]]; then
-    git diff --stat "$ROLLBACK_SHA" "$RELEASE_SHA"
-    .venv/bin/python "$SCRIPT_DIR/configure_nginx.py" --plan
+    as_checkout_owner git diff --stat "$ROLLBACK_SHA" "$RELEASE_SHA"
+    as_checkout_owner .venv/bin/python "$SCRIPT_DIR/configure_nginx.py" --plan
     if [[ "$FRONTEND_DEPENDENCIES_CHANGED" == true ]]; then
         echo 'Verified frontend dependency change; rollback will reinstall the prior lockfile.'
     fi
@@ -74,7 +106,7 @@ if [[ "$RELEASE_MODE" == '--plan' ]]; then
     exit 0
 fi
 [[ -f "$RELEASE_EVIDENCE" ]] || { echo 'Missing release evidence JSON' >&2; exit 1; }
-.venv/bin/python - "$RELEASE_EVIDENCE" "$RELEASE_SHA" <<'PY'
+as_checkout_owner .venv/bin/python - "$RELEASE_EVIDENCE" "$RELEASE_SHA" <<'PY'
 import json, pathlib, sys
 from datetime import UTC, datetime
 record = json.loads(pathlib.Path(sys.argv[1]).read_text())
@@ -104,7 +136,7 @@ if [[ "$RELEASE_MODE" == '--apply-no-backup-recovery' ]]; then
         echo 'Fail-safe rollback marker does not match the current checkout' >&2
         exit 1
     }
-    git merge-base --is-ancestor "$ROLLBACK_SHA" "$RELEASE_SHA" || {
+    as_checkout_owner git merge-base --is-ancestor "$ROLLBACK_SHA" "$RELEASE_SHA" || {
         echo 'Fail-safe recovery target must descend from the restored checkout' >&2
         exit 1
     }
@@ -121,8 +153,8 @@ else
     sudo -n systemctl is-active --quiet nginx
 fi
 sudo -n nginx -t
-.venv/bin/python "$SCRIPT_DIR/configure_nginx.py" --plan
-if [[ ! -d "$WEB_ROOT" || ! -w "$WEB_ROOT" ]] || has_symlink_component "$WEB_ROOT"; then
+as_checkout_owner .venv/bin/python "$SCRIPT_DIR/configure_nginx.py" --plan
+if [[ ! -d "$WEB_ROOT" ]] || ! as_checkout_owner test -w "$WEB_ROOT" || has_symlink_component "$WEB_ROOT"; then
     echo "Nginx web root is unavailable or not writable: $WEB_ROOT" >&2
     exit 1
 fi
@@ -137,7 +169,7 @@ wait_ready() {
     return 1
 }
 publish_frontend() {
-    .venv/bin/python "$SCRIPT_DIR/publish_frontend.py" \
+    as_checkout_owner .venv/bin/python "$SCRIPT_DIR/publish_frontend.py" \
         "$PROJECT_ROOT/apps/frontend/dist" "$WEB_ROOT"
 }
 stop_and_confirm_services() {
@@ -171,14 +203,14 @@ rollback() {
     if ! stop_and_confirm_services "${SERVICES[@]}"; then
         rollback_required 'unable to verify application services stopped before restoring the prior revision'
     fi
-    if ! git -c core.hooksPath=/dev/null checkout -B main "$ROLLBACK_SHA" \
-        || [[ "$(git rev-parse HEAD 2>/dev/null)" != "$ROLLBACK_SHA" ]]; then
+    if ! as_checkout_owner git -c core.hooksPath=/dev/null checkout -B main "$ROLLBACK_SHA" \
+        || [[ "$(as_checkout_owner git rev-parse HEAD 2>/dev/null)" != "$ROLLBACK_SHA" ]]; then
         rollback_required 'unable to restore the exact prior checkout'
     fi
-    if [[ "$FRONTEND_DEPENDENCIES_CHANGED" == true ]] && ! npm --prefix apps/frontend ci --ignore-scripts; then
+    if [[ "$FRONTEND_DEPENDENCIES_CHANGED" == true ]] && ! as_checkout_owner npm --prefix apps/frontend ci --ignore-scripts; then
         rollback_required 'unable to restore frontend dependencies from the prior lockfile'
     fi
-    if ! npm --prefix apps/frontend run build; then
+    if ! as_checkout_owner npm --prefix apps/frontend run build; then
         rollback_required 'prior frontend build failed'
     fi
     if [[ "$FRONTEND_PUBLISH_ATTEMPTED" == true ]] && ! publish_frontend; then
@@ -209,55 +241,24 @@ rollback() {
     exit "${code:-1}"
 }
 run_migration() {
-    .venv/bin/python - "$@" <<'PY'
-import subprocess
-import sys
-from pathlib import Path
-
-from ops.server.migrate import peer_migration_database_url
-
-root = Path.cwd()
-# The new trigger must attach to fqp-owned official tables. The migrations
-# explicitly transfer their new tables/functions back to the no-login owner.
-command = [
-    "sudo",
-    "-n",
-    "-u",
-    "postgres",
-    "--",
-    "env",
-    "-u",
-    "PGHOST",
-    "-u",
-    "PGHOSTADDR",
-    "-u",
-    "PGPORT",
-    "-u",
-    "PGDATABASE",
-    "-u",
-    "PGSERVICE",
-    "-u",
-    "PGSERVICEFILE",
-    "-u",
-    "PGPASSWORD",
-    "-u",
-    "PGOPTIONS",
-    "DATABASE_URL=" + peer_migration_database_url(),
-    str(root / ".venv/bin/python"),
-    str(root / "ops/server/migrate.py"),
-    *sys.argv[1:],
-]
-raise SystemExit(subprocess.run(command, check=False).returncode)
-PY
+    local peer_dsn
+    # Read application configuration as the checkout owner. The returned
+    # peer DSN contains no application password.
+    peer_dsn="$(as_checkout_owner .venv/bin/python -c \
+        'from ops.server.migrate import peer_migration_database_url; print(peer_migration_database_url())')"
+    sudo -n -u postgres -- env -u PGHOST -u PGHOSTADDR -u PGPORT -u PGDATABASE \
+        -u PGSERVICE -u PGSERVICEFILE -u PGPASSWORD -u PGOPTIONS \
+        "DATABASE_URL=$peer_dsn" "$PROJECT_ROOT/.venv/bin/python" \
+        "$PROJECT_ROOT/ops/server/migrate.py" "$@"
 }
 trap rollback ERR
 sudo -n systemctl stop "${SERVICES[@]}"
-git -c core.hooksPath=/dev/null checkout -B main "$RELEASE_SHA"
-npm --prefix apps/frontend ci --ignore-scripts
-npm --prefix apps/frontend run build
+as_checkout_owner git -c core.hooksPath=/dev/null checkout -B main "$RELEASE_SHA"
+as_checkout_owner npm --prefix apps/frontend ci --ignore-scripts
+as_checkout_owner npm --prefix apps/frontend run build
 MIGRATION_PLAN_OUTPUT="$(run_migration)"
 printf '%s\n' "$MIGRATION_PLAN_OUTPUT"
-PENDING_MIGRATIONS="$(printf '%s\n' "$MIGRATION_PLAN_OUTPUT" | .venv/bin/python -c '
+PENDING_MIGRATIONS="$(printf '%s\n' "$MIGRATION_PLAN_OUTPUT" | as_checkout_owner .venv/bin/python -c '
 import ast, json, re, sys
 
 output = sys.stdin.read()
@@ -269,9 +270,9 @@ if not isinstance(pending, list) or any(not isinstance(name, str) for name in pe
     raise SystemExit("Database migration plan has an invalid pending-migration list")
 print(json.dumps(pending))
 ')"
-PENDING_MIGRATION_COUNT="$(.venv/bin/python -c 'import json,sys; print(len(json.loads(sys.argv[1])))' "$PENDING_MIGRATIONS")"
+PENDING_MIGRATION_COUNT="$(as_checkout_owner .venv/bin/python -c 'import json,sys; print(len(json.loads(sys.argv[1])))' "$PENDING_MIGRATIONS")"
 if (( PENDING_MIGRATION_COUNT > 0 )); then
-    .venv/bin/python "$SCRIPT_DIR/release_migration_policy.py" \
+    as_checkout_owner .venv/bin/python "$SCRIPT_DIR/release_migration_policy.py" \
         "$RELEASE_EVIDENCE" "$MIGRATION_RELEASE_MODE" "$PENDING_MIGRATIONS" "$RELEASE_SHA"
     MIGRATION_APPLY_ATTEMPTED=true
     run_migration --apply
@@ -283,7 +284,7 @@ sudo -n systemctl start fqp-backend
 wait_ready
 # Invoke exact protected-route handlers using the application's environment.
 # An HTTP authentication smoke still belongs in recorded release evidence.
-.venv/bin/python - <<'PY'
+as_checkout_owner .venv/bin/python - <<'PY'
 import os, shlex
 from pathlib import Path
 for line in Path('.env.local').read_text().splitlines():
@@ -304,7 +305,7 @@ print('Ticket/history handler smoke passed')
 PY
 sudo -n systemctl start fqp-scheduler fqp-worker
 for service in "${SERVICES[@]}"; do sudo -n systemctl is-active --quiet "$service"; done
-[[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]]
+[[ "$(as_checkout_owner git rev-parse HEAD)" == "$(as_checkout_owner git rev-parse origin/main)" ]]
 FRONTEND_PUBLISH_ATTEMPTED=true
 publish_frontend
 # The installer validates and restores the previous files on test/reload failure.
@@ -313,7 +314,7 @@ NGINX_CONFIG_STATUS=0
 if [[ "$RECOVERY_FROM_FAILSAFE" == true ]]; then
     sudo -n systemctl start nginx
 fi
-sudo -n -- "$PROJECT_ROOT/.venv/bin/python" "$SCRIPT_DIR/configure_nginx.py" --apply || NGINX_CONFIG_STATUS=$?
+sudo -n -- /usr/bin/python3 "$SCRIPT_DIR/configure_nginx.py" --apply || NGINX_CONFIG_STATUS=$?
 if (( NGINX_CONFIG_STATUS == 3 )); then
     trap - ERR
     rollback_required 'Nginx configuration recovery failed; validate configuration before restarting'

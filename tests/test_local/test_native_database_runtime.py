@@ -202,8 +202,9 @@ def test_peer_migration_url_rejects_ambient_routing(
 def test_deploy_runner_executes_migrations_as_local_database_owner() -> None:
     deploy = (PROJECT_ROOT / "ops/server/deploy.sh").read_text(encoding="utf-8")
 
-    assert '"sudo",\n    "-n",\n    "-u",\n    "postgres",' in deploy
-    assert "peer_migration_database_url()" in deploy
+    assert "sudo -n -u postgres -- env" in deploy
+    assert "peer_migration_database_url" in deploy
+    assert "as_checkout_owner .venv/bin/python -c" in deploy
     assert "FQP_MIGRATION_ROLE" not in deploy
     assert "run_migration" in deploy
     assert "run_migration --apply" in deploy
@@ -291,7 +292,7 @@ def test_deploy_peer_migration_clears_libpq_routing_and_secret_environment() -> 
         "PGPASSWORD",
         "PGOPTIONS",
     ):
-        assert f'"-u",\n    "{variable}",' in deploy
+        assert f"-u {variable}" in deploy
 
 
 def test_host_ports_use_the_canonical_local_endpoints() -> None:

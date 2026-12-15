@@ -214,7 +214,7 @@ def test_cli_returns_distinct_exit_code_for_failed_recovery(monkeypatch, capsys)
 
 def test_deployment_checks_nginx_before_stop_and_installs_after_publish():
     deploy = Path("ops/server/deploy.sh").read_text()
-    stop = deploy.index('sudo -n systemctl stop "${SERVICES[@]}"\ngit')
+    stop = deploy.index('sudo -n systemctl stop "${SERVICES[@]}"\nas_checkout_owner git')
     preflight = deploy.index('"$SCRIPT_DIR/configure_nginx.py" --plan')
     publish = deploy.rindex("FRONTEND_PUBLISH_ATTEMPTED=true")
     install = deploy.index('"$SCRIPT_DIR/configure_nginx.py" --apply')

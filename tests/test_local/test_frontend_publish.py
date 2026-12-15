@@ -172,15 +172,18 @@ def test_deploy_runner_wires_publish_and_fails_closed_on_restore_error():
     assert 'if [[ "$FRONTEND_PUBLISH_ATTEMPTED" == true ]] && ! publish_frontend; then' in deploy
     assert "rollback_required 'unable to restore prior frontend files'" in deploy
     checkout_guard = deploy.index(
-        'if ! git -c core.hooksPath=/dev/null checkout -B main "$ROLLBACK_SHA"'
+        'if ! as_checkout_owner git -c core.hooksPath=/dev/null checkout -B main "$ROLLBACK_SHA"'
     )
     head_verification = deploy.index(
-        '[[ "$(git rev-parse HEAD 2>/dev/null)" != "$ROLLBACK_SHA" ]]', checkout_guard
+        '[[ "$(as_checkout_owner git rev-parse HEAD 2>/dev/null)" != "$ROLLBACK_SHA" ]]',
+        checkout_guard,
     )
     rollback_failure = deploy.index(
         "rollback_required 'unable to restore the exact prior checkout'", head_verification
     )
-    prior_build = deploy.index("if ! npm --prefix apps/frontend run build; then", checkout_guard)
+    prior_build = deploy.index(
+        "if ! as_checkout_owner npm --prefix apps/frontend run build; then", checkout_guard
+    )
     assert checkout_guard < head_verification < rollback_failure < prior_build
     failure_branch = deploy[head_verification:prior_build]
     assert "rollback_required 'unable to restore the exact prior checkout'" in failure_branch
