@@ -230,7 +230,6 @@ def test_scheduled_count_snapshot_survives_failures_and_reads_without_history_ac
     from psycopg2 import sql
     from psycopg2.errors import QueryCanceled
 
-    from apps.backend.src.routers import dashboard
     from scripts import prediction_statistics as counts
 
     conn, schema = isolated_database
@@ -287,10 +286,14 @@ def test_scheduled_count_snapshot_survives_failures_and_reads_without_history_ac
             yield runtime
 
     monkeypatch.setattr(counts, "get_db", runtime_database)
-    monkeypatch.setattr(dashboard, "get_db", runtime_database)
-    assert dashboard.get_prediction_count()["total"] is None
+
+    def read_count():
+        with runtime_database() as runtime:
+            return counts.get_prediction_count_snapshot(runtime)
+
+    assert read_count()["total"] is None
     assert counts.refresh_prediction_count()["total"] == 900 * archive_snapshots
-    first = dashboard.get_prediction_count()
+    first = read_count()
     assert first["total"] == 900 * archive_snapshots and first["status"] == "ok"
     assert first["data_as_of"] <= first["last_success_at"]
     summary_snapshot = counts.get_prediction_summary_snapshot(conn)
@@ -306,7 +309,7 @@ def test_scheduled_count_snapshot_survives_failures_and_reads_without_history_ac
     samples_ms = []
     for _ in range(30):
         started = time.perf_counter()
-        assert dashboard.get_prediction_count() == first
+        assert read_count() == first
         samples_ms.append((time.perf_counter() - started) * 1000)
     ordered = sorted(samples_ms)
     print(
@@ -339,7 +342,7 @@ def test_scheduled_count_snapshot_survives_failures_and_reads_without_history_ac
     monkeypatch.setattr(counts, "compute_prediction_snapshots", timeout_count)
     with pytest.raises(QueryCanceled):
         counts.refresh_prediction_count()
-    failed = dashboard.get_prediction_count()
+    failed = read_count()
     assert failed == {**first, "status": "refresh_failed"}
     failed_summary = counts.get_prediction_summary_snapshot(conn)
     assert failed_summary["summary"] == summary_snapshot["summary"]
@@ -375,8 +378,8 @@ def test_scheduled_count_snapshot_survives_failures_and_reads_without_history_ac
     conn.commit()
     monkeypatch.setattr(counts, "compute_prediction_snapshots", original_compute)
     assert counts.refresh_prediction_count()["total"] == expected
-    assert dashboard.get_prediction_count()["total"] == expected
-    assert dashboard.get_prediction_count()["status"] == "ok"
+    assert read_count()["total"] == expected
+    assert read_count()["status"] == "ok"
     with conn.cursor() as cursor:
         cursor.execute("SELECT status FROM ai_job_runs ORDER BY id")
         # An unversioned historical run has no provable owner, even though the
