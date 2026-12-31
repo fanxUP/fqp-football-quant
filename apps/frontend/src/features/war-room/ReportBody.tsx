@@ -306,7 +306,10 @@ export default function ReportBody({ markdown }: { markdown: string }) {
     {report.title && <h3 className="wr-report-match-title">{report.title}</h3>}
     {report.intro.length > 0 && <div className="wr-report-overview">{report.intro.map(introCard)}</div>}
     {report.sections.length > 0 && <nav className="wr-report-nav" aria-label="完整报告章节">
-      {report.sections.map(section => <a key={section.id} href={'#'+section.id}>{section.title.replace(/^\d+　/, '')}</a>)}
+      {report.sections.map(section => <a key={section.id} href={'#'+section.id} onClick={event => {
+        event.preventDefault();
+        document.getElementById(section.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }}>{section.title.replace(/^\d+　/, '')}</a>)}
     </nav>}
     <div className="wr-report-sections">{report.sections.map(section => {
       const number = section.title.match(/^(\d+)/)?.[1];
