@@ -3847,13 +3847,23 @@ def isolated_database(request):
                 kickoff_time TIMESTAMP,
                 match_status VARCHAR(32),
                 home_team_name TEXT,
-                away_team_name TEXT
+                away_team_name TEXT,
+                raw_json JSONB NOT NULL DEFAULT '{}'
             )"""
         )
         cursor.execute(
             """CREATE TABLE teams (
                 id BIGSERIAL PRIMARY KEY,
                 team_name_cn TEXT NOT NULL
+            )"""
+        )
+        # Duplicate aliases model corrupt legacy identity data for the ambiguity audit case.
+        cursor.execute(
+            """CREATE TABLE team_aliases (
+                id BIGSERIAL PRIMARY KEY,
+                team_id BIGINT NOT NULL,
+                source_name TEXT NOT NULL,
+                alias_name TEXT NOT NULL
             )"""
         )
         cursor.execute(
@@ -4499,6 +4509,22 @@ def test_maher_training_query_excludes_ambiguous_team_names_with_candidate_audit
             "INSERT INTO teams (team_name_cn) VALUES (%s)",
             [("Shared FC",), ("Shared FC",), ("Away One",), ("Home One",)],
         )
+        cursor.execute("SELECT id FROM teams WHERE team_name_cn='Shared FC' ORDER BY id")
+        shared_ids = [row[0] for row in cursor.fetchall()]
+        cursor.execute("SELECT id FROM teams WHERE team_name_cn='Away One'")
+        away_id = cursor.fetchone()[0]
+        cursor.execute("SELECT id FROM teams WHERE team_name_cn='Home One'")
+        home_id = cursor.fetchone()[0]
+        cursor.executemany(
+            "INSERT INTO team_aliases (team_id, source_name, alias_name) "
+            "VALUES (%s, 'sporttery', %s)",
+            [
+                (shared_ids[0], "Shared FC"),
+                (shared_ids[1], "Shared FC"),
+                (away_id, "Away One"),
+                (home_id, "Home One"),
+            ],
+        )
         cursor.execute(
             """INSERT INTO official_matches (
                    business_date, kickoff_time, match_status,
@@ -4524,10 +4550,10 @@ def test_maher_training_query_excludes_ambiguous_team_names_with_candidate_audit
 
     assert [sample.match_id for sample in dataset.samples] == [match_ids[1]]
     assert [(entry.match_id, entry.reason) for entry in dataset.manifest.excluded] == [
-        (match_ids[0], "team_identity_ambiguous:home=[1,2]"),
+        (match_ids[0], f"team_identity_ambiguous:home={shared_ids}"),
         (
             match_ids[2],
-            "match_not_settled;team_identity_ambiguous:home=[1,2]",
+            f"match_not_settled;team_identity_ambiguous:home={shared_ids}",
         ),
     ]
 

@@ -131,6 +131,7 @@ def test_match_review_card_combines_official_result_pre_match_signals_and_empty_
                     "predictionOdds": 1.75,
                     "predictionOddsTime": "2026-08-09T09:55:00",
                     "predictionOddsSnapshotId": 21,
+                    "sourceCategory": "unknown",
                 }
             ],
             "oddsSignals": [

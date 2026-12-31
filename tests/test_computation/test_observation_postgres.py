@@ -268,7 +268,16 @@ def test_official_result_capture_preserves_publication_time_and_records_each_see
     home_name = f"结果时间窗主{match_id}"
     away_name = f"结果时间窗客{match_id}"
     with pg.cursor() as cur:
-        cur.execute("INSERT INTO teams(team_name_cn) VALUES (%s),(%s)", (home_name, away_name))
+        cur.execute(
+            "INSERT INTO teams(team_name_cn) VALUES (%s),(%s) RETURNING id",
+            (home_name, away_name),
+        )
+        team_ids = [row[0] for row in cur.fetchall()]
+        cur.executemany(
+            "INSERT INTO team_aliases(team_id,source_name,alias_name,is_verified) "
+            "VALUES (%s,'sporttery',%s,true)",
+            list(zip(team_ids, (home_name, away_name), strict=True)),
+        )
         cur.execute(
             "UPDATE official_matches SET home_team_name=%s,away_team_name=%s WHERE id=%s",
             (home_name, away_name, match_id),
@@ -519,7 +528,16 @@ def test_training_excludes_result_transaction_committed_after_cutoff(pg, connect
     home_name = f"延迟提交主{match_id}"
     away_name = f"延迟提交客{match_id}"
     with pg.cursor() as cur:
-        cur.execute("INSERT INTO teams(team_name_cn) VALUES (%s),(%s)", (home_name, away_name))
+        cur.execute(
+            "INSERT INTO teams(team_name_cn) VALUES (%s),(%s) RETURNING id",
+            (home_name, away_name),
+        )
+        team_ids = [row[0] for row in cur.fetchall()]
+        cur.executemany(
+            "INSERT INTO team_aliases(team_id,source_name,alias_name,is_verified) "
+            "VALUES (%s,'sporttery',%s,true)",
+            list(zip(team_ids, (home_name, away_name), strict=True)),
+        )
         cur.execute(
             "UPDATE official_matches SET home_team_name=%s,away_team_name=%s WHERE id=%s",
             (home_name, away_name, match_id),
