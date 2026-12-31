@@ -1,4 +1,5 @@
-import FixtureReport, { Summary } from '../features/command-center/FixtureReport';
+import RoomLink from '../features/war-room/RoomLink';
+import { Summary } from '../features/command-center/FixtureReport';
 import { matchFilters } from './useMatchCenterState';
 import { predictionBatch, PredictionComparison, modelReading } from './MatchContext';
 import SelectionArchive from './SelectionArchive';
@@ -439,12 +440,11 @@ export default function RecommendationsPage({ embedded = false, focusId, onMatch
     return <div className="be-page">
       <Card title={check?.home && check.away ? `${check.home} VS ${check.away}` : first ? `${first.home_team} VS ${first.away_team}` : `比赛 #${focusId}`}>
         <div className="be-status">
-          <a target="_blank" rel="noopener" title="在新标签页打开作战室" href={'#/war-room/'+focusId}>进入作战室</a>
+          <RoomLink official={focusId} />
           <a href={`#/matches/${focusId}${matchFilters()}`}>查看比赛详情</a>
           {!check?.historical && <button type="button" onClick={() => { void recResource.refresh(); void candidateResource.refresh(); }}>刷新预测</button>}
         </div>
         <Summary key={'summary-'+focusId} id={focusId} />
-        <FixtureReport key={focusId} id={focusId} />
         <section className="match-selection" aria-label="本场筛选结果">
           {check ? <>
             <strong>{check.historical ? `当日正式模拟票 ${check.total} 张 · 包含本场 ${check.included} 张` : check.included > 0 ? `今天有 ${check.included} 张 AI 模拟推荐票选了本场`

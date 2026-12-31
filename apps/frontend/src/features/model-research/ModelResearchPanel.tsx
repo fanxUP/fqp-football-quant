@@ -78,7 +78,7 @@ function PredictionReading({ row }: { row: Prediction }) {
     : gap === 0 ? '按显示精度，两者概率相同。'
     : `模型比市场${gap > 0 ? '高' : '低'} ${(Math.abs(gap) / 10).toFixed(1)} 个百分点。`;
   return <section className="mr-reading" aria-label="当前预测" aria-live="polite">
-    <a href={`#/matches/${row.match_id}`}>{row.home_team} — {row.away_team}</a>
+    <a href={`#/war-room/${row.match_id}`}>{row.home_team} — {row.away_team}</a>
     <h3>{playTypeLabel(row.play_type)} · {optionLabel(row.play_type, row.option_code)}
       {row.research_evidence?.market_variant && ` · ${row.research_evidence.market_variant}`}</h3>
     <span>{modelNameLabel(row.model_name)} · {preciseMatchTime(row.predict_time)}</span>

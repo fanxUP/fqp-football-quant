@@ -136,9 +136,9 @@ it('按单场误差差值排序，保留赛果和比赛入口，异常记录不�
   screen.getByText('哪些联赛影响了相对表现？').click();
   screen.getByText('查看近期比赛 · 1/20 场误差高于市场').click();
   const links = screen.getAllByRole('link', { name: '红队 vs 蓝队' });
-  expect(links[0]).toHaveAttribute('href', '#/matches/20');
+  expect(links[0]).toHaveAttribute('href', '#/war-room/20');
   expect(links[0].parentElement).toHaveTextContent('赛果为平局模型 0.8000 · 市场 0.5000 (+0.3000)');
-  expect(links[19]).toHaveAttribute('href', '#/matches/1');
+  expect(links[19]).toHaveAttribute('href', '#/war-room/1');
   for (const patch of [{ match_id: 2 }, { market: .4 }, { model: NaN }, { date: '2025-01-01' }]) {
     rerender(view([{ ...matches[0], ...patch }, ...matches.slice(1)]));
     expect(screen.queryByText(/查看近期比赛/)).toBeNull();

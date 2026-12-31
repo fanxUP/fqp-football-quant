@@ -20,7 +20,7 @@ it('三项都在五个百分点内才算相似，排除并列、首选不同、�
   const details = screen.getByText('过去有 3 场预测相似，猜对 2 场').closest('details')!;
   details.open = true;
   fireEvent(details, new Event('toggle'));
-  expect(screen.getAllByRole('link').map(a => a.getAttribute('href'))).toEqual(['#/matches/4', '#/matches/3', '#/matches/2']);
+  expect(screen.getAllByRole('link').map(a => a.getAttribute('href'))).toEqual(['#/war-room/4', '#/war-room/3', '#/war-room/2']);
   rerender(<SimilarForecasts match={history[4]} history={history} en={false} />);
   expect(screen.getByText(/本场首选并列/)).toBeVisible();
 });

@@ -14,7 +14,7 @@ function RecentMatches({ ordered, history }: { history: Match[]; ordered: Return
     <summary>{translate('查看近期比赛')} · {ordered.filter(m => m.gap > 0).length}/{ordered.length} {translate('场误差高于市场')}</summary>
     <p>{translate('按模型比市场多出的误差排序。误差越小越好，猜对胜负也可能比市场偏得更远。')}</p>
     {ordered.map(match => <div key={match.match_id}>
-      <a href={`#/matches/${match.match_id}`}>
+      <a href={`#/war-room/${match.match_id}`}>
         {match.home?.trim() && match.away?.trim()
           ? `${match.home.trim()} vs ${match.away.trim()}`
           : `${translate('查看本场详情')} #${match.match_id}`}

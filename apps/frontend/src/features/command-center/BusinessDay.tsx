@@ -1,10 +1,11 @@
+import RoomLink from '../war-room/RoomLink';
 import { useState } from 'react';
 import { api } from '../../core/apiClient';
 import type { TodayMatch } from '../../core/types';
 import { matchSaleStatusLabel, matchStatusLabel } from '../../shared/constants';
 import { kickoffValue, loadActiveMatches } from './activeMatches';
 import DailyGuide from '../../pages/DailyGuide';
-import FixtureReport, { Summary } from './FixtureReport';
+import { Summary } from './FixtureReport';
 import { formatTime } from './presentation';
 import useReadOnlyResource from './useReadOnlyResource';
 
@@ -55,8 +56,7 @@ export function BusinessDay({ today }: { today: string }) {
           {future && !finished && (open === false ? ' · 休市' : open && m.sale_status ? ' · '+(m.sale_status === 'selling' ? '场次开售，玩法待核' : matchSaleStatusLabel(m.sale_status)) : ' · 销售待核实')}</small>
         <h3>{m.home_team_name}　{finished ? m.ft_home+' : '+m.ft_away : 'VS'}　{m.away_team_name}</h3>
         <Summary id={id} />
-        <nav><a target="_blank" rel="noopener" title="在新标签页打开作战室" href={'#/war-room/'+id}>作战室</a>　<a href={'#/matches/'+id}>比赛详情</a>　<a href={'#/analysis?section=pre_match&match='+id}>推荐与赔率</a></nav>
-        <FixtureReport id={id} />
+        <nav><RoomLink official={id} />　<a href={'#/matches/'+id}>比赛详情</a>　<a href={'#/analysis?section=pre_match&match='+id}>推荐与赔率</a></nav>
       </article>;
     })}
   </section></>;

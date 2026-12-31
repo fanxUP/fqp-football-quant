@@ -49,7 +49,7 @@ it('先读选中的概率差，切换选项同步更新', async () => {
   render(<ModelResearchPanel {...props()} predictions={[first, second]} />);
   const reading = screen.getByRole('region', { name: '当前预测' });
   expect(reading).toHaveTextContent('模型比市场高 11.4 个百分点');
-  expect(within(reading).getByRole('link')).toHaveAttribute('href', '#/matches/101');
+  expect(within(reading).getByRole('link')).toHaveAttribute('href', '#/war-room/101');
   expect(screen.getByText(/原始预测 #1/)).toBeVisible();
   fireEvent.change(screen.getByLabelText('研究模型'), { target: { value: 'maher_poisson' } });
   expect(reading).toHaveTextContent('模型比市场低 10.0 个百分点');

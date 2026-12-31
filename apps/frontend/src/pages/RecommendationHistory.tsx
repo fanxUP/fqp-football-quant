@@ -19,7 +19,7 @@ function Selection({ item, settled }: { item: BettingTicketItemSummary; settled:
   return (
     <div className="rec-history-pick">
       <div>
-        {item.matchId ? <a href={'#/matches/' + item.matchId}>{teams}</a> : teams}
+        {item.matchId ? <a href={'#/war-room/' + item.matchId}>{teams}</a> : teams}
         <small>{item.modelName ? modelNameLabel(item.modelName) : '模型未记录'}
           {item.modelProbability != null && ' · 当时估计 ' + (100 * item.modelProbability).toFixed(1) + '%'}
         </small>

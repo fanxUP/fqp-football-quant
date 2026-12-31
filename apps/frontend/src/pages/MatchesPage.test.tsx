@@ -46,7 +46,7 @@ describe('server-paged match center', () => {
   it('respects server order instead of sorting the response a second time', async () => {
     active.mockResolvedValue(page({ matches: [matches[2], matches[0], matches[1]] }));
     render(<MatchesPage />); await loaded();
-    expect(screen.getAllByRole('button', { name: /查看分析 / })[0]).toHaveAccessibleName(/周六001/);
+    expect(screen.getAllByRole('button', { name: /快速预览 / })[0]).toHaveAccessibleName(/周六001/);
     fireEvent.change(screen.getByLabelText('开球排序'), { target: { value: 'desc' } });
     await waitFor(() => expect(active).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'desc' })));
   });

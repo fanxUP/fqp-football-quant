@@ -103,7 +103,7 @@ describe('LeagueCenter integration (isolated fixed samples only)', () => {
     fireEvent.click(screen.getByRole('button', { name: '赛程赛果' }));
     expect(await screen.findByText('开球时间待定')).toBeInTheDocument();
     expect(screen.getByText('0 : 0')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: '查看分析 ref:12' })).toHaveAttribute('href', '#/matches/811');
+    expect(screen.getByRole('link', { name: '查看分析 ref:12' })).toHaveAttribute('href', '#/war-room/811');
     expect(screen.queryByRole('link', { name: '查看分析 ref:11' })).not.toBeInTheDocument();
     expect(screen.getByText('未关联竞彩比赛')).toBeInTheDocument();
     expect(s.fixtures).toHaveBeenCalledWith({ competitionSeasonId: 42, batchId: 'test-batch-1', roundId: null, status: 'all', teamId: null, limit: 20, offset: 0 });

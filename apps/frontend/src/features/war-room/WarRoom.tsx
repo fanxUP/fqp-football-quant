@@ -54,7 +54,6 @@ function Team({side,m,board,league,sheet,post,roster,stats}:{
       <dl>
         <dt>赛季排名</dt><dd>{rank?'第 '+rank.rank+' 名':'—'}</dd>
         <dt>场次 / 积分</dt><dd>{rank?rank.played+' / '+rank.points:'—'}</dd>
-        <dt>进球 / 失球</dt><dd>{recent.length?sum(0)+' / '+sum(1):'—'}</dd>
         <dt>{side==='home'?'主场':'客场'}近{venue?.n||'—'}场</dt><dd>{venue?.n?[venue.wins,venue.draws,venue.losses].join('/'):'—'}</dd>
         <dt>开球间隔</dt><dd>{league?.intervalHours!=null?Math.round(league.intervalHours)+' 小时':'—'}</dd>
         <dt>14 天已赛</dt><dd>{league?league.last14+' 场':'—'}</dd>
@@ -62,6 +61,7 @@ function Team({side,m,board,league,sheet,post,roster,stats}:{
     </section>
     <section className="wr-team-section" aria-label="近期表现">
       <h3>近期表现 <small>{stats?.rows.length?'近期比赛':sample.length?'模型样本':'近况待补'} · {recent.length} 场</small></h3>
+      {recent.length > 0 && <dl><dt>近{recent.length}场</dt><dd>进 {sum(0)} 球 · 失 {sum(1)} 球</dd></dl>}
       <div className="wr-form" aria-label="近期胜平负，左侧为最新">
         {recent.map(([a,b],i)=><span key={i} title={a+' : '+b} className={a>b?'win':a<b?'loss':''}>{a>b?'胜':a<b?'负':'平'}</span>)}
       </div>

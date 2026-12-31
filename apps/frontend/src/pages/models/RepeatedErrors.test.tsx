@@ -32,7 +32,7 @@ it('跨联赛归纳重复偏差，方向相反时分开列出，能核对具体�
   const group = screen.getByText('客胜概率高于市场 · 2 场');
   group.click();
   expect(screen.getByText('客胜概率低于市场 · 2 场')).toBeVisible();
-  expect(within(group.closest('details')!).getAllByRole('link').map(a => a.getAttribute('href'))).toEqual(['#/matches/1', '#/matches/3']);
+  expect(within(group.closest('details')!).getAllByRole('link').map(a => a.getAttribute('href'))).toEqual(['#/war-room/1', '#/war-room/3']);
   expect(screen.getAllByText('模型 80.0% · 市场 25.0%')).toHaveLength(2);
 });
 
@@ -61,7 +61,7 @@ it('比较两组完整比赛，保留消失的偏差和前期比赛链接', () =
   const old = screen.getByText('平局概率高于市场 · 2 → 0 场（变少）');
   old.click();
   expect(within(old.closest('details')!).getAllByRole('link').map(a => a.getAttribute('href')))
-    .toEqual(['#/matches/21', '#/matches/23']);
+    .toEqual(['#/war-room/21', '#/war-room/23']);
 });
 
 it('跨期重复、顺序异常、均值不符或任意一期缺概率时只显示近期统计', () => {
@@ -122,7 +122,7 @@ it('先展示误差最大的比赛，再看去掉它后是否仍有多场同类�
   }} />);
   screen.getByText(/哪些偏差反复出现/).click();
   screen.getByText('客胜概率低于市场 · 3 场').click();
-  expect(screen.getAllByRole('link')[0]).toHaveAttribute('href', '#/matches/3');
+  expect(screen.getAllByRole('link')[0]).toHaveAttribute('href', '#/war-room/3');
   expect(screen.getByText('第一场占这类额外误差的 72.9%。')).toBeVisible();
   expect(screen.getByText('去掉这一场，还剩 2 场，额外误差合计 0.0612。')).toBeVisible();
 });
@@ -180,7 +180,7 @@ it('首选分歧按全期统计，纳入模型胜出和双方都错的比赛，�
   screen.getByText('逐场核对赛果').click();
   const panel = within(document.querySelector('.model-disagreements')! as HTMLElement);
   expect(panel.getAllByRole('link').map(a => a.getAttribute('href')))
-    .toEqual(['#/matches/4', '#/matches/3', '#/matches/2', '#/matches/1']);
+    .toEqual(['#/war-room/4', '#/war-room/3', '#/war-room/2', '#/war-room/1']);
   expect(panel.getByText('2026-12-10 · 赛果 平局')).toBeVisible();
 });
 

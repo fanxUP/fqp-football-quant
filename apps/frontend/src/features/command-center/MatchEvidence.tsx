@@ -1,4 +1,4 @@
-import FixtureReport, { Summary } from './FixtureReport';
+import { Summary } from './FixtureReport';
 import { useMemo, useState } from 'react';
 import { api } from '../../core/apiClient';
 import type { TodayMatch } from '../../core/types';
@@ -36,7 +36,6 @@ export default function MatchEvidence({ match, detailHref }: { match: TodayMatch
     <p className="cc-muted">{match.league_name} · {formatTime(match.kickoff_time)} · {match.status_note || matchStatusLabel(match.match_status)}</p>
     {match.sale_status && <p className="cc-muted">销售记录 · {matchSaleStatusLabel(match.sale_status)}</p>}
     <Summary key={"summary-"+match.match_id} id={match.match_id} />
-    <FixtureReport key={match.match_id} id={match.match_id} />
     {group && <label className="cc-label">模型 / 玩法 / 预测时间
       <select className="fqp-select" value={group.key} onChange={event => setSelected(event.target.value)}>
         {groups.map(value => <option key={value.key} value={value.key}>{modelNameLabel(value.model)} · {playTypeLabel(value.play)} · {formatTime(value.time)}</option>)}

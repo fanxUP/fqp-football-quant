@@ -22,7 +22,7 @@ export default function PickMisses({ misses, en }: { misses: Miss[]; en: boolean
         : top === pick ? (en ? 'Same pick, both wrong' : '首选相同，都猜错')
         : (en ? 'Different picks, both wrong' : '首选不同，都猜错');
       return <div key={id}>
-        <a href={`#/matches/${id}`}>{match.home?.trim() && match.away?.trim()
+        <a href={`#/war-room/${id}`}>{match.home?.trim() && match.away?.trim()
           ? `${match.home.trim()} vs ${match.away.trim()}` : `${en ? 'Match' : '比赛'} #${id}`}</a>
         <div>{match.date} · {en ? 'Result' : '实际赛果'} <strong>{labels[result]}</strong></div>
         <div>{en ? 'Model picked' : '模型首选'} {labels[pick]} {percent(probability)}</div>

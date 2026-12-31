@@ -43,7 +43,7 @@ it('逐场复盘只列猜错的唯一首选，按概率再按日期排列，区�
   screen.getByText(/模型越有信心/).click();
   screen.getByText('复盘猜错的 4 场 · 最高首选概率 70.0%').click();
   expect(screen.getAllByRole('link').map(a => a.getAttribute('href')))
-    .toEqual([3, 2, 1, 4].map(id => '#/matches/' + id));
+    .toEqual([3, 2, 1, 4].map(id => '#/war-room/' + id));
   expect(screen.getByText('比赛 #4')).toBeVisible();
   expect(screen.getByText('市场首选并列')).toBeVisible();
   expect(screen.getByText('市场猜对 · 平局 80.0%')).toBeVisible();

@@ -36,7 +36,7 @@ export default function SimilarForecasts({ match, history, en }: {
     <p>{count < 10 && (en ? 'Fewer than 10 matches. ' : '相似比赛不足 10 场，只看场数。')}
       {en ? 'Past results cannot predict the next match.' : '历史表现不能保证下一场也一样。'}</p>
     {open && similar.map(row => <div key={row.match_id}>
-      <a href={`#/matches/${row.match_id}`}>{row.home?.trim() && row.away?.trim()
+      <a href={`#/war-room/${row.match_id}`}>{row.home?.trim() && row.away?.trim()
         ? `${row.home.trim()} vs ${row.away.trim()}` : `#${row.match_id}`}</a>
       <div>{row.date} · {row.result === pick ? (en ? 'Correct' : '猜对') : (en ? 'Missed' : '猜错')} · {en ? 'Result' : '赛果'} {labels[row.result]}</div>
       <div>{options.map(code => labels[code] + ' ' + percent(row.model_vector![code])).join(' · ')}</div>

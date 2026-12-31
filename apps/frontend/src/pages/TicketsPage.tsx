@@ -215,7 +215,7 @@ function TicketCard({ ticket, deleting, onDelete }: {
               const evidence = oddsEvidence(item);
               return (
                 <div key={`${item.matchId}-${item.playType}-${item.optionCode}`} className="lottery-match-row" data-missed={ticket.status === 'settled' && isMiss(item)}>
-                  {item.matchId ? <a href={'#/matches/' + item.matchId} aria-label={'查看比赛 ' + item.matchCode}>{item.matchCode}</a> : <span>{item.matchCode}</span>}
+                  {item.matchId ? <a href={'#/war-room/' + item.matchId} aria-label={'查看比赛 ' + item.matchCode}>{item.matchCode}</a> : <span>{item.matchCode}</span>}
                   <strong style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <TeamName name={item.homeTeam} size={18} /><span className="fqp-versus">VS</span><TeamName name={item.awayTeam} size={18} />
                   </strong>

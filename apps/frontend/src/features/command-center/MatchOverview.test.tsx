@@ -14,8 +14,8 @@ describe('MatchOverview', () => {
   it('shows at most five upcoming matches ordered by kickoff with analysis links', async () => {
     api.matches.active.mockResolvedValue({ ...metadata, matches: Array.from({ length: 5 }, (_, i) => match(7 - i, `2026-10-25T${17 + i}:00:00+08:00`)), total: 7 });
     render(<MatchOverview />); await screen.findByText('主队7');
-    expect(screen.getAllByRole('link', { name: /比赛详情 / })).toHaveLength(5);
-    expect(screen.getAllByRole('link', { name: /比赛详情 / })[0]).toHaveAttribute('href', '#/matches/7');
+    expect(screen.getAllByRole('link', { name: /单场作战室 / })).toHaveLength(5);
+    expect(screen.getAllByRole('link', { name: /单场作战室 / })[0]).toHaveAttribute('href', '#/war-room/7');
     expect(screen.getByRole('link', { name: '查本场推荐 主队7 VS 客队7' })).toHaveAttribute('href', '#/analysis?section=pre_match&match=7');
     expect(screen.queryByText('主队1')).not.toBeInTheDocument();
     expect(api.matches.detail).not.toHaveBeenCalled(); expect(api.official.oddsSnapshots).not.toHaveBeenCalled();
@@ -46,7 +46,7 @@ describe('MatchOverview', () => {
     render(<MatchOverview />); await screen.findByText('主队3');
     expect(screen.getByText(/未确认结束 1 场/)).toBeInTheDocument();
     expect(screen.getByText(/开球时间未明确 1 场/)).toBeInTheDocument();
-    expect(screen.getAllByRole('link', { name: /比赛详情 / })).toHaveLength(1);
+    expect(screen.getAllByRole('link', { name: /单场作战室 / })).toHaveLength(1);
     expect(screen.getByText(/本次获取 3 场/)).toBeInTheDocument();
     expect(screen.getByText(/最多 5 场/)).toBeInTheDocument();
   });

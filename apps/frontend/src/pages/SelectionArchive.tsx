@@ -64,7 +64,7 @@ function Attempts({ day, matchId, initial }: Props) {
     {!rows.length ? <p>这次检查没有保存逐场证据，具体原因不详。</p>
       : !visible.length && <p>{matchId ? '这次没有记录本场，无法确认原因。' : '本次记录的比赛全部入选。'}</p>}
     {visible.map(({ matchId: id, home, away, selected, reason, pick, review }) => <article key={id}>
-      <header><b>{selected ? '已选中' : '未选中'}</b><a href={'#/matches/' + id}>{home} 对 {away}</a></header>
+      <header><b>{selected ? '已选中' : '未选中'}</b><a href={'#/war-room/' + id}>{home} 对 {away}</a></header>
       <p>{reason}</p>
       {pick && <small>{modelNameLabel(pick.model_name)} · {playTypeLabel(pick.play_type)}
         {pick.play_type === 'rqspf' && (pick.handicap == null ? '（让球数未知）' : '（主队 ' + (pick.handicap > 0 ? '+' : '') + pick.handicap + '）')}

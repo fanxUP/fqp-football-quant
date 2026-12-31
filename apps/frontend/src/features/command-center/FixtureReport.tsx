@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { api } from '../../core/apiClient';
 import useReadOnlyResource from './useReadOnlyResource';
 
@@ -76,46 +75,6 @@ export function Body({ markdown }: { markdown: string }) {
   </article>;
 }
 
-function Content({ id, kind }: { id: number; kind: 'fixture' | 'official' }) {
-  const report = useReadOnlyResource(() => api.fixtureReport(kind, id), 120000);
-  const [label, setLabel] = useState('');
-  const data = report.data;
-  const page = data?.pages.find(x => x.label === label) ?? data?.pages[0];
-  const stats = data?.evaluation;
-  return <>
-    {report.error && <p role="alert">{report.error}</p>}
-    {report.loading && <p>正在读取存档…</p>}
-    {data && !page && <p>尚无单场报告</p>}
-    {page && <><strong>{data?.mode} · 足球比赛 #{data?.fixture_id}</strong>
-      <label className="cc-label">查看阶段
-        <select className="fqp-select" value={page.label} onChange={e => setLabel(e.target.value)}>
-          {data?.pages.map(x => <option key={x.label}>{x.label}</option>)}
-        </select>
-      </label>
-      <Body markdown={page.markdown} /></>}
-    {stats && <details><summary>全部真实存档已复盘 {stats.matches} 场 · 排除历史回放</summary>
-      {stats.paired && <p>提前赛前与确认首发同场对比 {stats.paired.n} 场，综合改对 {stats.paired.corrected} 场，改错 {stats.paired.lost} 场。模型 Brier 变化 {stats.paired.brier_delta?.toFixed(3) ?? '暂无'}（越低越好）</p>}
-      {Object.entries(stats.stages).map(([name, x]) => <p key={name}>{name} · 模型命中 {x.model_hits}/{x.n}，综合命中 {x.decision_hits}/{x.n}，市场命中 {x.market_n ? x.market_hits + '/' + x.market_n : '缺报价'}，模型 Brier {x.brier.toFixed(3)}，购买决定 {x.purchases} 场</p>)}
-    </details>}
-  </>;
-}
-
-export default function FixtureReport({ id }: { id: number }) {
-  const [open, setOpen] = useState(false);
-  const [fixture, setFixture] = useState(0);
-  return <details onToggle={e => setOpen(e.currentTarget.open)} style={{ minWidth: 0 }}>
-    <summary style={{ cursor: 'pointer' }}>完整单场分析与复盘</summary>
-    {open && <>
-      <form onSubmit={e => { e.preventDefault(); setFixture(Number(new FormData(e.currentTarget).get('fixture'))); }}>
-        <input name="fixture" type="number" min="1" aria-label="足球比赛编号" placeholder="按足球比赛编号查回放" />
-        <button type="submit">查询</button>
-        {fixture > 0 && <button type="reset" onClick={() => setFixture(0)}>返回本场</button>}
-      </form>
-      <Content key={fixture} id={fixture || id} kind={fixture ? 'fixture' : 'official'} />
-    </>}
-  </details>;
-}
-
 // Display the last saved timeline row verbatim. Never compute picks from prices.
 export function highlights(markdown: string) {
   const blocks = markdown.split(/\n\n+/);
@@ -142,7 +101,7 @@ export function Summary({ id }: { id: number }) {
     </div>}
     {original && <p>{original}</p>}
     {value && <p>{value}</p>}
-    <strong>{verdict || '请展开完整报告核对判断'}</strong>
+    <strong>{verdict || '请到作战室核对完整判断'}</strong>
     {basis && <p>{basis}</p>}
   </>;
 }

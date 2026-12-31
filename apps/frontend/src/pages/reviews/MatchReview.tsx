@@ -1,3 +1,4 @@
+import RoomLink from '../../features/war-room/RoomLink';
 import { useState } from 'react';
 import { api } from '../../core/apiClient';
 import { formatMatchTime } from '../../shared/utils';
@@ -33,20 +34,25 @@ function ConfirmedMatches({ date }: { date: string }) {
     {resource.data?.length === 0 && <p>该日暂无已确认比分。</p>}
     {resource.data?.map(row => {
       const signals = row.modelSignals?.filter(s => s.playType === 'spf') ?? [];
-      return <details key={row.matchId}>
-        <summary>{row.homeTeamName} {row.result.homeGoals}–{row.result.awayGoals} {row.awayTeamName}</summary>
-        <a target="_blank" rel="noopener" title="在新标签页打开作战室" href={'#/war-room/'+row.matchId+'?section=review'}>进入作战室</a>
-        {row.oddsComparisonStatus === 'cutoff_unknown' && <p>缺精确停售时间，无法严格核对收盘赔率。</p>}
-        {!signals.length && <p>没有赛前胜平负记录。</p>}
-        {signals.map(signal => <p key={JSON.stringify([signal.modelName, signal.optionCode])}>
-          {modelNameLabel(signal.modelName)} · {signal.sourceCategory === 'baseline' ? '市场基线' :
-            signal.sourceCategory === 'independent' ? '独立判断' :
-            !signal.sourceCategory || signal.sourceCategory === 'unknown' ? '来源待核' : '非独立'} · {optionLabel('spf', signal.optionCode)}
-          {signal.optionCode === row.result.spfResult && '（赛果）'} · {percent(signal.modelProbability)}
-          <br />预测于 {formatMatchTime(signal.predictTime)} · {signal.predictionOdds != null && signal.predictionOddsTime
-            ? `原赔率 ${signal.predictionOdds.toFixed(2)}（${formatMatchTime(signal.predictionOddsTime)}）` : '原报价缺失'}
-        </p>)}
-      </details>;
+      return <article key={row.matchId} className="review-result">
+        <header>
+          <strong>{row.homeTeamName} {row.result.homeGoals}–{row.result.awayGoals} {row.awayTeamName}</strong>
+          <RoomLink official={row.matchId} review />
+        </header>
+        <details>
+          <summary>核对赛前预测与原赔率</summary>
+          {row.oddsComparisonStatus === 'cutoff_unknown' && <p>缺精确停售时间，无法严格核对收盘赔率。</p>}
+          {!signals.length && <p>没有赛前胜平负记录。</p>}
+          {signals.map(signal => <p key={JSON.stringify([signal.modelName, signal.optionCode])}>
+            {modelNameLabel(signal.modelName)} · {signal.sourceCategory === 'baseline' ? '市场基线' :
+              signal.sourceCategory === 'independent' ? '独立判断' :
+              !signal.sourceCategory || signal.sourceCategory === 'unknown' ? '来源待核' : '非独立'} · {optionLabel('spf', signal.optionCode)}
+            {signal.optionCode === row.result.spfResult && '（赛果）'} · {percent(signal.modelProbability)}
+            <br />预测于 {formatMatchTime(signal.predictTime)} · {signal.predictionOdds != null && signal.predictionOddsTime
+              ? `原赔率 ${signal.predictionOdds.toFixed(2)}（${formatMatchTime(signal.predictionOddsTime)}）` : '原报价缺失'}
+          </p>)}
+        </details>
+      </article>;
     })}
   </>;
 }

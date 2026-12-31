@@ -44,7 +44,7 @@ export default function MatchOverview() {
           {checkNote(match, records)}
         </div>
         <div className="daily-match-actions">
-        <a href={`#/matches/${match.match_id}`} aria-label={`比赛详情 ${match.match_num_str || `#${match.match_id}`} ${match.home_team_name} VS ${match.away_team_name}`}>比赛详情</a>
+        <a href={`#/war-room/${match.match_id}`} aria-label={`单场作战室 ${match.match_num_str || `#${match.match_id}`} ${match.home_team_name} VS ${match.away_team_name}`}>单场作战室</a>
         <a href={`#/analysis?section=pre_match&match=${match.match_id}`} aria-label={`查本场推荐 ${match.home_team_name} VS ${match.away_team_name}`}>查本场推荐</a>
         </div>
       </li>)}</ul> : <p className="cc-empty">暂无即将开球的比赛</p>}

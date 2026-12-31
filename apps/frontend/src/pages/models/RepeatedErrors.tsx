@@ -90,7 +90,7 @@ export default function RepeatedErrors({ matches, previous, trend }: {
       {verified === 20 && <CommonTraits group={ordered.map(item => item.match)} period={all} en={en} />}
       {ordered.map(({ match, model, market }) =>
         <div key={match.match_id}>
-          <a href={`#/matches/${match.match_id}`}>{match.home?.trim() && match.away?.trim()
+          <a href={`#/war-room/${match.match_id}`}>{match.home?.trim() && match.away?.trim()
             ? `${match.home.trim()} vs ${match.away.trim()}` : `${translate('查看本场详情')} #${match.match_id}`}</a>
           <div>{match.league && `${match.league} · `}{match.date} · {en ? 'Result' : '赛果'} {labels[match.result]}</div>
           <div>{translate('模型')} {percent(model)} · {translate('市场')} {percent(market)}</div>

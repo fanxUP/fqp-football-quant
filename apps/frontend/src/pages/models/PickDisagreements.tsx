@@ -35,7 +35,7 @@ export default function PickDisagreements({ recent, previous, en }: {
         <details>
           <summary>{en ? 'Check the results' : '逐场核对赛果'}</summary>
           {games.map(({ match, model, market }) => <div key={match.match_id}>
-            <a href={`#/matches/${match.match_id}`}>{match.home?.trim() && match.away?.trim()
+            <a href={`#/war-room/${match.match_id}`}>{match.home?.trim() && match.away?.trim()
               ? `${match.home.trim()} vs ${match.away.trim()}` : `${en ? 'Match' : '比赛'} #${match.match_id}`}</a>
             <div>{match.date} · {en ? 'Result' : '赛果'} {labels[match.result]}</div>
             <div>{en ? 'Model' : '模型'} {labels[model]} {percent(match.model_vector![model])}

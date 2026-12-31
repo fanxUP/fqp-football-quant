@@ -1,8 +1,9 @@
+import RoomLink from '../features/war-room/RoomLink';
 import { originLabel } from '../shared/modelOrigin';
 import { matchAnalysisHref } from './useMatchCenterState';
 import { kickoffValue } from '../features/command-center/activeMatches';
 import { dimensionNotes } from '../features/analysis/assessMatch';
-import MatchForm, { comparison, useOverview } from './MatchForm';
+import MatchForm, { useOverview } from './MatchForm';
 import { useState } from 'react';
 import { modelReading, predictionBatch, PredictionComparison } from './MatchContext';
 import './BusinessEvidence.css';
@@ -105,7 +106,6 @@ function MatchQuery({ matchId }: MatchDetailPageProps) {
     ['odds', '官方赔率'], ['roster', '阵容与伤停'], ['history', '历史参考'],
   ];
 
-  const form = schedule.data?.stats;
   const kickoff = !schedule.error && !schedule.loading && match?.kickoff_time;
   const analysis = kickoff && !predictionResource.loading && !predictionResource.error
     ? predictionBatch(predictions, kickoff) : null;
@@ -176,13 +176,8 @@ function MatchQuery({ matchId }: MatchDetailPageProps) {
         <ReadEvidenceStatus resource={schedule} label="刷新赛程、比分与战绩" note={`官方赛程 #${matchId}`} />
       </Card>
 
-      <Card title="本场看点">
+      <Card title="预测与资料核对">
         <div className="match-brief">
-          <div>
-            <strong>两队攻守</strong>
-            <p>{unavailable || (!form ? '暂无可核实的战绩。' : comparison(form.home, form.away))}</p>
-            <span className="be-note">近期对手不同，不能直接推断胜负。</span>
-          </div>
           <div>
             <strong>模型看好谁？</strong>
             <p>{unavailable || (predictionResource.error ? '预测读取失败，请在“模型预测”中重试。'
@@ -201,9 +196,9 @@ function MatchQuery({ matchId }: MatchDetailPageProps) {
       </Card>
       <div className="be-toolbar">
         {match && !schedule.error && (
-          <a className="fqp-btn fqp-btn-primary" href={matchAnalysisHref(matchId)}>{finished || (match.kickoff_time && kickoffValue(match.kickoff_time) <= Date.now()) ? '回看赛前记录' : '查看本场推荐'}</a>
+          <a className="fqp-btn fqp-btn-secondary" href={matchAnalysisHref(matchId)}>{finished || (match.kickoff_time && kickoffValue(match.kickoff_time) <= Date.now()) ? '回看赛前记录' : '查看本场推荐'}</a>
         )}
-        <a className="fqp-btn" target="_blank" rel="noopener" title="在新标签页打开作战室" href={`#/war-room/${matchId}`}>进入作战室</a>
+        <RoomLink official={matchId} className="fqp-btn fqp-btn-primary" />
         <a className="fqp-btn" href={`#/analysis?section=explanations&factorMatch=${matchId}`}>查看胜平负影响因素</a>
       </div>
       {schedule.data && <MatchForm data={schedule.data.stats} />}

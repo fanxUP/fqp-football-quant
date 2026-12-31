@@ -286,7 +286,7 @@ function FixtureResults({ source, query, page, onChange }: { source: LeagueDataS
               <span>{time(match.kickoff) ?? '开球时间待定'}</span><span>{({ scheduled: '未开赛', live: '进行中', finished: '已结束', postponed: '已延期', cancelled: '已取消', unknown: '状态待核实' })[match.status]}</span></div>
             <div className="lc-fixture-teams"><TeamName name={match.home.name} /><strong className="fqp-mono">{scoreKnown ? `${shown(match.homeGoals)} : ${shown(match.awayGoals)}` : 'VS'}</strong><TeamName name={match.away.name} /></div>
             {scoreKnown && match.homeHalf !== undefined && <div className="lc-help">半场 {match.homeHalf == null || match.awayHalf == null ? '暂无' : match.homeHalf + ' : ' + match.awayHalf}{match.officialResult && ' · 体彩确认赛果'}</div>}
-            {verified ? <a href={`#/matches/${official.id}`} aria-label={`查看分析 ${match.id}`}>查看分析 →</a>
+            {verified ? <a href={`#/war-room/${official.id}`} aria-label={`查看分析 ${match.id}`}>查看分析 →</a>
               : match.officialResult === undefined && <span className="lc-help">{official ? '竞彩映射待核实' : '未关联竞彩比赛'}</span>}
           </li>;
         })}</ul>}

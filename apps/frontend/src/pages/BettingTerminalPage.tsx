@@ -480,7 +480,7 @@ export default function BettingTerminalPage() {
               selections={selections}
               onToggle={toggleSelection}
               onAllGames={(item) => setActiveMatchId(item.match_id)}
-              onAnalyse={(item) => navigate(`/matches/${item.match_id}`)}
+              onAnalyse={(item) => navigate(`/war-room/${item.match_id}`)}
               bettingClosed={bettingClosed}
             />
           ))}

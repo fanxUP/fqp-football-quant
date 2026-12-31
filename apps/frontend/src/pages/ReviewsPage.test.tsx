@@ -227,7 +227,7 @@ it('识别月报接口的 month，并按结算盈亏显示正负与零', async (
 it('无票按业务日读取绑定赔率，排除待确认赛果', async () => {
   Object.assign(apiMocks, { matchCards: vi.fn(async (date: string) => ({
     date, total: 2, cards: ['confirmed', 'pending'].map((status, i) => ({
-      matchId: i, homeTeamName: i ? '待定队' : '甲队', awayTeamName: '乙队',
+      matchId: i + 4308, homeTeamName: i ? '待定队' : '甲队', awayTeamName: '乙队',
       result: { status, homeGoals: 1, awayGoals: 0, spfResult: '3' },
       oddsComparisonStatus: 'cutoff_unknown',
       modelSignals: [{ optionCode: '3', playType: 'spf', modelName: 'A', sourceCategory: 'baseline',
@@ -236,7 +236,8 @@ it('无票按业务日读取绑定赔率，排除待确认赛果', async () => {
   })) });
   render(<ReviewsPage />);
   fireEvent.click(screen.getByText('赛前胜平负与已确认赛果'));
-  fireEvent.click(await screen.findByText(/甲队/));
+  expect(await screen.findByRole('link', { name: '查看赛后复盘' })).toHaveAttribute('href', '#/war-room/4308?section=review');
+  fireEvent.click(screen.getByText('核对赛前预测与原赔率'));
   expect(screen.queryByText(/待定队/)).toBeNull();
   expect(screen.getByText(/原赔率 2.45/)).toBeVisible();
   expect(screen.getByText(/缺精确停售时间/)).toBeVisible();

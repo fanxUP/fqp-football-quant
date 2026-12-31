@@ -84,7 +84,8 @@ export function summarizeForm(data: MatchDetailSections['overview']) {
 
 export default function MatchForm({ data }: { data: ReturnType<typeof summarizeForm> }) {
   if (!data) return <p role="alert">近期战绩的时间、比分或场次异常，请刷新赛程、比分与战绩。</p>;
-  return <Card title="两队最近表现如何？">
+  return <Card title="近期战绩与交锋">
+    <p>{comparison(data.home, data.away)}</p>
     {data.h2h.scope === 'english_leagues' && <p className="be-note">
       交锋和近况统计本场之前已入库的正式比赛，含英甲、杯赛和欧战。以球探为主，缺失赛果由已关联的体彩确认比分补充。
     </p>}
