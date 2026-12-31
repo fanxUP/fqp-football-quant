@@ -194,16 +194,20 @@ function marketDataBlock(block: string) {
     }
     const quote = line.match(/^\s*-\s*(.+?)（公司 (.+?)）　(.+?) → (.+?)，(.+?)（(.+?)）$/);
     if (quote) {
-      quoteRows.push([quote[1], quote[2], quote[3], quote[4], quote[5], quote[6]]);
-      continue;
+      const first = splitTriplet(quote[3]);
+      const last = splitTriplet(quote[4]);
+      if (first && last) {
+        quoteRows.push([quote[1], quote[2], ...first, ...last, quote[5], quote[6]]);
+        continue;
+      }
     }
     other.push(line);
   }
   if (!officialRows.length && !probabilityRows.length && !quoteRows.length) return null;
   return <>
-    {officialRows.length > 0 && table(['体彩玩法', '初始主胜', '初始平局', '初始客胜', '最新主胜', '最新平局', '最新客胜', '报价时间'], officialRows, 'wr-report-odds', [1, 2, 3, 4, 5, 6])}
-    {probabilityRows.length > 0 && table(['市场基准', '样本公司', '初始主胜', '初始平局', '初始客胜', '最新主胜', '最新平局', '最新客胜'], probabilityRows, 'wr-report-odds', [1, 2, 3, 4, 5, 6, 7])}
-    {quoteRows.length > 0 && table(['玩法', '公司', '首次报价', '最新报价', '方向', '报价时间'], quoteRows, 'wr-report-odds', [], [2, 3])}
+    {officialRows.length > 0 && table(['体彩玩法', '初始主胜', '初始平局', '初始客胜', '最新主胜', '最新平局', '最新客胜', '报价时间'], officialRows, 'wr-report-odds wr-report-odds-official', [1, 2, 3, 4, 5, 6])}
+    {probabilityRows.length > 0 && table(['市场基准', '样本公司', '初始主胜', '初始平局', '初始客胜', '最新主胜', '最新平局', '最新客胜'], probabilityRows, 'wr-report-odds wr-report-odds-probability', [1, 2, 3, 4, 5, 6, 7])}
+    {quoteRows.length > 0 && table(['玩法', '公司', '初始主胜', '初始平局', '初始客胜', '最新主胜', '最新平局', '最新客胜', '方向', '报价时间'], quoteRows, 'wr-report-odds wr-report-odds-company', [2, 3, 4, 5, 6, 7])}
     {other.length > 0 && (bulletBlock(other.join('\n')) ?? <MarkdownBody markdown={other.join('\n')}/>)}</>;
 }
 
