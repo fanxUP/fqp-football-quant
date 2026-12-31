@@ -179,7 +179,7 @@ function marketDataBlock(block: string) {
       const first = splitTriplet(official[2]);
       const last = splitTriplet(official[3]);
       if (first && last) {
-        officialRows.push([official[1], ...first, ...last, official[4]]);
+        officialRows.push([`${official[1]}（${official[4]}）`, ...first, ...last]);
         continue;
       }
     }
@@ -205,7 +205,7 @@ function marketDataBlock(block: string) {
   }
   if (!officialRows.length && !probabilityRows.length && !quoteRows.length) return null;
   return <>
-    {officialRows.length > 0 && table(['体彩玩法', '初始主胜', '初始平局', '初始客胜', '最新主胜', '最新平局', '最新客胜', '报价时间'], officialRows, 'wr-report-odds wr-report-odds-official', [1, 2, 3, 4, 5, 6])}
+    {officialRows.length > 0 && table(['体彩玩法 / 报价时间', '初始主胜', '初始平局', '初始客胜', '最新主胜', '最新平局', '最新客胜'], officialRows, 'wr-report-odds wr-report-odds-official', [1, 2, 3, 4, 5, 6])}
     {probabilityRows.length > 0 && table(['市场基准', '样本公司', '初始主胜', '初始平局', '初始客胜', '最新主胜', '最新平局', '最新客胜'], probabilityRows, 'wr-report-odds wr-report-odds-probability', [1, 2, 3, 4, 5, 6, 7])}
     {quoteRows.length > 0 && table(['玩法', '公司', '初始主胜', '初始平局', '初始客胜', '最新主胜', '最新平局', '最新客胜', '方向', '报价时间'], quoteRows, 'wr-report-odds wr-report-odds-company', [2, 3, 4, 5, 6, 7])}
     {other.length > 0 && (bulletBlock(other.join('\n')) ?? <MarkdownBody markdown={other.join('\n')}/>)}</>;

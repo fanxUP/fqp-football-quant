@@ -206,15 +206,15 @@
 .wr-report-table tbody tr:last-child > * { border-bottom: 0; }
 .wr-report-timeline { min-width: 1040px; }
 .wr-report-review { min-width: 640px; }
-.wr-report-odds { min-width: 820px; table-layout: fixed; }
-.wr-report-odds-official th:first-child, .wr-report-odds-official td:first-child { width: 130px; }
+.wr-report-odds { width: 100%; min-width: 0; table-layout: fixed; }
+.wr-report-odds th, .wr-report-odds td { padding: 7px 8px; }
+.wr-report-odds-official th:first-child, .wr-report-odds-official td:first-child { width: 34%; white-space: normal; }
 .wr-report-odds-official th:nth-child(n+2):nth-child(-n+7),
-.wr-report-odds-official td:nth-child(n+2):nth-child(-n+7) { width: 92px; }
-.wr-report-odds-official th:last-child, .wr-report-odds-official td:last-child { width: 140px; }
-.wr-report-odds-probability th:first-child, .wr-report-odds-probability td:first-child { width: 130px; }
-.wr-report-odds-probability th:nth-child(2), .wr-report-odds-probability td:nth-child(2) { width: 100px; }
+.wr-report-odds-official td:nth-child(n+2):nth-child(-n+7) { width: 11%; }
+.wr-report-odds-probability th:first-child, .wr-report-odds-probability td:first-child { width: 18%; white-space: normal; }
+.wr-report-odds-probability th:nth-child(2), .wr-report-odds-probability td:nth-child(2) { width: 16%; white-space: normal; }
 .wr-report-odds-probability th:nth-child(n+3):nth-child(-n+8),
-.wr-report-odds-probability td:nth-child(n+3):nth-child(-n+8) { width: 92px; }
+.wr-report-odds-probability td:nth-child(n+3):nth-child(-n+8) { width: 11%; }
 .wr-report-odds-company th:nth-child(1), .wr-report-odds-company td:nth-child(1) { width: 115px; }
 .wr-report-odds-company th:nth-child(2), .wr-report-odds-company td:nth-child(2) { width: 120px; }
 .wr-report-odds-company th:nth-child(n+3):nth-child(-n+8),
