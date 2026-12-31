@@ -196,7 +196,7 @@ def test_mle_run_adapts_parameter_dicts_for_jsonb_without_missing_updated_at_col
         result = run()
 
     assert result["status"] == "ok"
-    assert cur.execute.call_count == 4
+    assert cur.execute.call_count == 3
     for call in cur.execute.call_args_list:
         query = call.args[0]
         assert "updated_at" not in query
@@ -231,8 +231,8 @@ def test_training_data_excludes_unmapped_teams_and_applies_minimum_history() -> 
     query, params = cur.execute.call_args.args
     normalized = " ".join(query.split())
     assert "JOIN LATERAL" in normalized
-    assert "WHERE candidate.team_name_cn = m.home_team_name" in normalized
-    assert "WHERE candidate.team_name_cn = m.away_team_name" in normalized
+    assert "m.raw_json->>'homeTeamId'" in normalized
+    assert "m.raw_json->>'awayTeamId'" in normalized
     assert "array_agg(candidate.id ORDER BY candidate.id)" in normalized
     assert "CASE WHEN COUNT(candidate.id) = 1 THEN MIN(candidate.id) END" in normalized
     assert "ORDER BY candidate.id LIMIT 1" not in normalized
@@ -320,7 +320,7 @@ def test_mle_run_rejects_non_converged_fit_without_changing_active_versions():
     conn.commit.assert_not_called()
 
 
-def test_mle_run_creates_new_active_versions_without_overwriting_history():
+def test_mle_run_creates_new_candidate_versions_without_overwriting_history():
     conn = MagicMock()
     cur = MagicMock()
     conn.cursor.return_value = cur
@@ -360,7 +360,8 @@ def test_mle_run_creates_new_active_versions_without_overwriting_history():
 
     assert result["status"] == "ok"
     queries = [" ".join(call.args[0].split()) for call in cur.execute.call_args_list]
-    assert queries[0].startswith("UPDATE model_versions SET is_active = false")
+    assert result["activation"] == "candidate"
+    assert not any("UPDATE model_versions" in query for query in queries)
     assert "bivariate_poisson" not in result
     assert not any("bivariate_poisson" in q for q in queries)
     assert sum(query.startswith("INSERT INTO model_versions") for query in queries) == 2
@@ -373,7 +374,7 @@ def test_mle_run_creates_new_active_versions_without_overwriting_history():
     ]
     assert all("training_start_date" in query for query in model_insert_queries)
     assert all("training_end_date" in query for query in model_insert_queries)
-    assert all("is_active" in query for query in model_insert_queries)
+    assert all("is_active" in query and "false)" in query for query in model_insert_queries)
     insert_params = [
         call.args[1]
         for call in cur.execute.call_args_list

@@ -4,6 +4,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Path, Query
 from psycopg2.errors import LockNotAvailable, QueryCanceled, UndefinedTable
+from pydantic import AwareDatetime
 
 from apps.backend.src.db import get_db
 from scripts.league_reference_storage import league_catalog, league_fixtures, league_season
@@ -35,7 +36,15 @@ def catalog(dataset: Dataset = "reference"):
 
 
 @router.get("/seasons/{season_id}")
-def season(season_id: int = Path(gt=0, le=9007199254740991), dataset: Dataset = "reference"):
+def season(
+    season_id: int = Path(gt=0, le=9007199254740991),
+    dataset: Dataset = "reference",
+    before: AwareDatetime | None = None,
+):
+    if before is not None:
+        if dataset != "reference":
+            raise HTTPException(422, "竞彩样本不支持历史积分榜")
+        return _read(league_season, season_id, dataset=dataset, before=before)
     return _read(league_season, season_id, dataset=dataset)
 
 
@@ -43,6 +52,7 @@ def season(season_id: int = Path(gt=0, le=9007199254740991), dataset: Dataset = 
 def fixtures(
     season_id: int = Path(gt=0, le=9007199254740991),
     dataset: Dataset = "reference",
+    lottery: Literal["all", "included", "excluded"] = "all",
     round_id: str | None = Query(None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"),
     status: Literal["all", "finished", "upcoming", "postponed"] = "all",
     team_id: int | None = Query(None, gt=0, le=9007199254740991),
@@ -50,12 +60,15 @@ def fixtures(
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0, le=100000),
 ):
-    if dataset == "verified" and any(value is not None for value in (round_id, team_id, batch_id)):
+    if dataset == "verified" and (
+        lottery != "all" or any(value is not None for value in (round_id, team_id, batch_id))
+    ):
         raise HTTPException(422, "核实归属赛程不支持联赛资料批次、轮次或规范球队筛选")
     return _read(
         league_fixtures,
         season_id,
         dataset=dataset,
+        lottery=lottery,
         round_id=round_id,
         status=status,
         team_id=team_id,

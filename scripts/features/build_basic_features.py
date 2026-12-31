@@ -1,16 +1,62 @@
-"""Basic match feature computation from available Stage 2 data.
-
-Computes features that don't require external data sources:
-  - Rest days between matches
-  - Team form from historical results
-
-All features are computed from data already in PostgreSQL (Stage 2).
-"""
+"""Football form and rest from completed fixtures, in Beijing business time."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
+
+from scripts.english_fixture_history import FORM_FIXTURES
+
+
+def _alias_join(side, alias):
+    key = f"NULLIF(btrim(m.raw_json->>'{side}TeamId'), '')"
+    return f"""JOIN team_aliases {alias}
+        ON {alias}.source_name=CASE WHEN {key} IS NULL THEN 'sporttery' ELSE 'sporttery_id' END
+        AND {alias}.alias_name=CASE WHEN {key} IS NULL THEN btrim(m.{side}_team_name)
+            WHEN {key} ~ '^[1-9][0-9]*$' THEN {key} END"""
+
+
+# Materialize one team-sized subset. A scheduled reference never replaces a
+# later confirmed score. Shared source links prevent counting a result twice.
+HISTORY = f"""
+WITH league AS (
+ SELECT * FROM ({FORM_FIXTURES}) fixtures WHERE %(team_id)s IN (home,away)
+), completed AS (
+ SELECT home,away,hg,ag,start,ref,fixture_id
+ FROM league WHERE timing_verified AND hg>=0 AND ag>=0
+ UNION ALL
+ SELECT t1.team_id,t2.team_id,r.full_home_goals,r.full_away_goals,m.kickoff_time,
+        'sporttery:' || m.source_match_id,j.fixture_id
+ FROM official_matches m JOIN official_results r ON r.match_id=m.id
+ {_alias_join("home", "t1")}
+ {_alias_join("away", "t2")}
+ LEFT JOIN football_fixture_source_links j ON j.source_name='sporttery'
+    AND j.id_system='jc.matchId' AND j.source_match_id=m.source_match_id
+ WHERE %(team_id)s IN (t1.team_id,t2.team_id) AND t1.team_id<>t2.team_id
+   AND m.sport_type='football'
+   AND r.result_status IN ('final', 'confirmed')
+   AND r.full_home_goals >= 0 AND r.full_away_goals >= 0
+   AND NOT EXISTS (SELECT 1 FROM league WHERE jc=m.source_match_id)
+)
+SELECT home=%(team_id)s,hg,ag,start,ref,fixture_id FROM completed
+WHERE start + interval '3 hours' < %(cutoff)s
+ORDER BY start DESC,ref LIMIT %(limit)s
+"""
+
+
+def _local(value):
+    dt = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else value
+    if dt.tzinfo:
+        return dt.astimezone(ZoneInfo("Asia/Shanghai")).replace(tzinfo=None)
+    return dt
+
+
+def _params(team_id, kickoff, as_of, limit):
+    cutoff = _local(kickoff)
+    if as_of is not None:
+        cutoff = min(cutoff, _local(as_of))
+    return {"team_id": team_id, "cutoff": cutoff, "limit": limit}
 
 
 def compute_rest_days(
@@ -18,55 +64,18 @@ def compute_rest_days(
     match_kickoff: str,
     conn: Any,
     team_id: int | None = None,
+    *,
+    as_of: str | None = None,
 ) -> int | None:
-    """Compute rest days since the team's previous match.
-
-    Queries official_matches for the given team's most recent kickoff
-    before `match_kickoff`.
-
-    Args:
-        team_name: official team name (home_team_name or away_team_name)
-        match_kickoff: ISO-format kickoff time of the current match
-        conn: database connection
-
-    Returns:
-        Number of rest days, or None if no previous match found.
-    """
+    """Whole days between kickoffs, only using games completed by the snapshot."""
     with conn.cursor() as cur:
         cur.execute(
-            """
-            WITH target_names AS (
-                SELECT %(team)s::varchar AS name
-                UNION
-                SELECT alias_name
-                FROM team_aliases
-                WHERE team_id = %(team_id)s
-                  AND source_name = 'sporttery'
-                  AND confidence = 1.0
-            )
-            SELECT kickoff_time FROM official_matches
-            WHERE (
-                    home_team_name IN (SELECT name FROM target_names)
-                 OR away_team_name IN (SELECT name FROM target_names)
-            )
-              AND kickoff_time < %(kickoff)s
-            ORDER BY kickoff_time DESC LIMIT 1
-            """,
-            {"team": team_name, "team_id": team_id, "kickoff": match_kickoff},
+            "SELECT start FROM (" + HISTORY + ") recent", _params(team_id, match_kickoff, as_of, 1)
         )
         row = cur.fetchone()
     if not row or not row[0]:
         return None
-
-    try:
-        prev_kickoff = row[0]
-        if isinstance(prev_kickoff, str):
-            prev_kickoff = datetime.fromisoformat(prev_kickoff.replace("Z", "+00:00"))
-        current = datetime.fromisoformat(match_kickoff.replace("Z", "+00:00"))
-        delta = (current - prev_kickoff).days
-        return delta
-    except ValueError, TypeError:
-        return None
+    return (_local(match_kickoff) - _local(row[0])).days
 
 
 def compute_team_form(
@@ -75,58 +84,19 @@ def compute_team_form(
     last_n: int,
     conn: Any,
     team_id: int | None = None,
+    *,
+    as_of: str | None = None,
 ) -> dict[str, Any]:
-    """Compute recent form for a team from historical results.
-
-    Queries official_matches + official_results to find the team's
-    last N completed matches before `before_kickoff`.
-
-    Returns:
-        dict with wins, draws, losses, goals_for, goals_against, form_string
-    """
+    """Use the same completed matches as rest, newest first."""
     with conn.cursor() as cur:
-        cur.execute(
-            """
-            WITH target_names AS (
-                SELECT %(team)s::varchar AS name
-                UNION
-                SELECT alias_name
-                FROM team_aliases
-                WHERE team_id = %(team_id)s
-                  AND source_name = 'sporttery'
-                  AND confidence = 1.0
-            )
-            SELECT
-                m.home_team_name IN (SELECT name FROM target_names) AS is_home,
-                r.full_home_goals, r.full_away_goals,
-                m.kickoff_time
-            FROM official_matches m
-            JOIN official_results r ON r.match_id = m.id
-            WHERE (
-                    m.home_team_name IN (SELECT name FROM target_names)
-                 OR m.away_team_name IN (SELECT name FROM target_names)
-            )
-              AND m.kickoff_time < %(kickoff)s
-              AND r.result_status IN ('final', 'confirmed')
-              AND r.full_home_goals >= 0
-              AND r.full_away_goals >= 0
-            ORDER BY m.kickoff_time DESC
-            LIMIT %(limit)s
-            """,
-            {
-                "team": team_name,
-                "team_id": team_id,
-                "kickoff": before_kickoff,
-                "limit": last_n,
-            },
-        )
+        cur.execute(HISTORY, _params(team_id, before_kickoff, as_of, last_n))
         rows = cur.fetchall()
 
     wins, draws, losses = 0, 0, 0
     goals_for, goals_against = 0, 0
     form_chars: list[str] = []
 
-    for is_home, fh, fa, _ in rows:
+    for is_home, fh, fa, *_ in rows:
         gf = fh if is_home else fa
         ga = fa if is_home else fh
         goals_for += gf or 0
@@ -148,6 +118,11 @@ def compute_team_form(
     played = wins + draws + losses
     return {
         "matches_played": played,
+        "matches": [
+            {"source": r[4], "fixture_id": r[5], "kickoff": r[3].isoformat()}
+            for r in rows
+            if len(r) == 6
+        ],
         "wins": wins,
         "draws": draws,
         "losses": losses,

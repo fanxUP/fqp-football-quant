@@ -35,7 +35,7 @@ export interface LeagueStanding {
   goalsFor: number | null;
   goalsAgainst: number | null;
   goalDifference: number | null;
-  points: number | null; // source value includes penalties; do not recalculate
+  points: number | null; // backend value, calculated tables exclude penalties
   form: ('W' | 'D' | 'L')[] | null; // current league/season, oldest -> newest, at most 5
   note: string | null;
 }
@@ -44,6 +44,9 @@ export interface LeagueSeasonData {
   seasonIdentity?: { label: string; sourceSeasonId: string; plannedStartDate: string; plannedEndDate: string; timeZone: string };
   competitionSeasonId: number;
   evidence: LeagueEvidence;
+  calculatedStandings?: boolean;
+  standingsBefore?: string | null;
+  hasLotteryCoverage?: boolean;
   coverage: { teams: number | null; expectedTeams: number | null; fixtures: number | null; expectedFixtures: number | null };
   overview: {
     played: number | null;
@@ -66,11 +69,15 @@ export interface LeagueFixture {
   status: 'scheduled' | 'live' | 'finished' | 'postponed' | 'cancelled' | 'unknown';
   homeGoals: number | null;
   awayGoals: number | null;
+  homeHalf?: number | null;
+  awayHalf?: number | null;
+  officialResult?: boolean;
   officialMatch: { id: number; verification: 'verified' | 'pending' } | null;
 }
 export interface LeagueFixtureQuery {
   dataset?: LeagueDataset;
   competitionSeasonId: number;
+  lottery?: 'included' | 'excluded';
   batchId?: string; // freeze pagination to the selected season resource's revision
   roundId: string | null;
   status: FixtureFilter;
@@ -88,6 +95,6 @@ export interface LeagueFixturePage {
 /** Future implementation reads shared FQP APIs only; it must not collect data from the page. */
 export interface LeagueDataSource {
   catalog: (dataset?: LeagueDataset) => Promise<LeagueCatalog>;
-  season: (competitionSeasonId: number, dataset?: LeagueDataset) => Promise<LeagueSeasonData>;
+  season: (competitionSeasonId: number, dataset?: LeagueDataset, before?: string) => Promise<LeagueSeasonData>;
   fixtures: (query: LeagueFixtureQuery) => Promise<LeagueFixturePage>;
 }

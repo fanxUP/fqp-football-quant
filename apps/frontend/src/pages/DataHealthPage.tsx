@@ -1,3 +1,4 @@
+import EnglishBackfill from "./EnglishBackfill";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../core/apiClient';
 import { ApiError, type TodayMatch, type OfficialCollectionStatus } from '../core/types';
@@ -221,6 +222,7 @@ export default function DataHealthPage() {
         {guidance.length > 0 && <ul className="settings-help">{guidance.map(item => <li key={item}>{item}</li>)}</ul>}
       </Card>
 
+      <EnglishBackfill />
       <MonitoringOverview matches={matches} />
 
       {!!pipeline?.collection_alerts?.length && (

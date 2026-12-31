@@ -196,11 +196,14 @@ def test_actual_build_task_passes_enrichment_fields_through_storage_and_reader()
     """Mock source builders, then run real assembly, INSERT and common readback."""
     conn, cursor = _connection()
     cursor.fetchall.return_value = [
-        (101, "主队", "客队", "瑞典超级联赛", datetime(2026, 10, 16, 20))
+        (101, "主队", "客队", "瑞典超级联赛", datetime(2026, 10, 16, 20), 7, 8, "1", "2")
     ]
     cursor.fetchone.return_value = (88,)
     columns = feature_importance.FEATURE_COLUMNS
     with ExitStack() as stack:
+        stack.enter_context(
+            patch("scripts.jobs.run_feature_snapshot_build.populate_all", return_value={})
+        )
         stack.enter_context(
             patch.object(
                 run_feature_snapshot_build,
@@ -228,9 +231,6 @@ def test_actual_build_task_passes_enrichment_fields_through_storage_and_reader()
                 "_business_now_naive",
                 return_value=datetime(2026, 10, 16, 17),
             )
-        )
-        stack.enter_context(
-            patch.object(run_feature_snapshot_build, "_resolve_team_id", side_effect=[7, 8])
         )
         stack.enter_context(
             patch.object(

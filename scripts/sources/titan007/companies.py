@@ -99,7 +99,7 @@ SEED: list[dict[str, Any]] = [
     },
     # 第二梯队：主流大公司
     {
-        "company_id": 537,
+        "company_id": 281,
         "name": "bet365",
         "name_full": "bet365",
         "tier": "tier2",
@@ -165,7 +165,7 @@ SEED: list[dict[str, Any]] = [
         "note": "亚洲盘口传统参考（站方显示为 澳*）",
     },
     {
-        "company_id": -2,
+        "company_id": 474,
         "name": "SBOBET 沙巴",
         "name_full": "SBOBET",
         "tier": "tier2",
@@ -173,7 +173,18 @@ SEED: list[dict[str, Any]] = [
         "brand": "SBOBET",
         "region": "亚洲",
         "is_exchange": 0,
-        "note": "亚洲高限额公司；站方百家欧赔暂未返回",
+        "note": "站方百家欧赔显示为 Sbobet",
+    },
+    {
+        "company_id": 90,
+        "name": "Easybets",
+        "name_full": "Easybets",
+        "tier": "tier2",
+        "category": "asian",
+        "brand": "Easybets",
+        "region": "安提瓜和巴布达",
+        "is_exchange": 0,
+        "note": "百家欧赔编号 90，VIP 详情编号 12",
     },
     # 中国体彩
     {
@@ -192,6 +203,11 @@ SEED: list[dict[str, Any]] = [
 
 def sync_companies(conn) -> dict[str, int]:
     now = datetime.now().isoformat(timespec="seconds")
+    # Correct caches seeded before the 1x2d Bet365 / Bet3000 ID split.
+    conn.execute(
+        "UPDATE odds_companies SET name='Bet3000', name_full='Bet3000', brand='Bet3000', "
+        "tier=NULL, region=NULL, note=NULL WHERE company_id=537 AND brand='bet365' AND name='bet365'"
+    )
     for row in SEED:
         conn.execute(
             """INSERT INTO odds_companies

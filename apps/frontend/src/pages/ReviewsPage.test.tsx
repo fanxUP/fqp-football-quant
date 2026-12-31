@@ -223,3 +223,21 @@ it('识别月报接口的 month，并按结算盈亏显示正负与零', async (
   fireEvent.click(screen.getByRole('button', { name: '查看月报 2026-10' }));
   expect(screen.getByText('量化复盘指标')).toBeVisible();
 });
+
+it('无票按业务日读取绑定赔率，排除待确认赛果', async () => {
+  Object.assign(apiMocks, { matchCards: vi.fn(async (date: string) => ({
+    date, total: 2, cards: ['confirmed', 'pending'].map((status, i) => ({
+      matchId: i, homeTeamName: i ? '待定队' : '甲队', awayTeamName: '乙队',
+      result: { status, homeGoals: 1, awayGoals: 0, spfResult: '3' },
+      oddsComparisonStatus: 'cutoff_unknown',
+      modelSignals: [{ optionCode: '3', playType: 'spf', modelName: 'A', sourceCategory: 'baseline',
+        predictTime: date + 'T00:01:00', predictionOdds: 2.45, predictionOddsTime: '2026-12-26T23:58:00', modelProbability: .4 }],
+    })),
+  })) });
+  render(<ReviewsPage />);
+  fireEvent.click(screen.getByText('赛前胜平负与已确认赛果'));
+  fireEvent.click(await screen.findByText(/甲队/));
+  expect(screen.queryByText(/待定队/)).toBeNull();
+  expect(screen.getByText(/原赔率 2.45/)).toBeVisible();
+  expect(screen.getByText(/缺精确停售时间/)).toBeVisible();
+});

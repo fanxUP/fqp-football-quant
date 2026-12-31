@@ -6,10 +6,10 @@ from datetime import date
 from typing import Any
 
 from scripts.business_time import business_timezone
+from scripts.sporttery_sales import WEEKDAY_OPEN_TIME, WEEKEND_OPEN_TIME
 
 AGENT_DAILY_BUDGET = 500.0
-
-RECOMMENDATION_START_HOUR = 16
+RECOMMENDATION_START_HOUR = min(WEEKDAY_OPEN_TIME.hour, WEEKEND_OPEN_TIME.hour)
 TERMINAL_DECISION_STATUSES = {"purchased", "abstained", "failed"}
 DECISION_STATUSES = TERMINAL_DECISION_STATUSES | {
     "waiting_prediction",

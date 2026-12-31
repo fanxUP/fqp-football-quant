@@ -202,7 +202,7 @@ def pg():
         )
         cur.execute("insert into teams(id) values (10),(20)")
         cur.execute(
-            "create table official_matches(id bigint primary key,source_match_id text,home_team_name text,away_team_name text,kickoff_time timestamp)"
+            "create table official_matches(id bigint primary key,source_match_id text,home_team_name text,away_team_name text,kickoff_time timestamp,league_name text,official_match_code text,match_status text)"
         )
         cur.execute(
             "create table football_team_source_links(source_name text,id_system text,source_team_id text,team_id bigint)"

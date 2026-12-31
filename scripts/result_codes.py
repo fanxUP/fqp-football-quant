@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from scripts.closing_market import live_quote_sql
+
 EXACT_SCORE_OPTIONS = frozenset(
     {
         "1:0",
@@ -123,7 +125,7 @@ def recorded_handicap_matches_sql(prediction: str, quote: str) -> str:
         THEN ({metadata})::numeric = {quote}.handicap ELSE true END"""
 
 
-def prediction_handicap_quote_join_sql(prediction: str) -> str:
+def prediction_handicap_quote_join_sql(prediction: str, *, strict: bool = False) -> str:
     """Use the bound quote, or a point-in-time quote for legacy unbound RQSPF predictions."""
     return f"""
         LEFT JOIN official_odds_snapshots bound_rq
@@ -134,6 +136,7 @@ def prediction_handicap_quote_join_sql(prediction: str) -> str:
          AND {odds_option_sql("bound_rq.play_type", "bound_rq.option_code")} =
              {odds_option_sql(f"{prediction}.play_type", f"{prediction}.option_code")}
          AND bound_rq.snapshot_time <= {prediction}.predict_time
+              {"AND " + live_quote_sql("bound_rq", prediction) if strict else ""}
          AND ({recorded_handicap_matches_sql(prediction, "bound_rq")})
         LEFT JOIN LATERAL (
             SELECT odds.handicap, odds.sp_value
@@ -147,6 +150,7 @@ def prediction_handicap_quote_join_sql(prediction: str) -> str:
                   {odds_option_sql(f"{prediction}.play_type", f"{prediction}.option_code")}
               )
               AND odds.snapshot_time <= {prediction}.predict_time
+              {"AND " + live_quote_sql("odds", prediction) if strict else ""}
             ORDER BY odds.snapshot_time DESC, odds.id DESC
             LIMIT 1
         ) legacy_rq ON ({recorded_handicap_matches_sql(prediction, "legacy_rq")})

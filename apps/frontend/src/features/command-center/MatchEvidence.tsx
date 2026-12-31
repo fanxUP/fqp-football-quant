@@ -1,7 +1,8 @@
+import FixtureReport, { Summary } from './FixtureReport';
 import { useMemo, useState } from 'react';
 import { api } from '../../core/apiClient';
 import type { TodayMatch } from '../../core/types';
-import { matchSaleStatusLabel, matchStatusLabel, optionLabel, playTypeLabel } from '../../shared/constants';
+import { modelNameLabel, matchSaleStatusLabel, matchStatusLabel, optionLabel, playTypeLabel } from '../../shared/constants';
 import MatchOutlook from './MatchOutlook';
 import useReadOnlyResource from './useReadOnlyResource';
 import { formatTime, freshness, latestOdds, percent, predictionGroups } from './presentation';
@@ -28,15 +29,17 @@ export default function MatchEvidence({ match, detailHref }: { match: TodayMatch
   });
   const groups = useMemo(() => predictionGroups(detail.data?.predictions?.models ?? []), [detail.data]);
   const [selected, setSelected] = useState('');
-  const group = groups.find(value => value.key === selected) ?? groups.find(value => value.play === 'spf') ?? groups[0];
+  const group = groups.find(value => value.key === selected) ?? groups.find(value => value.model === 'fixture_independent' && value.play === 'spf') ?? groups.find(value => value.play === 'spf') ?? groups[0];
   return <aside className="cc-evidence cc-panel" aria-label="所选赛事分析">
     <div className="cc-panel-heading"><span className="cc-eyebrow">本场分析</span><span className="cc-id">#{match.match_id}</span></div>
     <h3>{match.home_team_name}<span className="cc-vs">VS</span>{match.away_team_name}</h3>
     <p className="cc-muted">{match.league_name} · {formatTime(match.kickoff_time)} · {match.status_note || matchStatusLabel(match.match_status)}</p>
     {match.sale_status && <p className="cc-muted">销售记录 · {matchSaleStatusLabel(match.sale_status)}</p>}
+    <Summary key={"summary-"+match.match_id} id={match.match_id} />
+    <FixtureReport key={match.match_id} id={match.match_id} />
     {group && <label className="cc-label">模型 / 玩法 / 预测时间
       <select className="fqp-select" value={group.key} onChange={event => setSelected(event.target.value)}>
-        {groups.map(value => <option key={value.key} value={value.key}>{value.model} · {playTypeLabel(value.play)} · {formatTime(value.time)}</option>)}
+        {groups.map(value => <option key={value.key} value={value.key}>{modelNameLabel(value.model)} · {playTypeLabel(value.play)} · {formatTime(value.time)}</option>)}
       </select>
     </label>}
     {detail.loading || odds.loading ? <p className="cc-muted" role="status">正在读取预测和赔率…</p> :

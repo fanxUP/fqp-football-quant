@@ -59,6 +59,7 @@ const recommendation: LiveRecommendation = {
 
 vi.mock('../core/apiClient', () => ({
   api: {
+    predictions: vi.fn(async () => ({predictions:[]})),
     analysis: { calibration },
     liveRecommendations,
     recommendationCandidates,
@@ -111,6 +112,19 @@ describe('RecommendationsPage', () => {
     expect(recommendationCandidates).toHaveBeenCalledWith(901);
   });
 
+  it('跨日回看赛前记录独立于实时推荐和休市状态', async () => {
+    recommendationCandidates.mockResolvedValue({match_check:{
+      match_id:20, date:'2026-12-27', home:'考文垂', away:'切尔西', kickoff:'2026-12-27T22:00:00',
+      historical:true, current:'仅回看存档', total:0, included:0,
+    }});
+    render(<RecommendationsPage embedded focusId={20}/>);
+    expect(await screen.findByText('考文垂 VS 切尔西')).toBeVisible();
+    expect(await screen.findByText(/未找到可核实的赛前/)).toBeVisible();
+    expect(screen.getByText(/2026-12-27（北京）/)).toBeVisible();
+    expect(screen.queryByText(/按现在的条件看|当前休市|最多读取 500/)).toBeNull();
+    expect(liveRecommendations).not.toHaveBeenCalled();
+  });
+
   it('按票单确认入选，当前条件变化不覆盖当天记录', async () => {
     recommendationCandidates.mockResolvedValue({ match_check: {
       match_id: 90, date: '2026-12-13', total: 4, included: 2, current: '当前休市',
@@ -141,6 +155,20 @@ describe('RecommendationsPage', () => {
     expect(await screen.findByText(/1 条记录中未找到本场推荐/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '查看比赛详情' })).toHaveAttribute('href', '#/matches/90');
     expect(screen.queryByText(/上海海港/)).toBeNull();
+  });
+
+  it('keeps positive value visible without a single ticket', async () => {
+    recommendationCandidates.mockResolvedValue({
+      candidates: [], total: 0, note: '无可单关选项', value_total: 1,
+      value_candidates: [{
+        match_id: 4310, home_team: '主队', away_team: '客队', play_type: 'spf',
+        option_code: '0', model_probability: 0.5, sp_value: 2.2, handicap: null,
+        single_allowed: false, ev: 0.1,
+      }],
+    });
+    render(<RecommendationsPage />);
+    expect(await screen.findByText(/该玩法无单关资格/)).toHaveTextContent('+10.0%');
+    expect(screen.queryByLabelText('赛前推荐候选列表')).toBeNull();
   });
 
   it('shows a late fixture in the candidate list when its prediction becomes available', async () => {

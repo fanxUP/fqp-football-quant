@@ -1,10 +1,8 @@
-# 共享请求治理（P103，分批交付）
+# API-Football 请求、配额与复用
 
-## 当前状态
+[客户端](../scripts/api_football_client.py)通过[发送层](../scripts/request_transport.py)调用 API-Football。当前 `_ENDPOINTS` 只登记 `api_football`。旧新闻客户端已移除。[球探采集](titan007-data-source.md)有独立的请求账本和冷却规则，不能套用本页配置。
 
-第一批提供 `scripts/request_quota.py` 内部原语；第二批已将 API-Football、NewsAPI、GNews、Guardian 的 HTTP 入口接入 `scripts/request_transport.py`。**源码已接入，真实账号尚未启用或核验**；没有生产配置变动、默认开账或默认额度。
-
-第三批增加显式启用的请求规范化、账号权限/环境缓存隔离和跨任务请求合并；默认仍关闭复用。已有四个客户端自动使用同一发送层，无新私有数据库。网页/搜索后续复用该入口。整体 A103 仍待实际运行准入与独立审查，真实账号未激活。
+核查时分别看[配额账本](../scripts/request_quota.py)、[可选缓存](../scripts/request_reuse.py)与[运行检查](../scripts/jobs/check_request_governance.py)。真实账号的权益、启用与数据留存取决于目标环境，文末隔离结果不能证明真实启用。
 
 ## 客户端接入与显式配置
 
@@ -12,7 +10,7 @@
 
 - `FQP_REQUEST_QUOTA_ENVIRONMENT`：显式环境标识，必须存在于账号分配表。
 - `REDIS_URL`：所有同账号消费者共同使用的协调 Redis；没有 localhost 回退。连接/命令超时各0.5秒，关闭Redis命令自动重试，每客户端连接池最多8连接。
-- `FQP_REQUEST_QUOTA_CONFIG`：JSON对象，键为 `api_football`、`newsapi`、`gnews`、`guardian`。每条包含 `enabled`、`runtime_verified`、`credential_sha256` 和 `policy`。前两项必须严格为 true；摘要必须等于当前 key 的 SHA256；policy 为上述 QuotaPolicy 完整账号策略，provider 必须与条目键相同，environment_limits 使用 `[环境, 日分配]` 数组。
+- `FQP_REQUEST_QUOTA_CONFIG`：读取 `api_football` 对应的对象，包含 `enabled`、`runtime_verified`、`credential_sha256` 和 `policy`。前两项必须严格为 true；摘要必须等于当前 key 的 SHA256；policy 为上述 QuotaPolicy 完整账号策略，provider 必须与条目键相同，environment_limits 使用 `[环境, 日分配]` 数组。
 
 `runtime_verified` 是运维完成核验后的显式声明，**代码不会凭这个布尔值证明持久化、实际套餐或账号关系安全**。同账号多 key 的各进程可登记各自凭据摘要，但必须使用同一非秘密 account_scope、相同策略和同一 Redis；不得因轮换 key 创建新额度。摘要也作为敏感运维信息处理，不打印完整配置。
 
@@ -37,24 +35,19 @@
 }
 ```
 
-首次启用仍需另行核验并显式开账；没有自动修复、在线重配或解除权限阻断命令。部署前先完成 A103 运行准入，否则现有可选采集会返回获取失败，已有本地数据不被该发送层清除。测试可显式注入内部账本；仅注入 HTTP client 不能绕过许可。
+首次启用仍需另行核验并显式开账；没有自动修复、在线重配或解除权限阻断命令。配置或配额不可用时，可选采集会返回失败。发送层不清除已有业务数据。测试可显式注入内部账本；仅注入 HTTP client 不能绕过许可。
 
 ## 每次发送、错误与审计
 
-- 默认 API-Football 最多3次尝试；新闻默认1次，可显式设为1–3。仅 HTTPX 传输失败和408/499/500/502/503/504可能重试；每次重新取许可，已有发送不退款。JSON损坏、错误业务包、其他4xx和3xx不重试。分页调用也逐次进入相同发送层，没有新增自动翻页。
-- 端点限定为上述供应商地址，关闭重定向。401永久认证阻断；未识别为日耗尽的403永久权限/套餐阻断。API-Football token/subscription/requests/rateLimit、NewsAPI错误码、Guardian错误包和GNews错误数组不会被当作空结果成功。
-- GNews只有明确包含当日额度和UTC午夜重置的错误消息、且策略日界为UTC午夜时，403才按日耗尽收紧；订阅失效或其他403保持阻断，避免把权限拒绝错误释放到下一天。
+- 客户端默认最多尝试 3 次。传输失败和 HTTP 408、499、500、502、503、504 可能重试，每次实际发送需重新取得许可。收到冷却指令时先遵守冷却时间。
+- 限制请求端点并禁用重定向。401 表示认证被拒，403 除明确日额度耗尽外按权限或套餐拒绝处理。另核对错误包的 `token`、`subscription`、`requests` 和 `rateLimit`。
 - API-Football日/分钟remaining分别使用 `x-ratelimit-requests-remaining` / `x-ratelimit-remaining`，只接收非负整数且只收紧。缺失/畸形头不增加额度。429和错误包rateLimit收紧当前分钟，并按Retry-After秒或HTTP日期设置共享冷却；缺有效值则60秒，冷却最多7天。供应商如果要求更长暂停，应关闭入口等待人工处理。503带冷却时不在本次逻辑请求内重试。
 - 反馈写入失败不返回未经对账的成功，也不重发；已消费许可保持占额。原始HTTP异常/供应商错误文本不向外传递；HTTPX的INFO请求日志过滤查询参数中的凭据。不能据此承诺第三方自定义传输/额外日志处理器自动安全。
 - `ApiFootballClient.call_count_today` 为兼容保留的本实例实际尝试计数，reset只清本地显示，不改共享账本；它不是账号当天用量。客户端诊断仅暴露发送数、状态码、剩余额度等，无原始参数/错误体/凭据。
-- 新闻原审计表继续保存每个逻辑查询。返回 `requests` 仍为逻辑批次数，新增 `sentRequests`、`reusedRequests`、`blockedRequests`、`unmeasuredRequests`；cursor_state.transport记实际发送次数与是否量测。没有计数器的旧内部客户端标为未量测，不能假定发送1次。原历史审计计数不再作为发送许可；`planningDailyBudget` 是查询规划信息，`quotaSource` 标记共享账本，不伪造全账号已用量。单个逻辑查询可能有多次收费尝试，Redis是许可账本，审计不是逐次网络流水。
-- 新闻发送发生在数据库连接上下文之外，存储/审计各自短连接；关闭本次拥有的HTTP/Redis客户端。其他API作业原有事务边界尚未在本批调整。
-
-映射依据：[API-Football限流说明](https://www.api-football.com/news/post/how-ratelimit-works)、[NewsAPI错误码](https://newsapi.org/docs/errors)、[GNews错误处理](https://docs.gnews.io/error-handling)、[Guardian接口文档](https://open-platform.theguardian.com/documentation/)。这些公开说明不证明当前账号套餐、许可用途或实际返回头已经验证。
 
 ## 唯一账号与环境分配
 
-- 使用 P101 目录中的来源代码作为 `provider`；`account_scope` 是不含密钥的真实配额账号标识。多把 key 若属于同一受限账号，必须映射为同一个 scope；不能随 worker/任务/日期随机生成。
+- 使用[目录](../configs/data_catalog.yaml)中的来源代码作为 `provider`；`account_scope` 是不含密钥的真实配额账号标识。多把 key 若属于同一受限账号，必须映射为同一个 scope；不能随 worker/任务/日期随机生成。
 - Redis 键只由 provider/account_scope 决定，环境不生成额外总账。所有环境连接同一协调 Redis，并使用同一策略；不同环境每日分配之和不得超过全账号日总额。未分配的环境直接拒绝。
 - 所有配置纳入策略摘要。同账号参数、分配、重置窗口或许可时长改变时，旧账本不会自动生成新额度，而是拒绝不一致策略。运营变更须核对当前使用量和剩余额度后另行设计安全更新流程；本批没有在线重配/解封命令。
 - 日/分钟预算为本地保守硬上限，不等同供应商套餐权益。0 表示禁用；不默认超额付费。日总额上限10,000、环境最多16、许可最长60秒，是原语的资源界限；超过界限先评审而非绕过。
@@ -98,9 +91,9 @@ Redis `TIME` 为唯一计时来源。日窗口为固定86,400秒，显式指定�
 测试通过 `FQP_QUOTA_TEST_REDIS_URL` 显式选择本批专用实例；没有该变量时 Redis 集成用例跳过，绝不读取应用 `REDIS_URL`。跳过不能记为该用例通过。测试报告记录源码摘要、容器镜像、命令和退出码。
 
 
-## 第三批：请求身份、短缓存与跨任务合并
+## 请求身份、短缓存与跨任务合并
 
-`RedisRequestReuse` 复用相同Redis，命中和等待不取发送许可。内部注入必须匹配同一个ledger实例、相同配额策略/账号、环境和凭据；仅修改permission_scope不能创建新额度。缓存是可重建的传输结果，不是公共事实库；业务事实、时点观测及完整批次仍归P104。
+`RedisRequestReuse` 复用相同Redis，命中和等待不取发送许可。内部注入必须匹配同一个ledger实例、相同配额策略/账号、环境和凭据；仅修改permission_scope不能创建新额度。缓存是可重建的传输结果，不是公共事实库；业务事实和时点观测另见[数据治理](04_官方数据采集与数据治理.md)。
 
 ### 默认关闭与权限
 
@@ -119,7 +112,7 @@ Redis `TIME` 为唯一计时来源。日窗口为固定86,400秒，显式指定�
 }
 ```
 
-缺reuse或enabled严格为false时维持仅配额发送；其他畸形配置拒绝发送，不能静默关闭保护。启用须enabled和retention_verified严格为true，且由操作者确认账号、用途/消费角色、权限版本及响应留存条款。布尔声明不代替真实许可。运行进程按批准用途使用不同permission_scope；此内部标识**不是用户级RBAC**，服务端用途鉴权归P107。权限/凭据/环境变更需重建客户端，不能热改未重载的实例；额度仍是全账号共同账。
+缺reuse或enabled严格为false时维持仅配额发送；其他畸形配置拒绝发送，不能静默关闭保护。启用须enabled和retention_verified严格为true，且由操作者确认账号、用途/消费角色、权限版本及响应留存条款。布尔声明不代替真实许可。运行进程按批准用途使用不同permission_scope；此内部标识**不是用户级RBAC**，用途鉴权需要在相应服务端接口核对。权限/凭据/环境变更需重建客户端，不能热改未重载的实例；额度仍是全账号共同账。
 
 TTL为1–300秒（默认60），等待0–30000毫秒（默认10000），可缓存JSON体1–1048576字节（默认262144）。它们是资源上限，不是推荐的供应商留存/比赛新鲜度；实际启用值还须符合许可和比赛阶段。未实现过期兜底或自动批量翻页。
 
@@ -130,7 +123,6 @@ TTL为1–300秒（默认60），等待0–30000毫秒（默认10000），可缓
 - 调用入口端点白名单/禁重定向保留；显式header/query中的凭据若与发送层凭据不一致，在发送前拒绝。按实际HTTPX build_request的结果构造身份，包含默认参数、默认header和Cookie。隐式auth流程可能在准备后修改请求，当前拒绝复用该调用，不静默绕过。客户端事件hook同样拒绝；响应若改变Cookie/实际请求身份，不把结果发布到原键，owner仍可取结果、等待者明确不可复用。每个复用实例只能绑定一个HTTPX客户端；复用实例和发送层都由一个顺序作业持有，跨任务共享通过Redis完成。
 - 成功响应有 `reuse_status=fetched/cache_hit/coalesced/not_stored`，错误可标unavailable；每次新逻辑调用重新置零attempts_sent，不复制历史响应的remaining/状态码来重新反馈额度。
 - `fetched_at_ms` 是初次响应完成发送/配额反馈后，在Redis发布复用结果的UTC毫秒时间，**不是供应商内容发布时间、精确网络到达时间或再次核验时间**。age_ms使用Redis时钟。命中不修改原时间、不延长TTL；只有新发送才能形成新结果时间。P104读取时还需原文发布时间/首次取得/入库等正式观测字段，不能把本字段代替完整as_of证据。
-- 新闻既有cursor_state.transport保存允许列表内的复用状态、时间/年龄。reusedRequests仅计成功且实际发送0次的cache_hit/coalesced；既有requests仍为逻辑查询。其他敏感参数/正文不进入审计。
 
 ### 原子认领与未知发送
 
@@ -138,7 +130,7 @@ TTL为1–300秒（默认60），等待0–30000毫秒（默认10000），可缓
 
 running超过120秒、时钟回退、等待超时均不接管、不再发送。进程硬中断后保留待核实记录，牺牲该请求的自动恢复以避免重复扣费；它不是永远运行的后台锁续期任务。真实运行必须监测这些无TTL记录的数量/年龄，并人工核实owner进程和供应商消费；本批没有自动删除、恢复或解锁工具。
 
-只有明确成功包（API-Football response、NewsAPI ok/articles、GNews articles、Guardian ok/results）可存储。真实成功的空数组可复用，但不被重新解释为确认无伤停/无球员。失败通知最多留30秒，只有安全错误代码，无正文/异常/空事实。非预期成功结构、过大响应或含当前凭据回显时，owner仍拿到已合法取得的数据，标not_stored；等待者得到shared_result_not_reusable，不能自动补发。普通发送失败的等待者得到shared_request_failed。
+只有符合 API-Football 响应契约的成功包可存储。真实成功的空数组可复用，但不被重新解释为确认无伤停/无球员。失败通知最多留30秒，只有安全错误代码，无正文/异常/空事实。非预期成功结构、过大响应或含当前凭据回显时，owner仍拿到已合法取得的数据，标not_stored；等待者得到shared_result_not_reusable，不能自动补发。普通发送失败的等待者得到shared_request_failed。
 
 Redis/账本丢失或损坏、写缓存失败均不直连绕过；未知发送不退款。成功缓存到期后可重新认领，失败通知到期后可重新尝试并重新取配额。缓存命中不检查当前日余额，但认证/套餐阻断依然禁止复用。
 
@@ -146,7 +138,7 @@ Redis/账本丢失或损坏、写缓存失败均不直连绕过；未知发送�
 
 本批测试继续使用专用无外网tmpfs Redis、固定HTTPX响应和已有镜像，包含线程/独立进程合并、逐次重试计费、隔离、过期与故障关闭；不运行付费/生产采集或新的持久化恢复试验。第三批测试若缺专用Redis变量会明确失败；早期配额/发送集成用例仍可跳过，因此交付必须核对无skip的实际结果。
 
-## 第四批：真实运行准入
+## 运行条件
 
 前三批的固定样本验证证明代码在所测条件下工作；启用真实账号还须逐项保存以下证据。`runtime_verified`、`retention_verified` 是操作者的准入声明，不能由程序根据Key存在、配置相同或一次PING自动设为true。未启用来源可以保持关闭，但不能据此把该来源的真实接入验收标成通过。
 
@@ -187,7 +179,7 @@ Redis运行核验只读使用`INFO`、白名单`CONFIG GET`、脱敏ACL检查及
 当前实现没有自动持久化事故探测、自动owner恢复、远端开账工具或监测后台任务；这些操作不能在未获授权时由诊断脚本隐式执行。基础数据查询与可选来源的获取失败应分开呈现，缺来源不会伪造空事实。
 
 
-## 第五批：可执行只读检查与共享账号收尾
+## 只读检查
 
 ```sh
 python -m scripts.jobs.check_request_governance
@@ -207,10 +199,6 @@ python -m scripts.jobs.check_request_governance
 
 报警接入复用现有运维入口：退出1/2时由指定操作员停发受影响来源、核实主节点/持久化/当前用量/不明owner并保留处置记录。工具不会自动告警到第三方、调度、重启、provision、删除或接管；不把提供检查入口称为目标环境监测已部署。未知owner需要核实进程与供应商消费；保持原记录，不靠TTL或改变permission_scope重发。
 
-### 当前真实账号状态
+### 核查范围
 
-用户声明首个来源为API-Football Free，并确认服务器或其他程序也使用该账号。Key未写入仓库/执行日志，未发送真实请求；声明不是实际权益、开账或留存验证。其余来源保持关闭，可选reuse仍关闭。
-
-[官方价格页](https://www.api-football.com/pricing/)列Free100次/日，[限流说明](https://www.api-football.com/news/post/how-ratelimit-works)列10次/分钟；[条款](https://www.api-football.com/terms)区分官方Dashboard的UTC午夜重置与RapidAPI按订阅时点重置。启用前须确认实际渠道及账号权益；不能仅凭“Free”假定窗口。共享账号只登记一份预算和全部消费者；本机不能独立另开100次，现有旧版服务器发送者必须协调迁移后才启用新版。建议未协调前开发额度0、固定响应测试；实际预算/保留/最小间隔由账号证据确定，不生成伪运行验证true。
-
-P103本地工程证据与实际启用分别记录；P104依赖仍以完整A103为准。
+检查返回码为 `0`、`1`、`2` 时分别表示 `ok`、`attention`、`unavailable`。检查只读 Redis 运行状态，不能替代真实账号、套餐窗口、共享消费者和可留存范围的核实。不要从早期测试参数推断可用额度。

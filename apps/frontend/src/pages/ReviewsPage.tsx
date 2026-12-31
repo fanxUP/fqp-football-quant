@@ -16,6 +16,7 @@ import ReportResearchSummary from './reviews/ReportResearchSummary';
 import useReadOnlyResource from '../features/command-center/useReadOnlyResource';
 import ReadEvidenceStatus from './ReadEvidenceStatus';
 import './BusinessEvidence.css';
+import MatchReview from './reviews/MatchReview';
 import ReviewDateIndex from './reviews/ReviewDateIndex';
 
 type TabKey = 'daily' | 'weekly' | 'monthly' | 'settlements';
@@ -50,6 +51,7 @@ export default function ReviewsPage({ embedded = false }: ReviewsPageProps) {
       </div>
 
       <div key={activeTab} >
+        {activeTab === 'daily' && <MatchReview initialDate={shanghaiToday()} />}
         {activeTab === 'daily' && <DailyReviewsTab onInspect={day => {
           setDate(day);
           setActiveTab('settlements');

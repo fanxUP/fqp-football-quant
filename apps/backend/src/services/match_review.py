@@ -5,7 +5,10 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
+from apps.backend.src.services.prediction_source import SOURCE_SQL
+from scripts.closing_market import closing_market_ctes
 from scripts.prediction_statistics import canonical_prediction_rows_ctes
+from scripts.result_codes import odds_option_sql, recorded_handicap_matches_sql
 
 
 def _as_text(value: Any) -> str | None:
@@ -53,13 +56,18 @@ def build_match_review_cards(conn: Any, review_date: str) -> list[dict[str, Any]
                       source_mp.option_code, source_mp.model_probability,
                       source_mp.market_probability, source_mp.ev,
                       source_mp.confidence_score, source_mp.predict_time,
-                      original_odds.sp_value, original_odds.snapshot_time, original_odds.id
+                      original_odds.sp_value, original_odds.snapshot_time, original_odds.id,
+                      {SOURCE_SQL.replace("mp.", "source_mp.")} AS source_category
                FROM canonical_prediction_rows source_mp
                JOIN model_versions source_mv ON source_mv.id = source_mp.model_version_id
                JOIN official_matches source_match ON source_match.id = source_mp.match_id
                LEFT JOIN official_odds_snapshots original_odds
                  ON original_odds.id=source_mp.odds_snapshot_id
                  AND original_odds.match_id=source_mp.match_id
+                 AND original_odds.play_type=source_mp.play_type
+                 AND original_odds.option_code={odds_option_sql("source_mp.play_type", "source_mp.option_code")}
+                 AND (source_mp.play_type <> 'rqspf' OR (original_odds.handicap IS NOT NULL
+                   AND {recorded_handicap_matches_sql("source_mp", "original_odds")}))
                  AND original_odds.snapshot_time<=source_mp.predict_time
                WHERE source_mp.validation_status = 'valid'
                  AND source_mp.predict_time < source_match.kickoff_time
@@ -71,25 +79,9 @@ def build_match_review_cards(conn: Any, review_date: str) -> list[dict[str, Any]
         predictions = cur.fetchall()
 
         cur.execute(
-            """WITH eligible AS MATERIALIZED (
-                 SELECT DISTINCT ON (o.match_id,o.play_type,o.snapshot_time,o.handicap,o.raw_hash,o.option_code)
-                        o.match_id,o.play_type,o.option_code,o.option_name,o.sp_value,
-                        o.handicap,o.snapshot_time,o.id,o.raw_hash
-                 FROM official_odds_snapshots o JOIN official_matches m ON m.id=o.match_id
-                 WHERE o.match_id=ANY(%s) AND o.is_open AND o.raw_hash IS NOT NULL
-                   AND m.sale_stop_time IS NOT NULL
-                   AND o.snapshot_time<m.kickoff_time AND o.snapshot_time<m.sale_stop_time
-                   AND o.sp_value>1 AND o.sp_value<'Infinity'::numeric
-                 ORDER BY o.match_id,o.play_type,o.snapshot_time,o.handicap,o.raw_hash,o.option_code,o.id DESC
-               ), latest AS (
-                 SELECT DISTINCT ON (match_id,play_type) match_id,play_type,snapshot_time,handicap,raw_hash
-                 FROM eligible GROUP BY match_id,play_type,snapshot_time,handicap,raw_hash
-                 HAVING count(*)=CASE play_type WHEN 'spf' THEN 3 WHEN 'rqspf' THEN 3
-                    WHEN 'bf' THEN 31 WHEN 'zjq' THEN 8 WHEN 'bqc' THEN 9 END
-                 ORDER BY match_id,play_type,snapshot_time DESC,max(id) DESC
-               ) SELECT o.match_id,o.play_type,o.option_code,o.option_name,o.sp_value,o.handicap,o.snapshot_time
-                 FROM eligible o JOIN latest l USING (match_id,play_type,snapshot_time,raw_hash)
-                 WHERE o.handicap IS NOT DISTINCT FROM l.handicap
+            f"""WITH {closing_market_ctes(review=True)}
+               SELECT o.match_id,o.play_type,o.option_code,o.option_name,o.sp_value,o.handicap,o.snapshot_time
+                 FROM closing_odds o
                  ORDER BY o.match_id,o.play_type,o.option_code""",
             (match_ids,),
         )
@@ -151,6 +143,7 @@ def build_match_review_cards(conn: Any, review_date: str) -> list[dict[str, Any]
                 "predictionOdds": float(row[9]) if row[9] is not None else None,
                 "predictionOddsTime": _as_text(row[10]),
                 "predictionOddsSnapshotId": row[11],
+                "sourceCategory": row[12] if len(row) > 12 else "unknown",
             }
         )
     odds_map: dict[int, list[dict[str, Any]]] = defaultdict(list)

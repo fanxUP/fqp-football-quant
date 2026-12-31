@@ -391,6 +391,7 @@ def run(dry_run: bool = False) -> dict[str, Any]:
         return {"status": "dry_run", "message": "evaluation metrics (dry run)"}
 
     from apps.backend.src.db import get_db
+    from scripts.closing_market import closing_market_ctes
     from scripts.model_evaluation_scope import (
         EVALUATION_PREDICTION_ROWS_CTES,
         SETTLED_SPF_RESULTS_CTE,
@@ -403,18 +404,7 @@ def run(dry_run: bool = False) -> dict[str, Any]:
         cur.execute(f"""
             {EVALUATION_PREDICTION_ROWS_CTES}
             {SETTLED_SPF_RESULTS_CTE}
-            , closing_odds AS (
-                SELECT DISTINCT ON (odds.match_id, odds.play_type, odds.option_code)
-                    odds.match_id, odds.play_type, odds.option_code,
-                    odds.sp_value, odds.snapshot_time
-                FROM official_odds_snapshots odds
-                JOIN official_matches match ON match.id = odds.match_id
-                WHERE odds.is_open = true
-                  AND odds.sp_value > 1
-                  AND odds.snapshot_time <= COALESCE(match.sale_stop_time, match.kickoff_time)
-                ORDER BY odds.match_id, odds.play_type, odds.option_code,
-                         odds.snapshot_time DESC, odds.id DESC
-            ), closing_market AS (
+            , {closing_market_ctes(review=False)}, closing_market AS (
                 SELECT match_id, play_type,
                        CASE
                            WHEN odds.option_code = 'h' THEN '3'

@@ -11,6 +11,7 @@ function panel(panelCode: string, panelName: string, routePath: string, icon: st
 const groups = [
   { name: '日常使用', collapsible: false, panels: [
     panel('today_dashboard', '今日概览', '/', '📊'),
+    panel('war_room', '单场作战室', '/war-room', '◎'),
     panel('match_center', '比赛列表', '/matches', '⚽'),
     panel('deep_analysis', '今日推荐与分析', '/analysis', '🔬'),
     panel('betting_center', '投注中心', '/betting', '🎫'),

@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 from psycopg2.extras import Json, RealDictCursor, execute_values
 
+from scripts.english_standings import calculate, historical_fixtures, reviewed_deductions
 from scripts.titan007_import import content_hash
 
 SOURCE = "titan007"
@@ -421,7 +422,7 @@ def _form(cur, batch, team_ids, scope):
     return forms
 
 
-def league_season(conn, season_id, *, dataset="reference"):
+def league_season(conn, season_id, *, dataset="reference", before=None):
     if dataset not in ("reference", "verified"):
         raise ValueError("联赛资料范围无效")
     if dataset == "verified":
@@ -437,6 +438,44 @@ def league_season(conn, season_id, *, dataset="reference"):
         fixtures = cur.fetchall()
         finished = [row for row in fixtures if row["status"] == "finished"]
         standings: dict[str, dict] = {}
+        calculated = (
+            batch["source_competition_id"] in ("36", "37")
+            and "history_batch" in batch["raw_payload"]
+        )
+        if before and not calculated:
+            raise LookupError("此批次不支持历史积分榜")
+        if calculated:
+            if (
+                not quality["fixture_coverage_complete"]
+                or len(teams) != quality["config"]["expected_teams"]
+            ):
+                raise LookupError("联赛覆盖不足")
+            if before:
+                # A later official kickoff delays eligibility, never the display date.
+                cur.execute(
+                    """SELECT h.source_match_id::text AS mid,
+                              m.kickoff_time AT TIME ZONE 'Asia/Shanghai' AS kickoff
+                       FROM football_history_matches h
+                       JOIN official_matches m ON m.id=h.official_match_id
+                       WHERE h.batch_id=%s AND h.source_competition_id::text=%s
+                         AND h.source_season=%s
+                         AND m.kickoff_time AT TIME ZONE 'Asia/Shanghai' > h.kickoff_at""",
+                    (batch["raw_payload"]["history_batch"], batch["source_competition_id"],
+                     batch["source_season"]),
+                )
+                later = {r["mid"]: r["kickoff"] for r in cur.fetchall()}
+                fixtures = [
+                    dict(r, eligibility_kickoff=later.get(r["source_match_id"], r["kickoff"]))
+                    for r in fixtures
+                ]
+            finished, tables = calculate(
+                teams, historical_fixtures(batch, fixtures, before), before,
+                deductions=reviewed_deductions(batch, fixtures, before),
+            )
+            standings = {
+                scope: {"evidence": _evidence(batch), "rows": rows}
+                for scope, rows in tables.items()
+            }
         fields = {
             "rank": "rank",
             "played": "played",
@@ -449,7 +488,7 @@ def league_season(conn, season_id, *, dataset="reference"):
             "points": "points",
             "note": "note",
         }
-        for scope in ("all", "home", "away"):
+        for scope in () if calculated else ("all", "home", "away"):
             chosen = _standing_batch(cur, batch, scope)
             if chosen is None:
                 if scope in quality["scope_complete"]:
@@ -485,11 +524,13 @@ def league_season(conn, season_id, *, dataset="reference"):
         else None
     )
     rounds = sorted(
-        {row["round_id"] for row in fixtures if row["round_id"]}, key=lambda key: int(key[1:])
+        {row["round_id"] for row in fixtures if row["round_id"]},
+        key=lambda key: 1000 if key == "playoff" else int(key[1:]),
     )
     return {
         "competitionSeasonId": season_id,
         "evidence": _evidence(batch),
+        "hasLotteryCoverage": "details" in quality,
         "coverage": {
             "teams": len(teams),
             "expectedTeams": quality["config"]["expected_teams"],
@@ -498,8 +539,13 @@ def league_season(conn, season_id, *, dataset="reference"):
         },
         "overview": overview,
         "teams": list(teams.values()),
-        "rounds": [{"id": key, "label": f"第{key[1:]}轮"} for key in rounds],
+        "rounds": [
+            {"id": key, "label": "升级附加赛" if key == "playoff" else f"第{key[1:]}轮"}
+            for key in rounds
+        ],
         "standings": standings,
+        "calculatedStandings": calculated,
+        "standingsBefore": before.isoformat() if before else None,
     }
 
 
@@ -507,6 +553,7 @@ def league_fixtures(
     conn,
     season_id,
     *,
+    lottery="all",
     round_id=None,
     status="all",
     team_id=None,
@@ -517,6 +564,7 @@ def league_fixtures(
 ):
     if (
         dataset not in ("reference", "verified")
+        or lottery not in ("all", "included", "excluded")
         or status not in ("all", "finished", "upcoming", "postponed")
         or type(limit) is not int
         or not 1 <= limit <= 100
@@ -525,7 +573,7 @@ def league_fixtures(
     ):
         raise ValueError("赛程筛选或分页参数无效")
     if dataset == "verified":
-        if batch_id is not None or round_id is not None or team_id is not None:
+        if lottery != "all" or batch_id is not None or round_id is not None or team_id is not None:
             raise ValueError("核实归属赛程不支持联赛资料批次、轮次或规范球队筛选")
         return _verified_fixtures(conn, season_id, status=status, limit=limit, offset=offset)
     with conn.cursor(cursor_factory=RealDictCursor) as cur:
@@ -534,6 +582,18 @@ def league_fixtures(
             raise LookupError("该赛季未找到所选球队")
         where = "batch_id=%s AND (%s::text IS NULL OR round_id=%s) AND (%s::bigint IS NULL OR home_team_id=%s OR away_team_id=%s)"
         values = [batch["id"], round_id, round_id, team_id, team_id, team_id]
+        details = batch["quality"].get("details", {})
+        if lottery != "all":
+            if not details:
+                raise LookupError("该批次暂无体彩收录信息")
+            where += " AND source_match_id=ANY(%s)"
+            values.append(
+                [
+                    mid
+                    for mid, item in details.items()
+                    if bool(item["officialMatch"]) == (lottery == "included")
+                ]
+            )
         if status != "all":
             where += " AND status=%s"
             values.append("scheduled" if status == "upcoming" else status)
@@ -564,6 +624,7 @@ def league_fixtures(
                 "homeGoals": row["home_goals"],
                 "awayGoals": row["away_goals"],
                 "officialMatch": None,
+                **details.get(str(row["source_match_id"]), {}),
             }
             for row in rows
         ],

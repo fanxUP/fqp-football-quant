@@ -4,6 +4,7 @@
 
 export const MODEL_NAME_LABELS: Record<string, string> = {
   elo_rating: 'Elo 实力评分',
+  fixture_independent: '足球独立预测',
   market_baseline: '市场赔率基准',
   dixon_coles: 'Dixon-Coles 比分模型',
   maher_poisson: 'Maher Poisson 进球模型',
@@ -170,7 +171,7 @@ const MATCH_STATUS_LABELS: Record<string, string> = {
 };
 
 const MATCH_SALE_STATUS_LABELS: Record<string, string> = {
-  selling: '在售',
+  selling: '已开售（以销售时段为准）',
   not_started: '未开售',
   paused: '暂停销售',
   closed: '已停售',

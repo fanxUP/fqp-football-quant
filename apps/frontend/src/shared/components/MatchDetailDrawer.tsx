@@ -1,3 +1,4 @@
+import LeagueEvidence from './LeagueEvidence';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../../core/apiClient';
@@ -654,6 +655,7 @@ function MatchDetailQuery({ matchId, onClose }: { matchId: number; onClose: () =
               </Section>
             )}
 
+    <LeagueEvidence value={d.h2h.analysis} />
             {/* H2H */}
             {d.h2h.total_matches > 0 && (
               <Section title={`交锋记录 (${d.h2h.total_matches}场)`} icon="⚔️" delay={120}>

@@ -636,6 +636,8 @@ CREATE TABLE IF NOT EXISTS league_standings (
     goals_for_avg REAL,
     goals_against_avg REAL,
     points    INTEGER,
+    deduction INTEGER,
+    deduction_reason TEXT,
     PRIMARY KEY (league_id, season, scope, team_id)
 );
 
@@ -786,6 +788,7 @@ def connect(path: str) -> sqlite3.Connection:
 def _migrate(conn: sqlite3.Connection) -> None:
     """为旧数据库补充新增列。"""
     wanted = {
+        "league_standings": {"deduction": "INTEGER", "deduction_reason": "TEXT"},
         "matches": {
             "round_name": "TEXT",
             "season": "TEXT",
@@ -1352,8 +1355,8 @@ def save_league(
         """INSERT OR REPLACE INTO league_standings
            (league_id,season,scope,period,team_id,rank,played,win,draw,loss,goals_for,
             goals_against,goal_diff,win_rate,draw_rate,loss_rate,goals_for_avg,
-            goals_against_avg,points)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            goals_against_avg,points,deduction,deduction_reason)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         [
             (
                 league_id,
@@ -1375,6 +1378,8 @@ def save_league(
                 s.get("goals_for_avg"),
                 s.get("goals_against_avg"),
                 s.get("points"),
+                s.get("deduction"),
+                s.get("deduction_reason"),
             )
             for s in standings
             if s.get("team_id")

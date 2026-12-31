@@ -225,6 +225,7 @@ class OddsMonitor:
                     url = VIP_CHANGE_URL.format(page=page, match_id=mid, company_id=cid)
                     try:
                         html = self.client.get(url, referer="https://vip.titan007.com/")
+                        company = odds_parser.vip_company(html, mid, cid, page)
                         rows = odds_parser.parse_vip_change(html)
                         if not rows:
                             continue
@@ -256,28 +257,12 @@ class OddsMonitor:
                                             info,
                                         )
                                     )
-                        initial = (
-                            next((r for r in rows if "初" in str(r.get("status") or "")), None)
-                            or rows[-1]
-                        )
-                        store.save_odds(
-                            self.conn,
-                            [
-                                {
-                                    "match_id": mid,
-                                    "company_id": cid,
-                                    "odds_type": odds_type,
-                                    "source": "vip",
-                                    "initial_home": initial.get("home"),
-                                    "initial_line": _num(initial.get("line")),
-                                    "initial_away": initial.get("away"),
-                                    "live_home": latest.get("home"),
-                                    "live_line": _num(latest.get("line")),
-                                    "live_away": latest.get("away"),
-                                    "updated_at": latest.get("change_time"),
-                                }
-                            ],
-                        )
+                        # Live alerts still use the newest tick. Never overwrite the
+                        # shared historical snapshot with a rolling quote.
+                        kickoff = odds_parser.odds_kickoff(self.conn, mid, {})
+                        snapshot = odds_parser.vip_snapshot(rows, kickoff, mid, cid, company, odds_type)
+                        if snapshot:
+                            store.save_odds(self.conn, [snapshot])
                         store.save_odds_history(self.conn, mid, cid, odds_type, "vip", rows)
                         checked += 1
                     except AcquisitionStopped:
@@ -304,16 +289,6 @@ class OddsMonitor:
                 f"[{a['detected_at'][11:]}] {prefix} | {company} "
                 f"{label} {field} {a['old_value']} -> {a['new_value']} ({a.get('change_time') or ''})"
             )
-
-
-def _num(value):
-    try:
-        s = str(value).strip()
-        if s == "":
-            return None
-        return float(s)
-    except TypeError, ValueError:
-        return None
 
 
 def run(

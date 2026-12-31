@@ -281,7 +281,13 @@ def _process_fixture_injuries(
 def _run_impl(dry_run: bool = False, business_date: date | None = None) -> dict[str, Any]:
     api_key = os.getenv("API_FOOTBALL_KEY", "")
     if not api_key:
-        return dict(status="error", message="API_FOOTBALL_KEY not set")
+        from scripts.live_squads import run as collect_public
+
+        if dry_run or (business_date and business_date != _business_now().date()):
+            return dict(
+                status="skipped", reason="public feed supports only the current live window"
+            )
+        return collect_public("injury")
     target = business_date or _business_now().date()
     start = datetime.combine(target, time.min)
     client = ApiFootballClient(api_key=api_key)

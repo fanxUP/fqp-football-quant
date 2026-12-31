@@ -25,10 +25,11 @@ describe('server-paged match center', () => {
     expect(screen.getByText(/近48小时/)).toBeInTheDocument();
   });
   it('filters future kickoffs before paging and keeps the filter in match links', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-11-13T19:50:00+08:00'));
     render(<MatchesPage />); await loaded();
     active.mockResolvedValue(page({ matches: [matches[1]], total: 1 }));
     fireEvent.change(screen.getByLabelText('赛事范围'), { target: { value: 'upcoming' } });
-    expect(await screen.findByRole('link', { name: '查本场推荐' })).toHaveAttribute('href', '#/analysis?section=pre_match&match=12');
+    expect(await screen.findByRole('link', { name: '查本场推荐' })).toHaveAttribute('href', '#/analysis?section=pre_match&match=12&upcoming=1');
     expect(active).toHaveBeenLastCalledWith(expect.objectContaining({ upcoming_only: true, scope: 'current', offset: 0 }));
     expect(screen.getByRole('link', { name: '完整详情 周五002' })).toHaveAttribute('href', '#/matches/12?upcoming=1');
     fireEvent.change(screen.getByLabelText('赛事范围'), { target: { value: 'history' } });

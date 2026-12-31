@@ -493,3 +493,24 @@ def test_real_cache_roundtrip_when_explicitly_requested(database):
             ensure_ascii=False,
         )
     )
+
+
+def test_lottery_filter_before_paging_and_playoff_round(database, cache, config):
+    conn = database[0]
+    data = load_season(cache, config=config)
+    first, second = data["fixtures"]
+    first["roundId"] = "playoff"
+    data["report"]["details"] = {
+        str(first["source_id"]): {
+            "officialMatch": {"id": 12, "verification": "verified"},
+            "homeHalf": 0,
+        },
+        str(second["source_id"]): {"officialMatch": None},
+    }
+    season = import_season(conn, data)["competition_season_id"]
+    assert league_season(conn, season)["rounds"][-1]["label"] == "升级附加赛"
+    page = league_fixtures(conn, season, lottery="included", limit=1)
+    assert page["total"] == 1
+    assert page["rows"][0]["homeHalf"] == 0
+    assert league_fixtures(conn, season, lottery="excluded")["total"] == 1
+    assert league_fixtures(conn, season, lottery="excluded", round_id="playoff")["total"] == 0

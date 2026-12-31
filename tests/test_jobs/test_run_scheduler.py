@@ -477,7 +477,7 @@ def test_scheduler_does_not_duplicate_terminal_daily_decision():
 
 
 def test_scheduler_waits_for_daily_recommendation_cutoff():
-    now = datetime.fromisoformat("2026-07-14T15:59:59+08:00")
+    now = datetime.fromisoformat("2026-07-14T10:59:59+08:00")
 
     assert _should_run_recommendation_catchup(now, decision_status=None) is False
 
@@ -527,3 +527,39 @@ def test_plan_only_retains_normal_feature_startup():
         recover()
         refresh()
         build.assert_called_once()
+
+
+def test_refresh_precedes_recommendation(monkeypatch):
+    from scripts.jobs import run_recommendation_candidate as candidate
+
+    assert run_scheduler.RECOMMENDATION_DECISION_CRON["hour"] == "11-23"
+    order = []
+    monkeypatch.setattr(
+        run_scheduler, "_business_now", lambda: datetime.fromisoformat("2026-12-31T11:00:00+08:00")
+    )
+    monkeypatch.setattr(run_scheduler, "_daily_decision_status", lambda day: None)
+    monkeypatch.setattr(run_scheduler, "_refresh_fixture_sales", lambda: order.append("publish"))
+    monkeypatch.setattr(candidate, "run", lambda: order.append("screen"))
+    run_scheduler._run_recommendation_catchup()
+    assert order == ["publish", "screen"]
+    assert "fixture_independent" in run_scheduler._recommendation_models()
+
+
+def test_early_kickoff_reads_candidates_without_issuing(monkeypatch):
+    from scripts.jobs import run_recommendation_candidate as candidate
+
+    monkeypatch.setattr(run_scheduler, "_refresh_fixture_sales", lambda: {"total": 1})
+    monkeypatch.setattr(
+        run_scheduler, "_business_now", lambda: datetime.fromisoformat("2026-12-31T11:02:00+08:00")
+    )
+
+    def read(db, *, sales_window, read_receipt):
+        assert sales_window.is_open
+        read_receipt.update(independent_match_ids=[4311])
+        return candidate.CandidatePool("ready", "", [{"match_id": 4311}])
+
+    monkeypatch.setattr(candidate, "load_recommendation_candidates", read)
+    with patch("apps.backend.src.db.get_db"), patch.object(candidate, "run") as issue:
+        result = run_scheduler._publish_and_check_candidates()
+        issue.assert_not_called()
+    assert result["prediction_read"]["independent_match_ids"] == result["candidate_ids"] == [4311]

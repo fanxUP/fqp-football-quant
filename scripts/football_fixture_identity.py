@@ -17,6 +17,7 @@ from typing import Any
 from psycopg2.extras import Json
 
 from scripts.pool_issue_state import pool_time
+from scripts.sources.titan007.fixture_links import kickoff_ok, official_identity_ok
 
 TRADITIONAL_MATCH_COUNTS = {"t14c": 14, "r9": 14, "bqc6": 6, "jq4": 4}
 IDENTITY_LOCK = 1263554640
@@ -1058,7 +1059,7 @@ def link_official_history_fixture(
 ) -> dict:
     """Add identity links without rewriting a published historical batch.
 
-    Only explicit lottery IDs with exact directed names, kickoff and confirmed
+    Only explicit lottery IDs with exact directed names, verified kickoff and confirmed
     score can bridge these namespaces. Caller commits or rolls back the batch.
     Historical acquisition/publication and season meanings remain unchanged.
     """
@@ -1073,7 +1074,8 @@ def link_official_history_fixture(
         # and existing shared links are immutable, and never updated here.
         cur.execute(
             """SELECT m.source_match_id,m.league_name,m.home_team_name,m.away_team_name,
-                              m.kickoff_time,r.full_home_goals,r.full_away_goals,r.result_status
+                              m.kickoff_time,r.full_home_goals,r.full_away_goals,r.result_status,
+                              m.official_match_code,m.match_status,r.half_home_goals,r.half_away_goals
                        FROM official_matches m JOIN official_results r ON r.match_id=m.id
                        WHERE m.id=%s FOR SHARE OF m,r""",
             (official_match_id,),
@@ -1081,7 +1083,9 @@ def link_official_history_fixture(
         official = cur.fetchone()
         cur.execute(
             """SELECT m.kickoff_at,m.home_goals,m.away_goals,m.source_metadata,
-                              m.official_match_id,b.content_sha256,m.match_status
+                              m.official_match_id,b.content_sha256,m.match_status,
+                              m.source_competition_id,m.source_home_team_id,m.source_away_team_id,
+                              m.home_name,m.away_name
                        FROM football_history_matches m JOIN football_history_batches b
                          ON b.id=m.batch_id AND b.state='published' AND b.source_name='titan007'
                        WHERE m.batch_id=%s AND m.source_match_id=%s""",
@@ -1090,8 +1094,10 @@ def link_official_history_fixture(
         history = cur.fetchone()
         if not official or not history:
             return _pending("missing_published_history_or_official_result")
-        sid, league, home, away, kickoff, hg, ag, result_status = official
-        htime, hhg, hag, metadata, old_fk, digest, status = history
+        sid, league, home, away, kickoff, hg, ag, result_status, code, state, hht, aht = official
+        htime, hhg, hag, metadata, old_fk, digest, status, competition, tid_h, tid_a, th, ta = (
+            history
+        )
         official_time = pool_time(kickoff)
         links = metadata.get("lottery_links", [])
         if (
@@ -1108,11 +1114,38 @@ def link_official_history_fixture(
             )
         ):
             return _pending("unverified_or_multiple_lottery_identities", conflict=True)
+        if not official_identity_ok(
+            links,
+            competition=competition,
+            team_ids=(tid_h, tid_a),
+            team_names=(th, ta),
+            league=league,
+            code=code,
+            kickoff=kickoff,
+            official_names=(home, away),
+            official_status=state,
+            official_half=(hht, aht),
+            titan_half=(metadata.get("home_half"), metadata.get("away_half")),
+        ):
+            return _pending("historical_identity_fields_conflict", conflict=True)
         if (
             old_fk is not None
             and old_fk != official_match_id
             or official_time is None
-            or official_time != pool_time(htime)
+            or not kickoff_ok(
+                competition,
+                pool_time(htime),
+                official_time,
+                finished=status == "finished",
+                scores=(metadata.get("home_half"), metadata.get("away_half"), hhg, hag),
+                result=dict(
+                    result_status=result_status,
+                    half_home_goals=hht,
+                    half_away_goals=aht,
+                    full_home_goals=hg,
+                    full_away_goals=ag,
+                ),
+            )
             or result_status != "confirmed"
             or status != "finished"
             or hg is None

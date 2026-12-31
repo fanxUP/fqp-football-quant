@@ -38,3 +38,12 @@ describe('match center URL state', () => {
    expect(readMatchCenterState(matchCenterHash(state))).toEqual(state);
    expect(readMatchCenterState('#/matches?scope=history&date=2026-02-31').warning).toContain('链接参数无效');
  });
+
+it('keeps inclusive historical ranges and rejects inverted dates', () => {
+  const state = readMatchCenterState('#/matches?scope=history&date=2024-07-01&date_to=2027-06-01');
+  expect(state.historyEnd).toBe('2027-06-01');
+  expect(readMatchCenterState(matchCenterHash(state))).toEqual(state);
+  const invalid = readMatchCenterState('#/matches?scope=history&date=2026-12-26&date_to=2026-12-25');
+  expect(invalid.historyEnd).toBe('');
+  expect(invalid.warning).toBeTruthy();
+});

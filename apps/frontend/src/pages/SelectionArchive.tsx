@@ -4,10 +4,10 @@ import useReadOnlyResource from '../features/command-center/useReadOnlyResource'
 import { modelNameLabel, optionLabel, playTypeLabel } from '../shared/constants';
 import './RecommendationHistory.css';
 
-interface Props { day: string; matchId?: number }
+interface Props { day: string; matchId?: number; initial?: number; archives?: {day: string; run: number | null}[] }
 
-function Attempts({ day, matchId }: Props) {
-  const [run, setRun] = useState<number>();
+function Attempts({ day, matchId, initial }: Props) {
+  const [run, setRun] = useState<number | undefined>(initial);
   const [missed, setMissed] = useState(false);
   const [hitsOnly, setHitsOnly] = useState(false);
   const resource = useReadOnlyResource(async () => {
@@ -39,6 +39,7 @@ function Attempts({ day, matchId }: Props) {
       {excluded > 0 && `，另有 ${excluded} 场未计入`}</p>;
   }
   return <>
+    {matchId && <p>{day} 共 {data.runs.length} 次检查 · {initial ? '默认定位本场最近一次记录' : '未找到本场明细，无法判断筛选原因'}</p>}
     <label>检查时间（北京）
       <select value={check.id} onChange={event => { setRun(Number(event.target.value)); setMissed(false); setHitsOnly(false); }}>
         {data.runs.map((item, i) => <option key={item.id} value={item.id}>
@@ -60,7 +61,7 @@ function Attempts({ day, matchId }: Props) {
         aria-pressed={hitsOnly} onClick={() => { setHitsOnly(!hitsOnly); setMissed(!hitsOnly); }}>
         {hitsOnly ? '显示全部比赛' : `只看落选但猜对的 ${rejectedHits.length} 场`}</button>}
     </section>}
-    {!rows.length ? <p>这次检查没有可供逐场核对的预测。</p>
+    {!rows.length ? <p>这次检查没有保存逐场证据，具体原因不详。</p>
       : !visible.length && <p>{matchId ? '这次没有记录本场，无法确认原因。' : '本次记录的比赛全部入选。'}</p>}
     {visible.map(({ matchId: id, home, away, selected, reason, pick, review }) => <article key={id}>
       <header><b>{selected ? '已选中' : '未选中'}</b><a href={'#/matches/' + id}>{home} 对 {away}</a></header>
@@ -80,9 +81,16 @@ function Attempts({ day, matchId }: Props) {
 
 export default function SelectionArchive(props: Props) {
   const [open, setOpen] = useState(false);
+  const [selected, setSelected] = useState('');
+  const day = selected || props.day;
+  const initial = props.archives?.find(a => a.day === day)?.run ?? undefined;
   return <div className="rec-history screening-history">
     <button type="button" className="fqp-btn fqp-btn-secondary" aria-expanded={open}
       onClick={() => setOpen(!open)}>{open ? '收起筛选记录' : props.matchId ? '查看本场当时的筛选记录' : '查看当天逐场筛选记录'}</button>
-    {open && <Attempts key={props.day + '/' + props.matchId} {...props} />}
+    {open && props.archives && props.archives.length > 1 && <label>筛选日期
+      <select value={day} onChange={e => setSelected(e.target.value)}>
+        {props.archives.map(a => <option key={a.day} value={a.day}>{a.day}{a.run ? ' · 有本场记录' : ' · 无本场明细'}</option>)}
+      </select></label>}
+    {open && <Attempts key={day + '/' + props.matchId + '/' + initial} {...props} day={day} initial={initial} />}
   </div>;
 }

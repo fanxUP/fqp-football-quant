@@ -378,3 +378,20 @@ def test_detail_standings_are_from_the_match_competition_and_time(catalog):
 
     response = detail(client, 1, "data")
     assert [(row["rank"], row["points"]) for row in response["standings"]] == [(1, 21), (2, 19)]
+
+
+def test_history_verified_alias_does_not_duplicate_rows_or_expose_pending_scores(catalog):
+    client, conn = catalog
+    for i in (1, 2):
+        add(conn, i, NOW - timedelta(days=i), status="finished", home="伍尔弗汉普顿")
+        add_result(conn, i, "confirmed" if i == 1 else "pending", (0, 1))
+    with conn.cursor() as cur:
+        cur.execute("""INSERT INTO teams(team_code,team_name_cn,short_name,country)
+                      VALUES ('wolves','伍尔弗汉普顿','狼队','England') RETURNING id""")
+        tid = cur.fetchone()[0]
+        for source, name in (("sporttery","伍尔弗汉普顿"),("titan007","狼队"),("titan007","狼队全称")):
+            cur.execute("""INSERT INTO team_aliases(team_id,source_name,alias_name,is_verified)
+                        VALUES (%s,%s,%s,true)""",(tid,source,name))
+    data = read(client,scope="history",date_from="2026-11-11",date_to="2026-11-12",q="狼队")
+    assert data["total"] == 2
+    assert [(r["ft_home"],r["ft_away"]) for r in data["matches"]] == [(None,None),(0,1)]

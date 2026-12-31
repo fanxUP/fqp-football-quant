@@ -1,3 +1,4 @@
+import { origin, originLabel } from '../shared/modelOrigin';
 import type { MatchDetailScores, Prediction } from '../core/types';
 import { percent } from '../features/command-center/presentation';
 import { optionLabel, modelNameLabel } from '../shared/constants';
@@ -30,8 +31,12 @@ export function predictionBatch(rows: Prediction[], kickoff: string) {
   return { batch, summaries, latest };
 }
 
-export function modelReading({ summaries, latest }: ReturnType<typeof predictionBatch>) {
+export function modelReading({ summaries, latest, batch }: ReturnType<typeof predictionBatch>) {
   if (!latest) return '本页未找到可核实的赛前胜平负预测。';
+  if (batch.every(row => origin(row) === 'baseline'))
+    return '胜平负仅有市场基线，概率来自预测时的赔率，没有独立判断。';
+  if (!batch.every(row => origin(row) === 'independent'))
+    return '本批胜平负含非独立或来源待核的记录，请逐项核对来源。';
   const counts = labelsSpf.map(label => summaries.filter(s => s.leaders.length === 1 && s.leaders[0] === label).length);
   const choices = counts.flatMap((n, i) => n ? [n + ' 个看好' + ['主胜', '平局', '客胜'][i]] : []);
   const tied = summaries.filter(s => s.leaders.length > 1).length;
@@ -60,13 +65,13 @@ export function PredictionComparison({ analysis, scores, confirmed }: {
   const summaries = analysis.summaries.map(({ name, values, leaders }) => {
     if (!leaders.length) return <p key={name}>{modelNameLabel(name) || '未知模型'} · 三项概率不全或合计异常，无法比较。</p>;
     return <div key={name}>
-      <strong>{modelNameLabel(name)} · {leaders.join('、')}{leaders.length > 1 ? '并列' : ''}概率最高</strong>
+      <strong>{originLabel(batch.filter(r => r.model_name === name))} · {modelNameLabel(name)} · {leaders.join('、')}{leaders.length > 1 ? '并列' : ''}概率最高</strong>
       <p>{labels.map((label, i) => label + ' ' + percent(values[i])).join(' · ')}</p>
       {result && <p>实际为{result}，模型赛前给出的概率为 {percent(values[labels.indexOf(result)])}。</p>}
     </div>;
   });
   const comparisons = batch.flatMap(row => {
-    if (!analysis.summaries.some(s => s.name === row.model_name && s.leaders.length)) return [];
+    if (origin(row) !== 'independent' || !analysis.summaries.some(s => s.name === row.model_name && s.leaders.length)) return [];
     const model = row.model_probability;
     const market = row.market_probability;
     if (model == null || market == null ||

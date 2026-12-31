@@ -15,6 +15,7 @@ from scripts.model_storage import store_simulation_ticket
 from scripts.prediction_input_fence import CURRENT_PREDICTION_INPUT_SQL
 from scripts.recommendation_checks import checks_available, save_check
 from scripts.recommendation_prediction_loader import (
+    archive_missing_predictions,
     has_sellable_recommendation_markets,
     load_actionable_predictions,
 )
@@ -22,7 +23,7 @@ from scripts.simulator_calculator import payout_cap
 from scripts.sporttery_collection_health import CollectionIssue, get_sporttery_collection_issues
 from scripts.sporttery_sales import SportterySalesWindow, get_sporttery_sales_window
 
-ALL_MODELS = ["market_baseline", "elo_rating", "dixon_coles", "maher_poisson"]
+ALL_MODELS = ["fixture_independent", "market_baseline", "elo_rating", "dixon_coles", "maher_poisson"]
 MIN_EVIDENCE_QUALITY = 30
 STAKE_UNIT = 2.0
 MAX_DAILY_SELECTIONS = min(5, int(AGENT_DAILY_BUDGET / STAKE_UNIT))
@@ -35,6 +36,7 @@ class CandidatePool:
     note: str
     candidates: list[dict[str, Any]] = field(default_factory=list)
     match_check: str | None = None
+    value_candidates: list[dict[str, Any]] = field(default_factory=list)
 
 
 class LockedBudgetPlan(NamedTuple):
@@ -282,9 +284,13 @@ def _explain_current_selection(
         )
     rank = next((n for n, row in enumerate(candidates, 1) if row["match_id"] == match_id), None)
     if rank is None:
+        positive = _select_daily_candidates([x for x in qualified if x["match_id"] == match_id])
+        if positive:
+            return "single", "已进入价值候选池，正期望玩法不支持单关，不自动拼串关。"
         if any(item["match_id"] == match_id for item in singles):
             return "ev", "本场各单关玩法的首选结果均未通过正期望检查。"
-        return "single", "本场通过检查的玩法不支持单关，自动推荐不拼串关。"
+        detail = "即使允许单关，首选结果也未通过正期望检查。"
+        return "ev", f"{detail}本场也不支持单关。"
     limit = MAX_DAILY_SELECTIONS
     outcome = "会选中本场" if rank <= limit else "本场排在名额之外"
     return ("quota" if rank > limit else "eligible"), (
@@ -298,10 +304,24 @@ def load_recommendation_candidates(
     sales_window: SportterySalesWindow | None = None,
     collection_issues: list[CollectionIssue] | None = None,
     explain_match_id: int | None = None,
+    read_receipt: dict | None = None,
     archive: dict[int, dict] | None = None,
 ) -> CandidatePool:
     """Read current qualifying predictions with the same rules used for virtual tickets."""
     predictions = load_actionable_predictions(conn, ALL_MODELS)
+    if read_receipt is not None:
+        # Capture the actual query result before eligibility and ticket filtering.
+        independent = [r for r in predictions if r[17] == "fixture_independent"]
+        read_receipt.update(
+            prediction_rows=len(predictions),
+            independent_rows=len(independent),
+            independent_match_ids=sorted({r[1] for r in independent}),
+        )
+    missing = archive if archive is not None else {}
+    included = {row[1] for row in predictions}
+    if archive is not None or (explain_match_id is not None and explain_match_id not in included):
+        archive_missing_predictions(conn, missing, included)
+    missing_note = missing.get(explain_match_id, {}).get("reason") if explain_match_id else None
     if archive is not None:
         for row in predictions:
             archive[row[1]] = {
@@ -329,7 +349,7 @@ def load_recommendation_candidates(
         predictions = [row for row in predictions if (row[1], row[3]) in open_markets]
     if not predictions:
         if has_sellable_recommendation_markets(conn):
-            return CandidatePool("waiting_prediction", "等待可用赛前预测")
+            return CandidatePool("waiting_prediction", "等待可用赛前预测", match_check=missing_note)
         if collection_issues is None:
             collection_issues = get_sporttery_collection_issues(
                 conn, sales_window or get_sporttery_sales_window()
@@ -337,7 +357,9 @@ def load_recommendation_candidates(
         if collection_issues:
             note = "；".join(issue["message"] for issue in collection_issues)
             return CandidatePool("collection_unavailable", f"{note}，暂无法确认推荐条件")
-        return CandidatePool("no_sellable_matches", "暂无符合销售条件的官方在售场次")
+        return CandidatePool(
+            "no_sellable_matches", "暂无符合销售条件的官方在售场次", match_check=missing_note
+        )
 
     market_quality = _market_sp_quality(predictions)
     quality_map = _load_prediction_feature_quality(conn, predictions)
@@ -346,18 +368,36 @@ def load_recommendation_candidates(
     singles = [
         item for item in qualified if (item["match_id"], item["play_type"]) in single_allowed
     ]
+    values = [
+        dict(item, single_allowed=(item["match_id"], item["play_type"]) in single_allowed)
+        for item in _select_daily_candidates(qualified)
+    ]
+    # A different eligible market on the same match can still qualify.
     candidates = _select_daily_candidates(singles)
+    if read_receipt is not None:
+        # Compare before quota. Never feed hypothetical picks into virtual tickets.
+        positive = {x["match_id"] for x in values}
+        read_receipt["value_candidate_ids"] = sorted(positive)
+        read_receipt["single_blocked_candidate_ids"] = sorted(
+            positive - {x["match_id"] for x in candidates}
+        )
 
     def explain(match_id: int) -> tuple[str, str]:
         return _explain_current_selection(
             match_id, predictions, market_quality, quality_map, qualified, singles, candidates
         )
 
-    check = explain(explain_match_id)[1] if explain_match_id is not None else None
+    check = missing_note or (explain(explain_match_id)[1] if explain_match_id is not None else None)
     if archive is not None:
         for match_id in {row[1] for row in predictions}:
             entry = archive[match_id]
             entry["reasonCode"], entry["reason"] = explain(match_id)
+        for item in values:
+            archive[item["match_id"]]["valuePick"] = {
+                key: item[key] for key in ("play_type", "option_code", "model_probability",
+                                          "sp_value", "ev", "single_allowed", "prediction_id",
+                                          "odds_snapshot_id", "handicap", "model_name", "feature_snapshot_id", "data_quality")
+            }
         for candidate in candidates:
             archive[candidate["match_id"]]["pick"] = {
                 key: candidate[key]
@@ -376,14 +416,16 @@ def load_recommendation_candidates(
                 )
             }
     if candidates:
-        return CandidatePool("ready", "", candidates, match_check=check)
-    if singles:
+        return CandidatePool("ready", "", candidates, match_check=check, value_candidates=values)
+    if values:
+        note = "价值候选仅供观察，正期望玩法无单关资格"
+    elif singles:
         note = "暂无首选结果预计回报率为正的单关"
     elif qualified:
-        note = "通过检查的玩法不支持单关"
+        note = "首选结果无正期望，且不支持单关"
     else:
         note = f"官方赔率不可用或模型证据完整度未达到 {MIN_EVIDENCE_QUALITY} 分"
-    return CandidatePool("insufficient_conditions", note, match_check=check)
+    return CandidatePool("insufficient_conditions", note, match_check=check, value_candidates=values)
 
 
 def _lock_daily_budget_plan(conn: Any, decision_date: date) -> LockedBudgetPlan:
@@ -442,8 +484,14 @@ def _generate_daily_tickets(
     archive: dict[int, dict] | None = {} if checks_available(conn) else None
     if archive is None:
         logger.warning("Recommendation checks unavailable: apply migration 142")
-    pool = load_recommendation_candidates(conn, sales_window=sales_window, archive=archive)
+    receipt: dict = {}
+    pool = load_recommendation_candidates(
+        conn, sales_window=sales_window, archive=archive, read_receipt=receipt
+    )
     result = _issue_from_pool(conn, plan_id, sales_window, pool, archive)
+    result["prediction_read"] = receipt
+    result["pool_status"] = pool.status
+    result["candidate_ids"] = sorted({item["match_id"] for item in pool.candidates})
     if archive is not None and result.get("quality_status") != "not_due":
         save_check(conn, sales_window.current_time, result, list(archive.values()))
     return result
@@ -546,7 +594,7 @@ def run(
         run_id = start_tracked_job(
             "recommendation_candidate",
             "recommendation_agent",
-            {"dry_run": dry_run},
+            {"dry_run": dry_run, "models": ALL_MODELS},
         )
         result = _run_impl(dry_run=dry_run, sales_window=sales_window)
     except Exception as exc:

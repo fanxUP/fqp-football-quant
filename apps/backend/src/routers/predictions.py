@@ -11,6 +11,7 @@ from pydantic import BeforeValidator
 
 from apps.backend.src.db import get_db
 from apps.backend.src.model_catalog import CATALOG_VERSION, MODEL_CODES, public_metadata
+from apps.backend.src.services.prediction_source import SOURCE_SQL
 from scripts.business_time import business_timezone, business_today
 from scripts.calibration_review import (
     MANUAL_REVIEW_IMPROVEMENT_THRESHOLD,
@@ -478,7 +479,8 @@ def _read_prediction_rows(
                        OR fs.home_tanking_risk_score IS NOT NULL
                        OR fs.away_tanking_risk_score IS NOT NULL
                        OR fs.tournament_incentive_risk_score IS NOT NULL)
-           ), od.id, od.snapshot_time, prediction_group.id{research_columns}
+           ), od.id, od.snapshot_time, prediction_group.id{research_columns},
+           {SOURCE_SQL}, od.sp_value, od.handicap
         FROM recent mp
         JOIN model_versions mv ON mv.id = mp.model_version_id
         JOIN official_matches m ON m.id = mp.match_id
@@ -491,6 +493,8 @@ def _read_prediction_rows(
          AND od.option_code = CASE WHEN mp.play_type IN ('spf', 'rqspf') THEN CASE mp.option_code
              WHEN '3' THEN 'h' WHEN '1' THEN 'd' WHEN '0' THEN 'a'
              ELSE mp.option_code END ELSE mp.option_code END
+         AND (mp.play_type <> 'rqspf' OR (od.handicap IS NOT NULL
+              AND {recorded_handicap_matches_sql("mp", "od")}))
          AND od.snapshot_time <= mp.predict_time
         LEFT JOIN model_prediction_group_options prediction_group_option
           ON prediction_group_option.prediction_id = mp.id
@@ -521,6 +525,15 @@ def _read_prediction_rows(
             "home_team": r[12],
             "away_team": r[13],
             "research_evidence": {
+                **(
+                    {
+                        "source_category": r[-3],
+                        "bound_sp": float(r[-2]) if r[-2] is not None else None,
+                        "bound_handicap": float(r[-1]) if r[-1] is not None else None,
+                    }
+                    if len(r) == (32 if research_details else 28)
+                    else {}
+                ),
                 "model_version_id": r[14],
                 "model_version": r[15],
                 "model_type": r[16],
@@ -1022,6 +1035,29 @@ def get_recommendation_candidates(
     sales_window = get_sporttery_sales_window()
     day = sales_window.current_time.date()
     with get_db() as conn:
+        context = {}
+        if match_id is not None:
+            from scripts.recommendation_checks import match_archive_context
+
+            found = match_archive_context(conn, match_id, sales_window.current_time)
+            if found:
+                target, context = found
+                if context["historical"]:
+                    total, included = read_match_recommendation_counts(conn, target, match_id)
+                    return {
+                        "match_check": {
+                            **context,
+                            "match_id": match_id,
+                            "date": target.isoformat(),
+                            "total": total,
+                            "included": included,
+                            "current": "仅回看存档",
+                        },
+                        "status": "not_due",
+                        "candidates": [],
+                        "total": 0,
+                        "note": "仅回看存档",
+                    }
         decision_status, decision_reason, ticket_total = read_daily_recommendation_summary(
             conn, day
         )
@@ -1040,6 +1076,7 @@ def get_recommendation_candidates(
         if match_id is not None:
             total, included = read_match_recommendation_counts(conn, day, match_id)
             extra["match_check"] = {
+                **context,
                 "match_id": match_id,
                 "date": day.isoformat(),
                 "total": total,
@@ -1065,6 +1102,11 @@ def get_recommendation_candidates(
         "candidates": [
             {key: candidate[key] for key in fields} for candidate in pool.candidates[:limit]
         ],
+        "value_candidates": [
+            {key: item[key] for key in (*fields, "ev", "single_allowed")}
+            for item in pool.value_candidates[:limit]
+        ],
+        "value_total": len(pool.value_candidates),
         "total": len(pool.candidates),
         "note": pool.note,
         "ticket_state": {
@@ -1264,3 +1306,20 @@ def _read_ticket_page(
         ],
         "total": rows[0][10],
     }
+
+
+@router.get("/api/fixture-reports/{kind}/{record_id}")
+def fixture_report(kind: str, record_id: int):
+    """Read only generated public projections, never raw evidence."""
+    from scripts.fixture_archive import ROOT, read
+
+    if kind not in ("fixture", "official") or record_id <= 0:
+        raise HTTPException(404, "未知比赛")
+    path = ROOT / f"{kind}-{record_id}.json"
+    result = read(path) if path.is_file() else {"pages": []}
+    if result["pages"] and result.get(kind + "_id") != record_id:
+        raise HTTPException(409, "报告身份冲突")
+    metrics = ROOT / "evaluation.json"
+    if metrics.is_file():
+        result["evaluation"] = read(metrics)
+    return result

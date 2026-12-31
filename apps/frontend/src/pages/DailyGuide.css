@@ -48,3 +48,11 @@
 .daily-home .fqp-page-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; }
 .daily-home .fqp-page-heading > * { margin: 0; }
 .daily-home .cc-panel-heading + .cc-muted { margin: 0 0 4px; }
+.day-list { min-width: 0; overflow-wrap: anywhere; }
+.day-list .cc-panel-heading { flex-wrap: wrap; gap: 8px; }
+.day-game { border-top: 1px solid var(--fqp-border); padding: 16px 0; line-height: 1.65; min-width: 0; }
+.day-game h3, .day-game p { margin: 5px 0; }
+.day-game a, .day-game summary { color: var(--fqp-accent-strong); cursor: pointer; }
+.day-game nav { margin-top: 6px; }
+.day-prob { display: flex; flex-wrap: wrap; gap: 2px 24px; font-variant-numeric: tabular-nums; margin: 6px 0; }
+.day-game input { max-width: 100%; }

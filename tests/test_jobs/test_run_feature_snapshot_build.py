@@ -40,7 +40,7 @@ def test_competition_season_resolution_uses_league_and_kickoff_date(mock_conn):
     params = cur.execute.call_args.args[1]
     assert params["league_name"] == "瑞典超级联赛"
     assert params["kickoff_date"].isoformat() == "2026-07-14"
-    assert "season_standings_snapshots" in cur.execute.call_args.args[0]
+    assert "CASE WHEN count(*) = 1" in cur.execute.call_args.args[0]
 
 
 def test_snapshot_job_reports_failure_when_every_match_write_fails():
@@ -159,3 +159,40 @@ def test_player_coverage_cannot_replace_official_price_or_identity():
         assert (
             compute_full_completeness({**evidence, missing: False})["data_completeness_score"] < 30
         )
+
+
+@pytest.mark.parametrize(
+    "identities, reasons",
+    [
+        ((None, 2, "bad", "2"), {"home": "invalid_source_id"}),
+        ((1, None, "1", "22"), {"away": "unmapped_source_id"}),
+        ((None, 2, None, "2"), {"home": "missing_or_ambiguous_name"}),
+        ((2, 2, "1", "2"), {"both": "same_team"}),
+        ((None, None, "3", "3"), {"both": "same_team"}),
+        (None, None),
+    ],
+)
+def test_feature_identity_outcomes(monkeypatch, mock_conn, identities, reasons):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from scripts.jobs import run_feature_snapshot_build as job
+
+    conn, cur = mock_conn
+    cur.fetchall.return_value = (
+        [(42, "甲", "乙", "联赛", datetime(2030, 1, 1), *identities)] if identities else []
+    )
+    seed = Mock(return_value={"teams_created": 0})
+    monkeypatch.setattr(job, "populate_all", seed)
+    monkeypatch.setattr(job, "get_db", lambda: nullcontext(conn))
+    monkeypatch.setattr(job, "store_match_feature_snapshot", lambda *_: pytest.fail("unsafe write"))
+    result = job._run_impl(match_id=42)
+    seed.assert_called_once_with(upcoming=False, match_id=42)
+    assert result["successful_match_ids"] == []
+    assert result["failed_count"] == 0
+    assert result["matches_processed"] == result["skipped_count"] == int(bool(identities))
+    if identities:
+        assert result["status"] == "skipped"
+        assert result["skipped_matches"] == [{"match_id": 42, "reasons": reasons}]
+    else:
+        assert result["quality_status"] == "no_targets"

@@ -99,7 +99,7 @@ function LeagueDirectory({ source, state, onChange }: { source: LeagueDataSource
     <PageHeader title="联赛与赛事" subtitle="选联赛和赛季，查看积分、球队近况和比赛结果。" />
     <label>数据范围<select aria-label="数据范围" value={state.dataset} onChange={e => {
       const dataset = e.target.value as LeagueDataset;
-      onChange({ dataset, competition: dataset === 'verified' ? '' : 'premier-league', seasonId: null,
+      onChange({ lottery: 'all', dataset, competition: dataset === 'verified' ? '' : 'premier-league', seasonId: null,
         tab: dataset === 'verified' ? 'fixtures' : 'standings', teamId: null, page: 1, roundId: null, status: 'all', scope: 'all' });
     }}><option value="reference">联赛资料</option><option value="verified">竞彩 · 已核实赛季归属</option></select></label>
     {state.dataset === 'verified' && <p className="lc-help">仅含已核实逐场赛季归属的竞彩比赛；不代表全联赛或全部传统足彩赛事。没有完整积分榜、球员或规范球队资料时保留未知。</p>}
@@ -124,7 +124,7 @@ function LeagueDirectory({ source, state, onChange }: { source: LeagueDataSource
         : state.seasonId !== null && !selectedSeason ? <Notice title="链接中的赛季暂无覆盖">
           未自动替换为其他赛季。<button type="button" onClick={resetSeason}>返回可用赛季</button>
         </Notice>
-        : selectedSeason ? <SeasonContent key={`${state.competition}:${selectedSeason.id}`} source={source} seasonId={selectedSeason.id} state={state} onChange={onChange} />
+        : selectedSeason ? <SeasonContent key={`${state.competition}:${selectedSeason.id}:${state.before ?? ""}`} source={source} seasonId={selectedSeason.id} state={state} onChange={onChange} />
         : <>
           <div className="lc-overview" aria-label="联赛概览">
             <Metric label="已赛场次" value={null} /><Metric label="总进球" value={null} /><Metric label="场均进球" value={null} />
@@ -142,16 +142,18 @@ function LeagueDirectory({ source, state, onChange }: { source: LeagueDataSource
 
 function SeasonContent({ source, seasonId, state, onChange }: { source: LeagueDataSource; seasonId: number; state: EventCenterState; onChange: Change }) {
   const loader = useCallback(async () => {
-    const result = await (state.dataset === 'verified' ? source.season(seasonId, 'verified') : source.season(seasonId));
+    const result = await (state.dataset === 'verified' ? source.season(seasonId, 'verified') : state.before
+      ? source.season(seasonId, 'reference', state.before + ':00+08:00') : source.season(seasonId));
+    if (state.before && Date.parse(result.standingsBefore ?? '') !== Date.parse(state.before + '+08:00')) throw new Error('返回积分榜与所选时间不一致');
     if ((result.dataset ?? 'reference') !== state.dataset) throw new Error('返回资料与所选数据范围不一致');
     if (result.competitionSeasonId !== seasonId) throw new Error('返回资料与所选赛季不一致');
     return result;
-  }, [source, seasonId, state.dataset]);
+  }, [source, seasonId, state.dataset, state.before]);
   const resource = useLeagueRead(loader);
   const data = resource.data;
   const openTeam = (teamId: number) => onChange({ tab: 'teams', teamId, page: 1, roundId: null, status: 'all' });
   return <>
-    <div className="lc-section-heading"><h2>赛季概览{data && data.evidence.completeness !== 'complete' ? ' · 已收录样本统计' : ''}</h2>
+    <div className="lc-section-heading"><h2>{data?.calculatedStandings ? '常规赛概览' : '赛季概览'}{data && data.evidence.completeness !== 'complete' ? ' · 已收录样本统计' : ''}</h2>
       <button type="button" onClick={resource.refresh} disabled={resource.loading}>刷新联赛资料</button></div>
     <ReadStatus error={resource.error} hasData={!!data} />
     {resource.loading && !data && <div role="status" aria-label="加载赛季资料"><Skeleton variant="card" height={160} /></div>}
@@ -166,6 +168,17 @@ function SeasonContent({ source, seasonId, state, onChange }: { source: LeagueDa
       </div>
     </>}
     <SectionTabs state={state} onChange={onChange} />
+    {state.tab === 'standings' && (data?.calculatedStandings || state.before) && <>
+      <form className="lc-section-heading" onSubmit={event => {
+        event.preventDefault();
+        onChange({ before: String(new FormData(event.currentTarget).get('before')) });
+      }}>
+        <label>回看积分榜（北京时间） <input type="datetime-local" name="before" required defaultValue={state.before} /></label>
+        <button type="submit">按时间查询</button>
+        {state.before && <button type="button" onClick={() => onChange({ before: undefined })}>返回最新</button>}
+      </form>
+      <p className="lc-help">{state.before ? '统计至 ' + state.before.replace('T', ' ') + '（北京时间）' : '当前批次'} · 概览与榜单仅统计常规赛。回看按开球满 3 小时估算完赛，已关联的两方时间不同时取较晚值，官方补录比分从联赛批次入库起计入。无法还原全部历史更正。切换栏目返回最新。</p>
+    </>}
     {data && (state.tab === 'standings' ? <Standings data={data} scope={state.scope} onScope={scope => onChange({ scope })} openTeam={openTeam} />
       : state.tab === 'fixtures' ? <Fixtures source={source} data={data} state={state} onChange={onChange} teamId={null} />
       : <Teams source={source} data={data} state={state} onChange={onChange} openTeam={openTeam} />)}
@@ -183,10 +196,10 @@ function Standings({ data, scope, onScope, openTeam }: { data: LeagueSeasonData;
   ];
   const complete = batch?.evidence.completeness === 'complete';
   return <section aria-label="联赛积分榜" className="lc-panel">
-    <div className="lc-section-heading"><h2>积分榜</h2><div className="lc-scope" aria-label="积分榜范围">
+    <div className="lc-section-heading"><h2>{data.calculatedStandings ? '赛果积分榜' : '积分榜'}</h2><div className="lc-scope" aria-label="积分榜范围">
       {Object.entries(SCOPES).map(([key, label]) => <button type="button" key={key} aria-pressed={scope === key} onClick={() => onScope(key as StandingScope)}>{label}</button>)}
     </div></div>
-    <p className="lc-help">点击队名查看近期战绩和主客场差异。近 5 场按所选范围显示，最右边是最近一场。扣分等调整见备注。</p>
+    <p className="lc-help">点击队名查看近期战绩和主客场差异。近 5 场按所选范围显示，最右边是最近一场。{data.calculatedStandings ? '近况榜只计最近 5 场。按积分、净胜球、进球数排名，相同并列。主客场名次按此规则计算，可能与球探不同。仅总榜计入已核实扣分，详见备注。赛季初处罚从联赛首场开球计入，赛季中处罚按英国当地次日零点计入。' : '扣分等调整见备注。'}</p>
     {batch && <Evidence value={batch.evidence} />}
     {!batch || batch.evidence.completeness === 'unavailable' ? <Notice title={`${scope === 'all' ? '总榜' : `${SCOPES[scope]}榜`}暂无覆盖`}>缺失范围不会用总榜代替。</Notice>
       : !complete ? <Notice title="积分榜批次不完整">等待同一来源、同一范围的完整榜单；不拼接逐队快照。</Notice>
@@ -220,11 +233,14 @@ function Teams({ source, data, state, onChange, openTeam }: { source: LeagueData
 }
 
 function Fixtures({ source, data, state, onChange, teamId }: { source: LeagueDataSource; data: LeagueSeasonData; state: EventCenterState; onChange: Change; teamId: number | null }) {
-  const query: LeagueFixtureQuery = { ...(state.dataset === 'verified' ? { dataset: state.dataset } : {}), competitionSeasonId: data.competitionSeasonId, batchId: data.evidence.batchId ?? undefined, roundId: state.roundId, status: state.status, teamId, limit: PAGE_SIZE, offset: (state.page - 1) * PAGE_SIZE };
+  const query: LeagueFixtureQuery = { ...(state.dataset === 'verified' ? { dataset: state.dataset } : {}), ...(data.hasLotteryCoverage && state.lottery && state.lottery !== 'all' ? { lottery: state.lottery } : {}), competitionSeasonId: data.competitionSeasonId, batchId: data.evidence.batchId ?? undefined, roundId: state.roundId, status: state.status, teamId, limit: PAGE_SIZE, offset: (state.page - 1) * PAGE_SIZE };
   if (query.roundId !== null && !data.rounds.some(round => round.id === query.roundId)) return <Notice title="所选轮次暂无覆盖"><button type="button" onClick={() => onChange({ roundId: null, page: 1 })}>查看全部轮次</button></Notice>;
   if (!Number.isSafeInteger(query.offset)) return <Notice title="赛程页码超出范围"><button type="button" onClick={() => onChange({ page: 1 })}>返回第一页</button></Notice>;
   return <div className="lc-fixtures">
     <div className="lc-fixture-filters">
+      {data.hasLotteryCoverage && <label>体彩收录<select aria-label="体彩收录" value={state.lottery ?? 'all'} onChange={e => onChange({ lottery: e.target.value as EventCenterState['lottery'], page: 1 })}>
+        <option value="all">全部比赛</option><option value="included">体彩收录</option><option value="excluded">非体彩比赛</option>
+      </select></label>}
       <label>轮次<select aria-label="轮次" value={state.roundId ?? ''} onChange={e => onChange({ roundId: e.target.value || null, page: 1 })}>
         <option value="">全部轮次</option>{data.rounds.map(round => <option key={round.id} value={round.id}>{round.label}</option>)}
       </select></label>
@@ -242,7 +258,7 @@ function FixtureResults({ source, query, page, onChange }: { source: LeagueDataS
     if (result.competitionSeasonId !== query.competitionSeasonId) throw new Error('返回赛程与所选赛季不一致');
     if (query.batchId && result.evidence.batchId !== query.batchId) throw new Error('返回赛程与所选资料批次不一致');
     return result;
-  }, [source, query.dataset, query.competitionSeasonId, query.batchId, query.roundId, query.status, query.teamId, query.limit, query.offset]);
+  }, [source, query.dataset, query.lottery, query.competitionSeasonId, query.batchId, query.roundId, query.status, query.teamId, query.limit, query.offset]);
   const resource = useLeagueRead(loader);
   const result = resource.data;
   const pages = result ? Math.max(1, Math.ceil(result.total / PAGE_SIZE)) : 1;
@@ -264,10 +280,14 @@ function FixtureResults({ source, query, page, onChange }: { source: LeagueDataS
             ? (match.homeGoals - match.awayGoals) * (side === '主场' ? 1 : -1) : null;
           return <li key={match.id}>
             {side && <strong>{side}{margin == null ? '' : margin > 0 ? ' · 胜' : margin < 0 ? ' · 负' : ' · 平'}</strong>}
-            <div className="lc-fixture-meta"><span>{time(match.kickoff) ?? '开球时间待定'}</span><span>{({ scheduled: '未开赛', live: '进行中', finished: '已结束', postponed: '已延期', cancelled: '已取消', unknown: '状态待核实' })[match.status]}</span></div>
+            <div className="lc-fixture-meta">
+              {match.roundId && <span>{match.roundId === 'playoff' ? '升级附加赛' : '第' + match.roundId.slice(1) + '轮'}</span>}
+              {match.officialResult !== undefined && <span>{official ? (verified ? '体彩收录' : '体彩收录 · 关联待核实') : '非体彩比赛'}</span>}
+              <span>{time(match.kickoff) ?? '开球时间待定'}</span><span>{({ scheduled: '未开赛', live: '进行中', finished: '已结束', postponed: '已延期', cancelled: '已取消', unknown: '状态待核实' })[match.status]}</span></div>
             <div className="lc-fixture-teams"><TeamName name={match.home.name} /><strong className="fqp-mono">{scoreKnown ? `${shown(match.homeGoals)} : ${shown(match.awayGoals)}` : 'VS'}</strong><TeamName name={match.away.name} /></div>
+            {scoreKnown && match.homeHalf !== undefined && <div className="lc-help">半场 {match.homeHalf == null || match.awayHalf == null ? '暂无' : match.homeHalf + ' : ' + match.awayHalf}{match.officialResult && ' · 体彩确认赛果'}</div>}
             {verified ? <a href={`#/matches/${official.id}`} aria-label={`查看分析 ${match.id}`}>查看分析 →</a>
-              : <span className="lc-help">{official ? '竞彩映射待核实' : '未关联竞彩比赛'}</span>}
+              : match.officialResult === undefined && <span className="lc-help">{official ? '竞彩映射待核实' : '未关联竞彩比赛'}</span>}
           </li>;
         })}</ul>}
       {page <= pages && <div className="lc-pagination" aria-label="赛程分页">

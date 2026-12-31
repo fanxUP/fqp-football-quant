@@ -25,7 +25,7 @@ def test_dashboard_read_failures_are_not_successful_empty_charts(client, path):
 
 def test_today_snapshot_reuses_original_data_time_and_db_work(client, mock_conn):
     conn, cur = mock_conn
-    cur.fetchone.return_value = (12, 8, 0, 3, "2026-12-16")
+    cur.fetchone.return_value = (12, 8, 0, 3, "2026-12-16", 4, 2, 1, 1)
     cur.description = [
         (key,)
         for key in (
@@ -34,6 +34,10 @@ def test_today_snapshot_reuses_original_data_time_and_db_work(client, mock_conn)
             "ai_stake_today",
             "pending_settlement_count",
             "business_date",
+            "baseline_count",
+            "independent_count",
+            "non_independent_count",
+            "unknown_count",
         )
     ]
     with patch.object(dashboard, "get_db", return_value=nullcontext(conn)) as get_db:
@@ -42,6 +46,10 @@ def test_today_snapshot_reuses_original_data_time_and_db_work(client, mock_conn)
     assert {item["key"]: item["value"] for item in first["kpis"]} == {
         "match_count": 12,
         "predicted_match_count": 8,
+        "baseline_count": 4,
+        "independent_count": 2,
+        "non_independent_count": 1,
+        "unknown_count": 1,
         "ai_stake_today": 0,
         "pending_settlement_count": 3,
     }

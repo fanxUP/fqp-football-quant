@@ -349,6 +349,7 @@ def history_pair(
     publish=True,
     competing_fk=False,
     source_season=None,
+    competition_id=999,  # 固定样本联赛，不占用球探英超的 36。
 ):
     from psycopg2.extras import Json
 
@@ -373,9 +374,10 @@ def history_pair(
             link_type="history2",
         )
         cur.execute(
-            """INSERT INTO football_history_matches(batch_id,source_match_id,source_competition_id,kickoff_at,match_status,source_home_team_id,source_away_team_id,home_name,away_name,home_goals,away_goals,source_metadata,official_match_id,source_season) VALUES (%s,5001,36,%s,'finished',10,20,'主1','客1',2,1,%s,%s,%s)""",
+            """INSERT INTO football_history_matches(batch_id,source_match_id,source_competition_id,kickoff_at,match_status,source_home_team_id,source_away_team_id,home_name,away_name,home_goals,away_goals,source_metadata,official_match_id,source_season) VALUES (%s,5001,%s,%s,'finished',10,20,'主1','客1',2,1,%s,%s,%s)""",
             (
                 bid,
+                competition_id,
                 kickoff,
                 Json(dict(lottery_links=links if links is not None else [link])),
                 old_fk,
@@ -590,6 +592,15 @@ def test_history_identity_rejects_unproven_pairs_without_writing(history_ready, 
     result = link_official_history_fixture(conn, mid, batch_id=bid, source_match_id=5001)
     assert result["identity_status"] in {"pending", "conflict"}
     assert rows(conn, "SELECT count(*) FROM football_fixtures") == [(0,)]
+
+
+def test_english_history_rejects_same_time_and_score_with_unverified_teams(history_ready):
+    from scripts.football_fixture_identity import link_official_history_fixture
+
+    mid, bid = history_pair(history_ready, competition_id=36)
+    result = link_official_history_fixture(history_ready, mid, batch_id=bid, source_match_id=5001)
+    assert result["identity_status"] == "conflict"
+    assert rows(history_ready, "SELECT count(*) FROM football_fixture_source_links") == [(0,)]
 
 
 def test_history_identity_reuses_traditional_fixture_and_rejects_namespace_collision(history_ready):

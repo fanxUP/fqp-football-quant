@@ -12,6 +12,7 @@ import LoginPage from './pages/LoginPage';
 import { lazy, Suspense, useEffect, useRef } from 'react';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const WarRoom = lazy(() => import('./features/war-room/WarRoom'));
 const MatchesPage = lazy(() => import('./pages/MatchesPage'));
 const MatchDetailPage = lazy(() => import('./pages/MatchDetailPage'));
 const RecommendationDetailPage = lazy(() => import('./pages/RecommendationDetailPage'));
@@ -41,6 +42,8 @@ function RedirectTo({ path, text = '正在进入页面...' }: { path: string; te
 const routes = [
   { path: '/login', render: () => <LoginPage /> },
   { path: '/', render: () => <DashboardPage /> },
+  { path: '/war-room', render: () => <WarRoom /> },
+  { path: '/war-room/:id', render: (p: Record<string, string>) => <WarRoom key={p.id} official={Number(p.id)} /> },
   { path: '/matches', render: () => <MatchesPage /> },
   { path: '/matches/:id', render: (p: Record<string, string>) => <MatchDetailPage matchId={Number(p.id)} /> },
   { path: '/recommendations', render: () => <RedirectTo path="/analysis?section=pre_match" /> },

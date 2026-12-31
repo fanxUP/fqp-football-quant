@@ -1,6 +1,13 @@
 # 足球补充数据：球探采集方法与 FQP 接入
 
-本模块来自用户提供的本地采集项目 `/Volumes/Nas/足球数据`。采集、解析、原始缓存和固定样本已复制进 FQP；源目录继续保留。统一入口为 `python -m scripts.titan007_data`，采集实现位于 `scripts/sources/titan007/`。这份文档是 FQP 的现行操作入口，两份附带的原文仅作接口与字段参考。
+[采集入口](../scripts/titan007_data.py)使用[来源模块](../scripts/sources/titan007/)和本地缓存。两份采集器原文仅供核对字段。实际操作先确认环境、批次和用途。
+
+| 需求 | 使用的入口和限制 |
+| --- | --- |
+| 查看英超、英冠三季联赛与历史战绩 | [联赛中心](league-center.md)读取已发布批次，[近况服务](../apps/backend/src/services/english_form.py)按时间截断。刷新页面不会发布数据 |
+| 复核原生库的 2,806 场比赛 | [跨来源核查](../scripts/audit_english_reference.py)和对应批次的逐队对照材料。已有批次只读 |
+| 了解联赛批次的生成 | [英格兰联赛脚本](../scripts/english_league_reference.py)有特定批次校验。不要对现有库重跑初始化 |
+| 查看原始缓存和旧单赛季适配 | 下文的采集、历史导入和单赛季刷新分别有独立入口。10 月容器测试的数字不能代表 12 月原生库 |
 
 ## 历史明细回填（2026-10-29）
 
@@ -95,7 +102,7 @@ GitHub CI在隔离集群创建专用 `fqp_history_test_ci`，设置 `FQP_HISTORY
 - 项目入口共用同一缓存的 UTC 日请求账本，每日上限 100 次；请求和重定向在发送前预占，失败不退还，账本损坏时停止。它不跨不同缓存、电脑或旧采集项目自动统一计数，后续调度前仍需明确唯一发送者。
 - `scripts.titan007_refresh` 可有界更新已核实的英超赛程/榜单，先冻结和核验，再选择发布；数据库发布失败可按原 `run_id` 重试，不再次访问网站。默认只准备数据，没有自动定时任务。
 
-采集缓存属于**本地来源暂存层**。在此基础上，已实现英超 2026–2027 的共享 PostgreSQL 参考数据导入，以及现有联赛页的后端读取适配；真实缓存已在隔离 PostgreSQL 中完成闭环验证。现有 Docker Desktop FQP 测试栈（前端 18066、API 18080）已启用，不使用缺少现行基础表的原生 5432 旧库。后续有界更新只用 3 次公开请求，已将 380 场、20 队、三类完整榜单发布为批次 `5`：来源截止 2026-10-29 15:01:20，80 场完场，采到时间独立留存。服务器发布、模型输入和自动调度仍待后续。
+SQLite 保存来源缓存，PostgreSQL 保存可供应用读取的批次和映射。旧单季参考快照与英超、英冠历史批次必须分别核对来源和截止时间。
 
 ## 数据和代码的位置
 
@@ -177,7 +184,7 @@ uv pip install --python .venv/bin/python -r requirements-titan007.txt
 
 ## 英超共享数据接入
 
-本轮复用 `competitions`、`seasons`、`competition_seasons`、`teams` 和已核实的来源别名。在同一个 PostgreSQL 中增加四张来源参考表：
+本节描述[单季导入器](../scripts/titan007_import.py)，复用赛事、赛季、球队和来源别名。原生库六个赛季的榜单由[积分计算](../scripts/english_standings.py)按批次生成。`league_reference_standings` 为空时仍可能有计算榜单。
 
 现行 P104 观测流的 `match_id` 外键绑定官方比赛，不能容纳没有竞彩身份的全联赛赛程。因此本次在同库保存来源参考批次，沿用共享实体，不为接入观测流伪造官方比赛 ID。
 
@@ -198,62 +205,10 @@ uv pip install --python .venv/bin/python -r requirements-titan007.txt
 
 离线缓存没有可靠的逐赛季采集时刻，`source_acquired_at` 保持 `null`；`source_as_of` 只表示原资料的 `last_update`，不是采集或入库时间。缺来源截止时间时仍可显示参考资料，同时标明未知/过期，不能据此作为严格历史时点的模型输入。赛程中同一主客组合出现冲突外部 ID 时，两条一起隔离，不任意合并或重复计入概览。
 
-从现行 FQP 运行环境启用，数据库地址使用该环境已核实的 `DATABASE_URL`。先确认 `teams`、`competitions` 等现行基础结构存在；仅有同名 `fqp` 数据库不能证明目标正确。本次没有向检测到的旧本机库执行迁移。
+### 使用范围与旧环境记录
 
-```bash
-# 默认只预览本地缓存，不连接业务库、不请求网站。
-.venv/bin/python -m scripts.titan007_import
-
-# 运行库具备现行基础结构后，由既有迁移账户执行增量结构。
-psql "$DATABASE_URL" --single-transaction -v ON_ERROR_STOP=1 -f sql/118_league_reference_data.sql
-
-# 使用应用账户预演映射和入库，然后回滚行变更；序列值可能前进。
-.venv/bin/python -m scripts.titan007_import --check-mapping
-
-# 查看报告中的未映射球队；必要时在运行配置中补充已核实的 team_links。
-# 确认目标后，将当前缓存发布成一个参考批次。
-.venv/bin/python -m scripts.titan007_import --apply
-
-# 再次执行应返回 unchanged。用既有应用入口启动后查看：
-# #/events?view=league
-```
-
-CLI 写入要求显式配置回环地址 `DATABASE_URL`，不会自行使用默认库或远程生产库。在服务器运行时也应使用服务器本机数据库连接。初次发布只新增少量实体和有界批次；迁移不改现有大表，设置两秒锁等待和三十秒语句上限。事务提交前失败可整体回滚。代码回退可以停用读取适配器并保留参考表，避免删除已留存的来源历史。服务器启用与发布仍需另外执行，本文命令不代表已发布。
-
-## 本机 Docker Desktop 已启用（2026-10-29）
-
-现有项目 `fqp-gh-main-202ac4` 已启用 main 未提交工作树的本地快照。API/Scheduler/Worker 为 `local-main-league-df543316916e`；后续队徽修正仅更新 Web 为 `local-main-crests-a2a7306fd7ed`。这是本机分层预览，不是 GitHub 或服务器已发布版本。继续使用原 PostgreSQL/Redis/runtime/appdata 卷，不创建第二个业务数据库。
-
-- 页面：`http://127.0.0.1:18066/#/events?view=league`；API：`http://127.0.0.1:18080`。
-- 已检查原 106 条迁移账本无摘要漂移；先在实际测试库副本恢复验证，再补齐 107–118。139 张原表的已有列与数据保持不变，索引有效。
-- 初次导入批次 `2`、赛季引用 `2`：380 场、20 队、总/主/客榜各 20 行，70 场完场，截止 10 月 22 日。后续有界更新发布同赛季批次 `5`，80 场完场，截止 10 月 29 日 15:01:20；旧批次保留。映射演练回滚全部行；重复发布返回 `unchanged`。序列前进不表示存在重复批次。
-- 初次启用真实登录、25 项 HTTP 检查及两主题/两尺寸四组浏览器检查通过。更新使用已冻结数据发布，只有三张参考表增加记录，其余表的已有数据摘要未变；运行镜像和容器未替换。入库和镜像更新时间不改变来源证据时间。
-- 采集仍为手动有界命令，Scheduler 没有球探自动任务，模型输入未改变。API/依赖健康与完整业务健康分开：该空测试库的运维总健康仍可能因缺少备份/审计样本显示 degraded。
-
-本机私密运行文件位于忽略的 `.runtime/desktop-test/`，权限仅限当前用户；不要提交或打印其内容。原生 `.env.local` 无需为这套 Docker 栈创建。管理时明确使用现有项目和私密配置，避免误启动另一套默认项目：
-
-```bash
-docker compose -p fqp-gh-main-202ac4 \
-  --env-file .runtime/desktop-test/desktop.env \
-  -f compose.desktop-test.yml \
-  -f .runtime/desktop-test/compose.override.yml ps
-```
-
-继续导入原始缓存可使用项目已有 CLI，无需计划目录中的一次性验证脚本。以下容器共享本机 PostgreSQL 容器的网络命名空间，因此 `import.env` 使用 `127.0.0.1` 应用账户；原始缓存只读挂载，不复制进镜像、也不随页面访问采集：
-
-```bash
-FQP_LOCAL_IMAGE="$(docker inspect -f '{{.Config.Image}}' fqp-gh-main-202ac4-api-1)"
-docker run --rm \
-  --network container:fqp-gh-main-202ac4-postgres-1 \
-  --env-file .runtime/desktop-test/import.env \
-  --mount "type=bind,source=$PWD/data/sources/titan007,target=/source,readonly" \
-  "$FQP_LOCAL_IMAGE" python -m scripts.titan007_import \
-  --data-dir /source --check-mapping
-```
-
-核对后将末尾 `--check-mapping` 换为 `--apply` 发布；本轮已实际验证该 CLI 重跑返回 `unchanged`。本机当前账号沿用已有配置，未重置密码或关闭会话鉴权。临时验证数据库/容器已清理，原镜像与私密恢复材料保留在本机。
-
-当前英超 20 队的旧队徽错图已修正；来源为本地缓存，没有新抓取网站或变更参考数据批次。其他联赛旧素材尚未逐图核查，不能把本批队徽通过等同所有视觉资产已核实。
+- 单季导入器默认预览缓存。`--check-mapping` 在事务内预演后回滚，序列值可能前进。`--apply` 会发布，不能用作只读检查。数据库结构统一走[迁移执行器](41_模块化数据库迁移与兼容策略.md)。
+- 2026-10-29 的容器测试读取了英超 2026–2027 单季 380 场、20 队。批次 2 有 70 场完场，批次 5 有 80 场完场。原容器名、映像和临时挂载参数已从操作说明移除。环境区别见[运行说明](54_本机运行与DockerDesktop弃用说明.md)。
 
 ## 有界更新与发布重试
 
@@ -273,23 +228,6 @@ docker run --rm \
 ```
 
 回执位于 `runs/refresh-{run_id}.json`，完整冻结数据为相邻 `.payload.json`。回执记录源摘要、真实采到时间、HTTP 状态及预算、质量和发布批次；`requests` 是原采集次数，`requests_this_attempt` 是当前尝试的次数，resume 为 0。冻结文件和回执摘要或配置不匹配时拒绝发布。全量冻结数据总量接近 64MiB 时停止新采集，需核实并归档后再继续，不自动删除审计材料。失败不绕过间隔或冷却，发布失败重试也不重新下载。当前工作树尚未发布到运行镜像，CLI 应从这份代码运行；不要在旧 API 容器里直接执行尚不存在的新模块。
-
-现有本机 Docker 参考库可以用一次性容器发布：复用同一数据库网络和已核实私密配置，只读挂载当前代码，缓存父目录可写以容纳同一个锁文件。没有重建服务或迁移数据库。
-
-```bash
-FQP_LOCAL_IMAGE="$(docker inspect -f '{{.Config.Image}}' fqp-gh-main-202ac4-api-1)"
-FQP_REFRESH_RUN_ID='<run_id>'
-docker run --rm --read-only --tmpfs /tmp:rw,size=64m \
-  --network container:fqp-gh-main-202ac4-postgres-1 \
-  --env-file .runtime/desktop-test/import.env \
-  --mount "type=bind,source=$PWD/scripts,target=/app/scripts,readonly" \
-  --mount "type=bind,source=$PWD/configs,target=/app/configs,readonly" \
-  --mount "type=bind,source=$PWD/data/sources,target=/source" \
-  "$FQP_LOCAL_IMAGE" python -m scripts.titan007_refresh \
-  --data-dir /source/titan007 --resume "$FQP_REFRESH_RUN_ID" --apply
-```
-
-本次真实运行 `98a1cb35693541ed948a18d23ee89359` 使用 3 次请求，冻结约 407KB。发布与重复发布均为零来源 HTTP 请求，返回批次 `5` 与 `unchanged`；只有三张参考表变化，旧批次及其余表的数据摘要保持不变。现在仍是手动更新；自动调度要在运行镜像整合、唯一发送者确认后挂到原 Scheduler，不另建常驻采集器。
 
 ## 离线队徽同步
 
@@ -328,24 +266,11 @@ docker run --rm --read-only --tmpfs /tmp:rw,size=64m \
 
 球员资料和逐场阵容使用不同 ID 体系，目录还有 `50_000_000` 偏移生成的内部展示 ID。来源标准键至少包含“来源 + 实体类型 + ID 体系 + 外部 ID”；不能把数值相同或姓名相似视为同一人。球队所属也必须带日期与赛事范围。
 
-## 后续消费方案与顺序
+## 消费边界
 
-沿用既有足球数据改造计划 P109/P104/P107/P108/P106，按下列顺序落实，同一代码入口逐步演进，不另开重复平台。
+第三方赛程保留独立身份，不创建竞彩编号、销售或结算资格。参考资料用于显示与核查，训练和市场对照分别检查[历史资格](12_回测中心与模型评估.md)。赛后统计不能进入同场赛前特征，当前榜单和阵容不能覆盖旧赛季。杯赛须区分常规时间、加时与点球。缺来源发布时间或可用时间的后补事实不能冒充当时已知。
 
-| 顺序 | 交付 | 复用现有项目 | 完成标准 |
-| --- | --- | --- | --- |
-| 1 | 采集能力和原始数据迁入（本批） | 当前来源模块、现有依赖、项目 data 目录 | 可独立复制、读取与有限采集，原目录保留，错误回执可见 |
-| 2 | 统一身份和 PostgreSQL 暂存/规范事实导入（本机 Docker 已启用） | 现行规范实体、明确来源链接和完整批次契约 | 英超 2026–2027 幂等批次、映射歧义隔离、重跑不重复、0/未知分开、完整事务可见；服务器发布待执行 |
-| 3 | 接通赛事中心联赛资料（本机 Docker 已启用） | 既有 `LeagueDataSource.catalog/season/fixtures` 边界及后端鉴权/分页 | 页面默认读共享后端，真实赛程与完整榜单带独立来源/截止/批次；服务器发布待执行 |
-| 4 | 逐域接通阵容、转会、伤停与赔率参考 | P108 球员事实、P104 来源观测和既有赔率/单场详情 | 实际首发与预计阵容分开；推算分钟/中立场标注；缺失可降级，官方销售/结算保持来源边界 |
-| 5 | 增量调度和数据缺口补取（手动有界更新/回执发布已完成，自动调度未启用） | 现有 Scheduler/Worker、P103 来源治理 | 当前同缓存每日上限与失败冷却；后续唯一发送者、定时更新与临赛补取，不把每次浏览变成采集 |
-| 6 | 模型接入与效果验证 | P106 样本 manifest、模型工件/run、时间切分评价，P111/P114 | 扩展带来源的样本契约；赛季/转会/升降级与近期变化单独建模；先影子比较，再决定启用 |
-
-增量结构、隔离验证和本机 Docker 实际迁移/首次导入均已完成；服务器启用仍需单独发布。第三方参考数据作为独立数据产品登记，当前仅供研究、显示和运维，不自动获得预测或结算用途。
-
-训练时必须按预测时点筛选当时可用的历史事实。杯赛还需明确常规时间、加时和点球比分的含义，不能只按“完场+非空比分”就形成标签。今天回填的旧赛果可用于现在的训练；如不能重建旧时点的可用性，只能作为明确标注的历史研究材料，不能冒充严格前瞻回测。赛后技术统计不能进入同场赛前特征；最新积分榜/现阵容不能回写旧赛季。缺伤停、估值、天气等可选信息时记录未知并使用已有基础输入，不用 0、虚构首发或不可靠比赛匹配填满字段。
-
-## 本次实际联网验证
+## 2026-10-29 采集样本
 
 2026-10-29 在项目内的独立忽略缓存进行了少量公开接口检查：一次比分请求返回 296 场比赛、118 条来源联赛记录，目录实际落库 117 行；英超 2026-2027 资料使用 6 次请求（包含 2 次同域跳转），写入 380 条赛程、120 行积分榜、428 条射手榜记录。两批均成功，没有使用付费 API。已修复移植时重复 Referer 导致的 HTTP 400，并为请求头与受控跳转添加回归。其他采集命令已移入并按现有固定样本验证，不代表所有实时接口和所有赛事都已经实测覆盖。
 

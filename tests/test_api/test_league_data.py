@@ -12,6 +12,8 @@ from apps.backend.src.app import create_app
     "path",
     [
         "/api/league-data/seasons/0",
+        "/api/league-data/seasons/1?before=2026-01-01T00:00",
+        "/api/league-data/seasons/1?dataset=verified&before=2026-01-01T00:00Z",
         "/api/league-data/catalog?dataset=bad",
         "/api/league-data/seasons/1?dataset=bad",
         "/api/league-data/seasons/1/fixtures?dataset=verified&batch_id=1",

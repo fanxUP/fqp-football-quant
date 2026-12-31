@@ -1,0 +1,12 @@
+.bf-panel { margin-bottom: 20px; font-size: 14px; line-height: 1.65; }
+.bf-panel p, .bf-panel caption { color: var(--fqp-text-muted); margin: 10px 0; text-align: left; }
+.bf-filters { display: flex; gap: 12px; flex-wrap: wrap; }
+.bf-filters select { padding: 6px; font: inherit; color: inherit; background: inherit; border: 1px solid var(--fqp-border-light); border-radius: 6px; }
+.bf-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,190px),1fr)); gap: 12px; }
+.bf-grid > div { padding: 12px; border: 1px solid var(--fqp-border-light); border-radius: 8px; font-variant-numeric: tabular-nums; }
+.bf-grid strong { display: block; font-size: 19px; }
+.bf-grid progress { width: calc(100% - 66px); height: 10px; vertical-align: middle; }
+.bf-panel summary { padding: 10px 0; border-top: 1px solid var(--fqp-border-light); cursor: pointer; font-weight: 600; }
+.bf-scroll { overflow-x: auto; }
+.bf-scroll table { width: 100%; white-space: nowrap; text-align: left; }
+.bf-scroll :is(th, td) { padding: 8px; }

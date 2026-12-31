@@ -35,12 +35,14 @@ it('没有赛前存档也能确认对阵与零比分，返回时保留列表条�
 
 it('拒绝其他比赛的赛程，保留本场预测和原始北京时间', async () => {
   mocks.detail.mockResolvedValue({ match: { ...match, id: 9 } });
-  mocks.predictions.mockResolvedValue({ predictions: [{ id: 1, match_id: 8, model_name: 'A', play_type: 'spf', option_code: '3', ev: 0.035, predict_time: '2026-10-01T10:00:00Z' }] });
+  mocks.predictions.mockResolvedValue({ predictions: [{ id: 1, match_id: 8, model_name: 'A', play_type: 'spf', option_code: '3', ev: 0.035, research_evidence: { source_category: 'baseline', bound_sp: 2.71, odds_snapshot_time: '2026-10-01T09:59:00Z' }, predict_time: '2026-10-01T10:00:00Z' }] });
   render(<MatchDetailPage matchId={8} />);
   await screen.findByText(/赛程与所选比赛不一致/);
   expect(screen.queryByText('甲 VS 乙')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: /模型预测/ }));
   expect(await screen.findByText('+3.50%')).toBeInTheDocument();
+  expect(screen.getByText('市场基线')).toBeVisible();
+  expect(screen.getByText(/赔率 2.71/)).toBeVisible();
   expect(screen.getByText('2026-10-01 18:00:00')).toBeInTheDocument();
 });
 
@@ -63,12 +65,12 @@ it('只在打开赔率时读取，异场记录可重试且不混合不同时间�
   fireEvent.click(screen.getByRole('button', { name: '官方赔率' }));
   expect(screen.getByText('1.90')).toBeVisible();
   expect(mocks.odds).toHaveBeenCalledTimes(2);
-  expect(mocks.predictions).toHaveBeenCalledExactlyOnceWith({ match_id: 8, limit: 50, include_summary: false });
+  expect(mocks.predictions).toHaveBeenCalledExactlyOnceWith({ match_id: 8, limit: 200, include_summary: false });
   expect(mocks.features).toHaveBeenCalledTimes(1);
 });
 
 it('只比较最近一次胜平负预测，不混入早期的大差距', async () => {
-  const base = { match_id: 8, model_name: '甲模型', play_type: 'spf', option_code: '3', market_probability: 0.4 };
+  const base = { research_evidence: {source_category:'independent'}, match_id: 8, model_name: '甲模型', play_type: 'spf', option_code: '3', market_probability: 0.4 };
   mocks.predictions.mockResolvedValue({ predictions: [
     { ...base, id: 1, model_probability: 0.7, predict_time: '2026-10-01T09:00:00' },
     { ...base, id: 3, option_code: '1', model_probability: .3, market_probability: .3, predict_time: '2026-10-01T10:00:00' },
@@ -80,7 +82,7 @@ it('只比较最近一次胜平负预测，不混入早期的大差距', async (
 });
 
 it('未完赛不展示复盘，赔率只对比上一组同一玩法的同一选项', async () => {
-  mocks.detail.mockResolvedValue({ match: { ...match, match_status: 'scheduled', result_status: 'pending' } });
+  mocks.detail.mockResolvedValue({ match: { ...match, kickoff_time: '2099-01-01T12:00:00', match_status: 'scheduled', result_status: 'pending' } });
   const quote = { match_id: 8, play_type: 'spf', option_code: '3', snapshot_time: '2026-10-01T12:00:00' };
   mocks.odds.mockResolvedValue({ snapshots: [
     { ...quote, id: 1, sp_value: 1.9 },
@@ -108,7 +110,7 @@ it('分别显示双方真实样本量，交锋以本场主队为准', async () =
 });
 
 it('排除开赛时及之后的预测，按确认比分回看赛前概率，保留并列', async () => {
-  const base = { match_id: 8, model_name: '甲模型', play_type: 'spf', predict_time: '2026-10-01T10:59:59Z' };
+  const base = { research_evidence: {source_category:'independent'}, match_id: 8, model_name: '甲模型', play_type: 'spf', predict_time: '2026-10-01T10:59:59Z' };
   mocks.predictions.mockResolvedValue({ predictions: [
     { ...base, id: 1, option_code: '3', model_probability: 0.4 },
     { ...base, id: 2, option_code: '1', model_probability: 0.2 },
@@ -122,9 +124,9 @@ it('排除开赛时及之后的预测，按确认比分回看赛前概率，保�
 });
 
 it('赛前直接查看对应比赛的推荐', async () => {
-  mocks.detail.mockResolvedValue({ match: { ...match, match_status: 'scheduled', result_status: 'pending' } });
+  mocks.detail.mockResolvedValue({ match: { ...match, kickoff_time: '2099-01-01T12:00:00', match_status: 'scheduled', result_status: 'pending' } });
   render(<MatchDetailPage matchId={8} />);
-  expect(await screen.findByRole('link', { name: '查看本场推荐' })).toHaveAttribute('href', '#/analysis?section=pre_match&match=8');
+  expect(await screen.findByRole('link', { name: '查看本场推荐' })).toHaveAttribute('href', '#/analysis?section=pre_match&match=8&q=test&page=2&scope=history&date=2026-10-01');
 });
 
 it('对比相同场数的攻守表现，按本场主客身份拆出子集并保留交手时的主客顺序', async () => {
@@ -158,7 +160,7 @@ it('不足五场不比较总数，剔除本场开赛时的交锋明细', async (
 
 it('首屏只比较同批完整预测，缺项来自最近的赛前存档，刷新失败后撤下旧结论', async () => {
   const rows = (model_name: string, values: number[]) => values.map((model_probability, i) => ({
-    match_id: 8, model_name, model_probability, option_code: ['3', '1', '0'][i],
+    research_evidence: {source_category:'independent'}, match_id: 8, model_name, model_probability, option_code: ['3', '1', '0'][i],
     play_type: 'spf', predict_time: '2026-10-01T16:00:00',
   }));
   mocks.predictions.mockResolvedValue({ predictions: [
@@ -181,10 +183,22 @@ it('首屏只比较同批完整预测，缺项来自最近的赛前存档，刷�
 
 it('同秒不同批次的选项不拼成完整预测，也不推导市场差距', async () => {
   mocks.predictions.mockResolvedValue({ predictions: ['3','1','0'].map((option_code, i) => ({
-    id: i + 1, match_id: 8, model_name: '甲模型', play_type: 'spf', option_code,
+    id: i + 1, research_evidence: {source_category:'independent'}, match_id: 8, model_name: '甲模型', play_type: 'spf', option_code,
     model_probability: [.5,.25,.25][i], market_probability: .3, predict_time: `2026-10-01T10:00:00.00${i}Z`,
   })) });
   render(<MatchDetailPage matchId={8} />);
   expect(await screen.findByText(/1 组数据异常/)).toBeVisible();
+  expect(screen.queryByText(/与当时市场相差最大/)).toBeNull();
+});
+
+it('历史市场基准缺来源字段也不计独立票，不与自身比较', async () => {
+  mocks.detail.mockResolvedValue({match});
+  mocks.predictions.mockResolvedValue({predictions: ['3','1','0'].map((option_code, i) => ({
+    match_id:8, id:i+1, model_name:'market_baseline', play_type:'spf', option_code,
+    model_probability:[.2,.3,.5][i], market_probability:[.2,.3,.5][i], predict_time:'2026-10-01T10:00:00Z',
+  }))});
+  render(<MatchDetailPage matchId={8} />);
+  expect(await screen.findByText(/胜平负仅有市场基线/)).toBeVisible();
+  expect(screen.getByText('回看赛前记录')).toBeVisible();
   expect(screen.queryByText(/与当时市场相差最大/)).toBeNull();
 });

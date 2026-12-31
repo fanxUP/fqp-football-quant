@@ -18,6 +18,20 @@ import pytest
 from psycopg2.errors import LockNotAvailable, RaiseException, StringDataRightTruncation
 
 
+def _live_quote_fixture(cursor):
+    cursor.execute("""
+        ALTER TABLE official_matches ADD COLUMN IF NOT EXISTS sale_stop_time TIMESTAMP,
+            ADD source_match_id TEXT;
+        ALTER TABLE official_odds_snapshots ADD raw_json JSONB, ADD snapshot_label TEXT;
+        UPDATE official_matches SET source_match_id=id::text,
+            sale_stop_time=kickoff_time-interval '30 minutes';
+        UPDATE official_odds_snapshots SET raw_hash='live',
+            raw_json=jsonb_build_object('_collector_timezone','Asia/Shanghai',
+                '_sporttery_match_id',match_id::text,'_scheduled_kickoff','2026-08-01T18:00:00'),
+            snapshot_label=play_type||'_'||option_code,created_at=snapshot_time-interval '8 hours';
+    """)
+
+
 def analyze_fixture_schema(cursor) -> None:
     """Collect planner statistics only for this test's isolated schema."""
     from psycopg2 import sql
@@ -2210,6 +2224,18 @@ def test_evaluation_job_stores_only_consistent_complete_results_and_retries_with
             SELECT m.id,'spf',o,CASE WHEN o='h' THEN 2 WHEN o='d' THEN 3 ELSE 6 END,
                    '2026-08-01 17:00'::timestamp
             FROM official_matches m CROSS JOIN unnest(ARRAY['h','d','a']) o WHERE m.id<>132""")
+        _live_quote_fixture(cursor)
+        cursor.execute("""
+            UPDATE official_matches SET sale_stop_time=NULL WHERE id=1;
+            UPDATE official_matches SET sale_stop_time=kickoff_time+interval '1 hour' WHERE id=2;
+            UPDATE official_odds_snapshots SET snapshot_time='2026-08-01 18:00' WHERE match_id=2;
+            UPDATE official_odds_snapshots SET snapshot_label='official_history:spf:h' WHERE match_id=3;
+            UPDATE official_odds_snapshots SET created_at='2026-08-01 09:30' WHERE match_id=4;
+            UPDATE official_odds_snapshots SET raw_hash='other' WHERE match_id=5 AND option_code='h';
+            UPDATE official_odds_snapshots SET snapshot_time='2026-08-01 17:30' WHERE match_id=6;
+            UPDATE official_odds_snapshots SET raw_json=raw_json ||
+                '{"_capture_purpose":"prediction_quote"}'::jsonb WHERE match_id=7;
+        """)
         cursor.execute("""INSERT INTO market_efficiency_metrics
                 (match_id,model_version_id,snapshot_time,play_type,option_code,
                  brier_score,clv_score) VALUES (131,1,'2026-07-29','spf','3',0.77,0.02)""")
@@ -2347,7 +2373,7 @@ def test_evaluation_job_stores_only_consistent_complete_results_and_retries_with
         assert float(bs) == pytest.approx(expected_bs, abs=1e-6)
         assert float(ll) > 0 and float(rps) >= 0
         assert selected == ("0" if match_id == 126 else "3")
-        if match_id == 132:
+        if match_id <= 7 or match_id == 132:
             assert move is None
         else:
             assert float(move) == pytest.approx(-1 / 12 if match_id == 126 else 0.1, abs=1e-6)
@@ -2385,7 +2411,7 @@ def test_evaluation_job_stores_only_consistent_complete_results_and_retries_with
     assert work < 15000
     conn.rollback()
     second = evaluation_metrics.run()
-    assert second["evaluated"] == second["stored"] == 1  # NULL CLV may be updated, not duplicated.
+    assert second["evaluated"] == second["stored"] == 15  # NULL CLV may be updated, not duplicated.
     with conn.cursor() as cursor:
         cursor.execute("SELECT count(*) FROM market_efficiency_metrics")
         assert cursor.fetchone()[0] == len(expected) + 1
@@ -2535,6 +2561,19 @@ def test_backtest_uses_consistent_spf_truth_without_changing_other_play_results(
             VALUES (101,'rqspf','d',9,'2026-07-29 00:01',-3),
                    (112,'rqspf','d',8,'2026-07-28 23:59',-3);
             """)
+        _live_quote_fixture(cursor)
+        cursor.execute("""
+            INSERT INTO official_odds_snapshots
+                (match_id,play_type,option_code,sp_value,snapshot_time,handicap,
+                 raw_hash,raw_json,snapshot_label,created_at)
+            SELECT match_id,play_type,option_code,7,snapshot_time+interval '1 hour',handicap,
+                   raw_hash,raw_json,'official_history:fake',created_at
+            FROM official_odds_snapshots WHERE snapshot_time='2026-07-28';
+            UPDATE official_odds_snapshots SET created_at='2026-08-01'
+            WHERE snapshot_time='2026-07-28 01:00' AND match_id=1;
+            UPDATE official_odds_snapshots SET snapshot_label='spf_h'
+            WHERE snapshot_time='2026-07-28 01:00' AND match_id=1;
+        """)
     conn.commit()
 
     for match_id, completed in ((126, True), (127, False), (128, True)):
@@ -2711,6 +2750,17 @@ def test_backtest_uses_consistent_spf_truth_without_changing_other_play_results(
     ).load_data()
     assert {row["match_id"] for row in filtered} == {101, 112, 113, 114, 115}
     assert BacktestEngine(conn, BacktestConfig(time_start="2026-08-02")).load_data() == []
+    conn.rollback()
+    with conn.cursor() as cursor:
+        cursor.execute("UPDATE official_matches SET sale_stop_time=NULL WHERE id=101")
+        cursor.execute(
+            "UPDATE official_odds_snapshots SET snapshot_label='official_history:rqspf:d' "
+            "WHERE match_id=112 AND play_type='rqspf'"
+        )
+    remaining = engine.load_data()
+    assert not any(row["match_id"] == 101 for row in remaining)
+    assert not any(row["match_id"] == 112 and row["play_type"] == "rqspf" for row in remaining)
+    assert any(row["match_id"] == 114 for row in remaining)
     conn.rollback()
     with conn.cursor() as cursor:
         cursor.execute("UPDATE official_results SET result_status='pending'")
@@ -3006,6 +3056,7 @@ def test_probability_inputs_cannot_abort_or_poison_other_matches(
             SELECT id,'spf',o,CASE WHEN id=15 AND o='h' THEN 'NaN'::numeric ELSE 2.5 END,
                    '2026-08-01 17:00'::timestamp
             FROM official_matches CROSS JOIN unnest(ARRAY['h','d','a']) o WHERE id<>16""")
+        _live_quote_fixture(cursor)
         cursor.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO fqp").format(sql.Identifier(schema)))
         cursor.execute(
             sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO fqp").format(sql.Identifier(schema))
@@ -3195,6 +3246,7 @@ def test_backtest_preserves_sparse_groups_without_mixing_or_hiding_bad_peers(
             SELECT id,p.play,o,2,'2026-07-28'::timestamp,CASE WHEN p.play='rqspf' THEN -2 END
             FROM official_matches CROSS JOIN unnest(ARRAY['h','d','a']) o
             CROSS JOIN (VALUES ('spf'),('rqspf')) p(play)""")
+        _live_quote_fixture(cursor)
         cursor.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO fqp").format(sql.Identifier(schema)))
         cursor.execute(
             sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO fqp").format(sql.Identifier(schema))
@@ -6435,6 +6487,8 @@ def test_match_review_executes_canonical_prediction_read_for_review_match_set(is
             "ALTER TABLE official_results ADD rqspf_result TEXT, "
             "ADD total_goals_result TEXT, ADD score_result TEXT, ADD half_full_result TEXT"
         )
+        cursor.execute("""ALTER TABLE official_matches ADD source_match_id TEXT;
+            ALTER TABLE official_odds_snapshots ADD raw_json JSONB, ADD snapshot_label TEXT""")
         cursor.execute("ALTER TABLE official_odds_snapshots ADD option_name TEXT")
         cursor.execute(
             """CREATE TABLE match_review_evidence (

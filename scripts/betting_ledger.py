@@ -201,6 +201,18 @@ def read_ledger_page(
     }
 
 
+def recommendation_ticket_days(conn, match_id):
+    with conn.cursor() as cur:
+        cur.execute(
+            f"""WITH formal AS ({_RECOMMENDATIONS})
+                SELECT DISTINCT f.purchase_date FROM formal f
+                JOIN simulation_ticket_items i ON i.ticket_id = f.id
+                WHERE i.match_id = %s ORDER BY f.purchase_date DESC""",
+            (match_id,),
+        )
+        return [row[0] for row in cur.fetchall()]
+
+
 def read_match_recommendation_counts(conn, day, match_id: int) -> tuple[int, int]:
     """Use exactly the same formal tickets and day as the recommendation archive."""
     with conn.cursor() as cur:

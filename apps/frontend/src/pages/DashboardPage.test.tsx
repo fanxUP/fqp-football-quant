@@ -22,6 +22,8 @@ describe('DashboardPage', () => {
         kpis: [
           { key: 'match_count', label: '在售比赛', value: 7 },
           { key: 'predicted_match_count', label: '已预测比赛', value: 15 },
+          { key: 'baseline_count', value: 7 }, { key: 'independent_count', value: 1 },
+          { key: 'non_independent_count', value: 5 }, { key: 'unknown_count', value: 2 },
           { key: 'ai_stake_today', label: 'AI 模拟投入', value: 120 },
           { key: 'pending_settlement_count', label: '待开奖', value: 3 },
         ],
@@ -49,6 +51,7 @@ describe('DashboardPage', () => {
     render(<LiveStatusProvider><DashboardPage /></LiveStatusProvider>);
     await screen.findByText('7 场');
     expect(screen.getByText('15 场')).toBeVisible();
+    expect(screen.getByText('仅基线 7 · 有独立判断 1 · 派生或回退 5 · 来源待核 2')).toBeVisible();
     expect(screen.getByText('含已停售比赛')).toBeVisible();
     expect(screen.getByRole('link', { name: /模拟票待结算.*3 张/ })).toHaveAttribute('href', '#/betting?tab=tickets');
   });

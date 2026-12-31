@@ -89,6 +89,52 @@ def _daily_decision_status(decision_date: date) -> str | None:
     return str(row[0]) if row and row[0] else None
 
 
+def _recommendation_models():
+    from scripts.jobs.run_recommendation_candidate import ALL_MODELS
+
+    return ALL_MODELS
+
+
+def _refresh_fixture_sales():
+    from apps.backend.src.db import get_db
+    from scripts.fixture_publication import refresh_sales
+
+    now = _business_now()
+    states = {}
+    if get_sporttery_sales_window(now).is_open:
+        with get_db() as db:
+            states = refresh_sales(db, now)
+    gaps = {k: v for k, v in states.items() if v not in ("published", "unchanged")}
+    return {
+        "status": "failed" if gaps else "ok" if states else "skipped",
+        "models": _recommendation_models(),
+        "total": len(states),
+        "gaps": gaps,
+        "publication": states,
+    }
+
+
+def _publish_and_check_candidates():
+    """Track early fixtures between budget checks without issuing tickets."""
+    from apps.backend.src.db import get_db
+    from scripts.jobs.run_recommendation_candidate import load_recommendation_candidates
+
+    result = _refresh_fixture_sales()
+    now = _business_now()
+    window = get_sporttery_sales_window(now)
+    if window.is_open and now.hour < 16 and result["total"]:
+        receipt = {}
+        with get_db() as db, db.cursor() as cur:
+            cur.execute("set local statement_timeout='3s'")
+            pool = load_recommendation_candidates(db, sales_window=window, read_receipt=receipt)
+        result.update(
+            prediction_read=receipt,
+            pool_status=pool.status,
+            candidate_ids=sorted({x["match_id"] for x in pool.candidates}),
+        )
+    return result
+
+
 def _run_recommendation_catchup() -> dict[str, Any]:
     """Run one daily decision check after the starting time."""
     now = _business_now()
@@ -100,6 +146,10 @@ def _run_recommendation_catchup() -> dict[str, Any]:
 
     from scripts.jobs.run_recommendation_candidate import run
 
+    try:
+        _refresh_fixture_sales()
+    except Exception:
+        logger.exception("Independent publication refresh failed")
     result = run()
     print(f"[scheduler] recommendation decision: {result}")
     return result
@@ -320,6 +370,8 @@ def _audited_job(
                     terminal = "completed"
                 with get_db() as conn:
                     kwargs: dict[str, Any] = {"output_refs": {"result": str(result)[:500]}}
+                    if job_code == "fixture_sales_refresh" and isinstance(result, dict):
+                        kwargs["output_refs"]["result"] = result
                     if error:
                         kwargs["error"] = error[:1000]
                     finish_job_run(conn, run_id, terminal, **kwargs)
@@ -658,8 +710,8 @@ def main() -> None:
                     "临场特征快照刷新",
                     "feature_agent",
                     lambda: __import__(
-                        "scripts.jobs.run_feature_snapshot_build", fromlist=["run"]
-                    ).run(),
+                        "scripts.jobs.run_feature_snapshot_build", fromlist=["refresh_upcoming"]
+                    ).refresh_upcoming(),
                 ),
                 "cron",
                 minute="14,44",
@@ -711,7 +763,23 @@ def main() -> None:
                 coalesce=True,
             )
 
-            # Start at 16:00 and make bounded checks for missed handoffs and sales close.
+            # Keep sales coverage independent of the daily budget decision.
+            scheduler.add_job(
+                _audited_job(
+                    "fixture_sales_refresh",
+                    "赛前独立预测发布",
+                    "recommendation_agent",
+                    _publish_and_check_candidates,
+                ),
+                "cron",
+                hour="11-22",
+                minute="2-59/5",
+                id="fixture_sales_refresh",
+                max_instances=1,
+                coalesce=True,
+            )
+            print(f"[scheduler] recommendation models: {_recommendation_models()}", flush=True)
+            # Start at sales opening and make bounded checks for missed handoffs and sales close.
             scheduler.add_job(
                 _audited_job(
                     "run_recommendation_candidate",

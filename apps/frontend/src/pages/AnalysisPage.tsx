@@ -279,7 +279,7 @@ export default function AnalysisPage({ standaloneSection }: { standaloneSection?
   return (
     <div>
       {activeSection === 'pre_match' && matchId ? (
-        <PageHeader title="本场推荐" subtitle="选择一组预测，核对理由和最新赔率。"
+        <PageHeader title="本场推荐" subtitle="核对赛前预测、模拟票和当时保存的筛选记录。"
           actions={<a className="fqp-btn fqp-btn-secondary" href="#/analysis?section=pre_match">查看全部推荐</a>} />
       ) : <>
       <PageHeader

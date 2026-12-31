@@ -8,6 +8,7 @@
 Job 调度：每周日 04:00（错开高峰时段）
 
 使用方式：
+  python -m scripts.jobs.run_backtest --historical-scores  # 英超、英冠只读滚动拟合，无投注
   python -m scripts.jobs.run_backtest                  # 全量回测
   python -m scripts.jobs.run_backtest --model maher_poisson  # 单模型
   python -m scripts.jobs.run_backtest --dry-run              # 空跑
@@ -369,7 +370,22 @@ if __name__ == "__main__":
     p.add_argument("--model", help="单模型回测（模型名称）")
     p.add_argument("--sweep", action="store_true", help="参数扫描模式")
     p.add_argument("--dry-run", action="store_true", help="空跑模式")
+    p.add_argument(
+        "--historical-scores", action="store_true", help="只读历史比分训练和滚动预测，输出 JSON"
+    )
+    p.add_argument("--as-of", help="仅历史比分模式，带时区的 ISO 截止时间")
     args = p.parse_args()
 
-    result = run(model_name=args.model, sweep=args.sweep, dry_run=args.dry_run)
+    if args.historical_scores:
+        from datetime import datetime
+
+        from scripts.historical_backtest import run_historical
+
+        if args.model is not None or args.sweep or args.dry_run:
+            p.error("历史比分模拟不能与投注回放选项混用")
+        result = run_historical(datetime.fromisoformat(args.as_of) if args.as_of else None)
+    else:
+        if args.as_of is not None:
+            p.error("--as-of 仅用于 --historical-scores")
+        result = run(model_name=args.model, sweep=args.sweep, dry_run=args.dry_run)
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))

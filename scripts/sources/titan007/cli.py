@@ -270,33 +270,6 @@ def _select_match_ids(conn, args) -> list:
     return ids
 
 
-def _num(value):
-    try:
-        s = str(value).strip()
-        if s == "":
-            return None
-        return float(s)
-    except TypeError, ValueError:
-        return None
-
-
-def _vip_initial_latest(rows):
-    if not rows:
-        return None, None
-    latest = next(
-        (
-            r
-            for r in rows
-            if r.get("home") is not None
-            or (r.get("line") not in (None, ""))
-            or r.get("away") is not None
-        ),
-        rows[0],
-    )
-    initial = next((r for r in rows if "初" in str(r.get("status") or "")), None) or rows[-1]
-    return initial, latest
-
-
 def cmd_playertech(args) -> int:
     client = make_client(args)
     conn = store.connect(args.db)
@@ -485,19 +458,29 @@ def cmd_odds(args) -> int:
 
     ok = 0
     for i, mid in enumerate(ids, 1):
-        name_map = {}
         try:
-            if not args.no_1x2d:
+            if args.no_1x2d:
+                kickoff = odds_parser.odds_kickoff(conn, mid, {})
+            else:
                 text = client.get(
                     X1X2D_URL.format(match_id=mid),
                     referer=f"https://1x2.titan007.com/oddslist/{mid}.htm",
                 )
                 data = odds_parser.parse_1x2d(text)
+                kickoff = odds_parser.odds_kickoff(conn, mid, data["meta"])
+                by_company: dict[int, list[dict[str, Any]]] = {}
+                for h in data["history"]:
+                    company_id = int(h["company_id"])
+                    if not keep(company_id):
+                        continue
+                    by_company.setdefault(company_id, []).append(h)
                 rows = []
                 for c in data["companies"]:
                     if not keep(c["company_id"]):
                         continue
-                    name_map[c["company_id"]] = c.get("company_name_cn") or c.get("company_name")
+                    c = odds_parser.euro_snapshot(c, by_company.get(c["company_id"], []), kickoff)
+                    if not c:
+                        continue
                     rows.append(
                         {
                             **c,
@@ -510,20 +493,18 @@ def cmd_odds(args) -> int:
                             "updated_at": c.get("change_time"),
                         }
                     )
+                if not rows:
+                    raise ValueError("no usable pregame European odds")
                 store.save_odds(conn, rows)
-                by_company: dict[int, list[dict[str, Any]]] = {}
-                for h in data["history"]:
-                    company_id = int(h["company_id"])
-                    if not keep(company_id):
-                        continue
-                    by_company.setdefault(company_id, []).append(h)
                 for cid, hist in by_company.items():
                     store.save_odds_history(conn, mid, cid, "europe", "1x2d", hist)
                 print(
-                    f"[{i}/{len(ids)}] {mid}: 1x2d {len(rows)} 家公司, {len(data['history'])} 条变化"
+                    f"[{i}/{len(ids)}] {mid}: 1x2d {len(rows)} 家公司, "
+                    f"{sum(map(len, by_company.values()))} 条历史报价"
                 )
 
             if args.vip:
+                missing = []
                 for cid in companies:
                     for typ in types:
                         page = VIP_PAGES.get(typ)
@@ -531,9 +512,8 @@ def cmd_odds(args) -> int:
                             continue
                         url = VIP_CHANGE_URL.format(page=page, match_id=mid, company_id=cid)
                         html = client.get(url, referer="https://vip.titan007.com/")
+                        company = odds_parser.vip_company(html, mid, cid, page)
                         rows = odds_parser.parse_vip_change(html)
-                        if not rows:
-                            continue
                         odds_type = {
                             "1x2": "europe",
                             "handicap": "asian",
@@ -542,28 +522,15 @@ def cmd_odds(args) -> int:
                             "handicaphalf": "asian_half",
                             "overunderhalf": "overunder_half",
                         }[typ]
-                        initial, latest = _vip_initial_latest(rows)
-                        store.save_odds(
-                            conn,
-                            [
-                                {
-                                    "match_id": mid,
-                                    "company_id": cid,
-                                    "company_name": name_map.get(cid),
-                                    "odds_type": odds_type,
-                                    "source": "vip",
-                                    "initial_home": initial.get("home"),
-                                    "initial_line": _num(initial.get("line")),
-                                    "initial_away": initial.get("away"),
-                                    "live_home": latest.get("home"),
-                                    "live_line": _num(latest.get("line")),
-                                    "live_away": latest.get("away"),
-                                    "updated_at": latest.get("change_time"),
-                                }
-                            ],
-                        )
+                        snapshot = odds_parser.vip_snapshot(rows, kickoff, mid, cid, company, odds_type)
+                        if not snapshot:
+                            missing.append(f"{cid}/{typ}")
+                            continue
+                        store.save_odds(conn, [snapshot])
                         store.save_odds_history(conn, mid, cid, odds_type, "vip", rows)
                         print(f"[{i}/{len(ids)}] {mid}: vip {cid} {typ} {len(rows)} 条")
+                if missing:
+                    raise ValueError(f"missing pregame odds {missing}")
             ok += 1
             store.log(conn, "odds", str(mid), "ok", "")
         except AcquisitionStopped:
@@ -573,7 +540,7 @@ def cmd_odds(args) -> int:
             print(f"[{i}/{len(ids)}] {mid}: 失败 {exc}", file=sys.stderr)
             store.log(conn, "odds", str(mid), "error", str(exc))
     print(f"完成：成功 {ok}/{len(ids)}")
-    return 0
+    return int(ok != len(ids))
 
 
 def cmd_analysis(args) -> int:
@@ -674,6 +641,9 @@ def _sync_league(
         SUBLEAGUE_URL.format(league_id=league_id), referer="https://zq.titan007.com/"
     )
     sub_id = leagues_parser.parse_sub_league_id(sub_html)
+    if league_id == 37:
+        # 当前页面可能指向附加赛。以该赛季的常规赛文件为目录和积分榜来源。
+        sub_id = 87
     is_cup = not sub_id and bool(re.search(rf"/c{league_id}\.js", sub_html))
 
     if not season:
@@ -703,6 +673,23 @@ def _sync_league(
             raise RuntimeError("联赛 JS 无数据（链接可能已失效）")
         results = leagues_parser.normalize_results(data, season)
         standings = leagues_parser.normalize_standings(data)
+        if league_id == 37:
+            stages = {str(s[0]) for s in data["sub_leagues"] if isinstance(s, list) and s}
+            seen = {r["match_id"] for r in results}
+            for stage in (88, 90):
+                if str(stage) not in stages:
+                    continue
+                stage_url = LEAGUE_JS_URL.format(season=season, league_id=37, sub_id=stage)
+                playoff = leagues_parser.parse_league_js(
+                    client.get(stage_url, referer="https://zq.titan007.com/")
+                )
+                for row in leagues_parser.normalize_results(
+                    playoff, season, championship_stage=stage
+                ):
+                    if row["match_id"] in seen:
+                        raise ValueError("英冠常规赛或附加赛比赛 ID 重复")
+                    seen.add(row["match_id"])
+                    results.append(row)
 
     scorers: dict[str, list[dict[str, Any]]] = {}
     if include_scorers:

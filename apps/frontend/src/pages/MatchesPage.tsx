@@ -1,3 +1,4 @@
+import { kickoffValue } from '../features/command-center/activeMatches';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import PageHeader from '../shared/components/PageHeader';
 import Skeleton from '../shared/components/Skeleton';
@@ -8,7 +9,7 @@ import useReadOnlyResource from '../features/command-center/useReadOnlyResource'
 import { formatTime } from '../features/command-center/presentation';
 import { loadActiveMatches } from '../features/command-center/activeMatches';
 import type { MatchCatalogQuery } from '../core/types';
-import useMatchCenterState, { matchCenterHash } from './useMatchCenterState';
+import useMatchCenterState, { matchAnalysisHref, matchFilters } from './useMatchCenterState';
 import './MatchesPage.css';
 
 const PAGE_SIZE = 50;
@@ -18,7 +19,7 @@ export default function MatchesPage() {
   const { query, league, status, sort, page, selectedId, scope, historyDate, upcoming } = state;
   const request: MatchCatalogQuery = { limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE, q: query, league, status, sort, scope,
     ...(upcoming ? { upcoming_only: true } : {}),
-    selected_id: selectedId ?? undefined, ...(scope === 'history' ? { date_from: historyDate, date_to: historyDate } : {}) };
+    selected_id: selectedId ?? undefined, ...(scope === 'history' ? { date_from: historyDate, date_to: state.historyEnd || historyDate } : {}) };
   const requestKey = JSON.stringify(request);
   // Bind each response to its query; a slower earlier query must not replace it.
   const fetchMatches = useCallback(async () => ({ ...await loadActiveMatches(JSON.parse(requestKey)), requestKey }), [requestKey]);
@@ -59,7 +60,7 @@ export default function MatchesPage() {
   const targetExists = data?.selected_in_scope;
   const filteredActive = Boolean(query || league || status || upcoming || sort !== 'asc');
   function detailHref(id: number) {
-    const filters = matchCenterHash({ ...state, selectedId: null }).slice('#/matches'.length);
+    const filters = matchFilters(state);
     return `#/matches/${id}${filters}`;
   }
   function resetFilters() { update({ query: '', league: '', status: '', sort: 'asc', upcoming: false, page: 1, selectedId: null }); }
@@ -81,14 +82,20 @@ export default function MatchesPage() {
   return <div className="mc-page">
     <PageHeader
       title="比赛列表"
-      subtitle={scope === 'history' ? '按体彩业务日查赛果，跨夜比赛可能归在开球前一天。' : upcoming ? '只显示计划开球时间还没到的比赛，销售状态请看每场记录。' : '包括未来赛程和近48小时内尚未确认结束的比赛。'}
+      subtitle={scope === 'history' ? '按体彩业务日查赛果，结束日留空只查一天，跨夜比赛可能归在开球前一天。' : upcoming ? '只显示计划开球时间还没到的比赛，销售状态请看每场记录。' : '包括未来赛程和近48小时内尚未确认结束的比赛。'}
       actions={scope === 'history'
         ? <a className="fqp-btn fqp-btn-secondary" href="#/reports">查看复盘与报告</a>
         : <a className="fqp-btn fqp-btn-secondary" href="#/analysis?section=pre_match">查看今日预测</a>}
     />
+    <a className="cc-detail-link" href="#/">全日比赛 · 按体彩业务日查看预测与复盘</a>
     <section className="mc-toolbar cc-panel" aria-label="赛事筛选">
       <label>赛事范围<select aria-label="赛事范围" value={upcoming ? 'upcoming' : scope} onChange={event => update({ upcoming: event.target.value === 'upcoming', scope: event.target.value === 'history' ? 'history' : 'current', page: 1, selectedId: null })}><option value="current">当前赛程</option><option value="upcoming">只看未到开球时间</option><option value="history">历史档案 · 查赛果</option></select></label>
-      {scope === 'history' && <label>体彩业务日<input type="date" aria-label="体彩业务日" value={historyDate} onChange={event => { if (event.target.value) update({ historyDate: event.target.value, page: 1, selectedId: null }); }} /></label>}
+      {scope === 'history' && <label>体彩业务日<input type="date" aria-label="体彩业务日" value={historyDate} onChange={event => { if (event.target.value) update({ historyDate: event.target.value, historyEnd: state.historyEnd >= event.target.value ? state.historyEnd : '', page: 1, selectedId: null }); }} /></label>}
+      {scope === 'history' && <label>结束日（可选）<input type="date" min={historyDate} value={state.historyEnd}
+        onChange={event => {
+          const end = event.target.value;
+          if (!end || end >= historyDate) update({ historyEnd: end, page: 1, selectedId: null });
+        }} /></label>}
       <label>搜索赛事<input type="search" placeholder="球队、联赛、赛事 ID 或编号" value={query} onChange={event => update({ query: event.target.value, page: 1, selectedId: null })} /></label>
       <label>联赛<select aria-label="联赛" value={league} onChange={event => update({ league: event.target.value, page: 1, selectedId: null })}><option value="">全部联赛</option>{leagues.map(value => <option key={value} value={value}>{value}</option>)}</select></label>
       <details className="mc-options">
@@ -115,18 +122,18 @@ export default function MatchesPage() {
         {list.loading || (!data && !list.error) ? <Skeleton variant="card" height={100} count={5} /> : current.length ? <>
           <ul ref={rows} className="mc-rows" tabIndex={0} aria-label="赛事条目">{current.map(match => <li className={selected?.match_id === match.match_id ? 'is-selected' : ''} key={match.match_id}>
             <div className="mc-row-meta">
-              <strong>{match.match_num_str || `#${match.match_id}`}</strong><span>{match.league_name}</span><span>{formatTime(match.kickoff_time)}</span>
+              <strong>{match.match_num_str || `#${match.match_id}`}</strong><span>{match.league_name}</span><span>{scope === 'history' && match.kickoff_time.slice(0, 4) + '/'}{formatTime(match.kickoff_time)}</span>
               <span>{match.status_note || matchStatusLabel(match.match_status)}</span>
               {scope === 'current' && match.sale_status && <span>销售记录 · {matchSaleStatusLabel(match.sale_status)}</span>}
               {scope === 'history' && match.result_status && <span>{matchResultStatusLabel(match.result_status)}</span>}
             </div>
-            <div className="mc-teams"><TeamName name={match.home_team_name} /><span className="fqp-versus">VS</span><TeamName name={match.away_team_name} /></div>
-            <div className="mc-row-actions"><button type="button" aria-pressed={selected?.match_id === match.match_id} aria-label={`查看分析 ${match.match_num_str || `#${match.match_id}`} ${match.home_team_name} VS ${match.away_team_name}`} onClick={() => selectMatch(match.match_id)}>{selected?.match_id === match.match_id ? '当前分析' : '查看分析'}</button><a href={detailHref(match.match_id)} aria-label={`完整详情 ${match.match_num_str || `#${match.match_id}`}`}>完整详情</a>
-              {scope === 'current' && <a href={`#/analysis?section=pre_match&match=${match.match_id}`}>查本场推荐</a>}
+            <div className="mc-teams"><TeamName name={match.home_team_name} /><span className="fqp-versus">{scope === 'history' && match.ft_home != null && match.ft_away != null ? `${match.ft_home} : ${match.ft_away}` : 'VS'}</span><TeamName name={match.away_team_name} /></div>
+            <div className="mc-row-actions"><button type="button" aria-pressed={selected?.match_id === match.match_id} aria-label={`查看分析 ${match.match_num_str || `#${match.match_id}`} ${match.home_team_name} VS ${match.away_team_name}`} onClick={() => selectMatch(match.match_id)}>{selected?.match_id === match.match_id ? '当前分析' : '查看分析'}</button><a href={`#/war-room/${match.match_id}`}>作战室</a><a href={detailHref(match.match_id)} aria-label={`完整详情 ${match.match_num_str || `#${match.match_id}`}`}>完整详情</a>
+              <a href={matchAnalysisHref(match.match_id, state)}>{scope === 'history' || kickoffValue(match.kickoff_time) <= Date.now() ? '回看赛前记录' : '查本场推荐'}</a>
             </div>
           </li>)}</ul>
           <nav className="mc-pagination" aria-label="赛事分页"><button type="button" disabled={currentPage === 1} onClick={() => changePage(currentPage - 1)}>上一页</button><span>第 {currentPage} / {pages} 页</span><button type="button" disabled={currentPage === pages} onClick={() => changePage(currentPage + 1)}>下一页</button></nav>
-        </> : !list.error && <div className="mc-empty"><h2>{filteredActive ? '没有匹配的赛事' : scope === 'current' ? '暂无当前比赛' : '该业务日暂无历史档案'}</h2><p>{filteredActive ? '可修改搜索条件或重置筛选。' : '可切换查询范围或手动刷新。'}</p></div>}
+        </> : !list.error && <div className="mc-empty"><h2>{filteredActive ? '没有匹配的赛事' : scope === 'current' ? '暂无当前比赛' : '所选日期暂无历史档案'}</h2><p>{filteredActive ? '可修改搜索条件或重置筛选。' : '可切换查询范围或手动刷新。'}</p></div>}
       </section>
       {selected && <div className="mc-preview" ref={preview} tabIndex={-1}>
         <button className="mc-return" type="button" onClick={() => rows.current?.querySelector<HTMLButtonElement>('.is-selected button')?.focus()}>返回所选比赛</button>

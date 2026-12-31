@@ -67,6 +67,21 @@ def read_match_catalog(
     )
     direction = "DESC" if sort == "desc" else "ASC"
     search = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    # An EXISTS predicate avoids multiplying rows when a club has multiple aliases.
+    alias_filter = ""
+    if scope == "history" and search:
+        alias_filter = """OR EXISTS (
+            SELECT 1 FROM team_aliases a JOIN team_aliases b ON b.team_id=a.team_id
+            WHERE a.source_name='sporttery' AND a.is_verified
+              AND a.alias_name IN (BTRIM(scoped.home_team_name),BTRIM(scoped.away_team_name))
+              AND b.source_name='titan007' AND b.is_verified AND b.alias_name ILIKE %(q)s
+        )"""
+    score_fields = ""
+    if scope == "history":
+        score_fields = f""", CASE WHEN LOWER({RESULT_STATUS_SQL}) IN %(confirmed_results)s
+                                  THEN r.full_home_goals END AS ft_home,
+                             CASE WHEN LOWER({RESULT_STATUS_SQL}) IN %(confirmed_results)s
+                                  THEN r.full_away_goals END AS ft_away"""
     params = {
         **state_params,
         "since": since,
@@ -90,7 +105,7 @@ def read_match_catalog(
                        {SALE_STATUS_SQL} AS sale_status,
                        COALESCE(m.raw_json->>'matchNumStr',m.official_match_code) AS match_num_str,
                        {RESULT_STATUS_SQL} AS result_status,
-                       {MATCH_STATUS_NOTE_SQL} AS status_note
+                       {MATCH_STATUS_NOTE_SQL} AS status_note{score_fields}
                 FROM official_matches m
                 LEFT JOIN official_results r ON r.match_id=m.id
                 WHERE m.sport_type='football'
@@ -102,8 +117,8 @@ def read_match_catalog(
                 FROM scoped
                 WHERE (%(league)s='' OR league_name=%(league)s)
                   AND (%(status)s='' OR match_status=%(status)s)
-                  AND CONCAT_WS(' ',match_id,match_num_str,league_name,
-                                home_team_name,away_team_name) ILIKE %(q)s
+                  AND (CONCAT_WS(' ',match_id,match_num_str,league_name,
+                                home_team_name,away_team_name) ILIKE %(q)s {alias_filter})
                   AND (NOT %(upcoming_only)s OR kickoff_time > %(now)s)
             ), page_info AS (
                 SELECT COUNT(*) AS total,

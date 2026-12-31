@@ -35,3 +35,9 @@
 @media (max-width: 1200px) { .mc-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }.mc-toolbar > label:has(input[type=search]) { grid-column: 1 / -1; grid-row: 1; } }
 @media (max-width: 900px) { .mc-return { display: block; margin-bottom: 8px; }.mc-workbench { grid-template-columns: minmax(0, 1fr); }.mc-workbench .cc-evidence { grid-column: auto; } }
 @media (max-width: 480px) { .mc-row-actions { gap: 4px; }.mc-row-actions a { padding: 4px; }.mc-toolbar { gap: 8px; }.mc-pagination { gap: 8px; }.mc-fetch-status { align-items: start; } }
+
+@media (min-width: 1201px) {
+  .mc-toolbar:has(input[type=date]) { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
+  .mc-toolbar:has(input[type=date]) > label:has(input[type=search]) { grid-column: 1 / 3; }
+  .mc-toolbar:has(input[type=date]) > .mc-options:not([open]) { grid-row: 1; grid-column: 4; }
+}

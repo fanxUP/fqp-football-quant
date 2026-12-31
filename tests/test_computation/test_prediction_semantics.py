@@ -21,8 +21,13 @@ LEGACY_SCHEMA = "legacy-enriched/v1"
 def build_snapshot(forms, quotes=None):
     conn = MagicMock()
     cursor = conn.cursor.return_value.__enter__.return_value
-    cursor.fetchall.return_value = [(101, "home", "away", "league", datetime(2026, 10, 17, 20))]
+    cursor.fetchall.return_value = [
+        (101, "home", "away", "league", datetime(2026, 10, 17, 20), 10, 20, "1", "2")
+    ]
     with ExitStack() as stack:
+        stack.enter_context(
+            patch("scripts.jobs.run_feature_snapshot_build.populate_all", return_value={})
+        )
         stack.enter_context(
             patch.object(build, "get_db")
         ).return_value.__enter__.return_value = conn
@@ -39,7 +44,6 @@ def build_snapshot(forms, quotes=None):
                 side_effect=quotes if quotes is not None else [[(1,), (2,), (3,)]],
             )
         )
-        stack.enter_context(patch.object(build, "_resolve_team_id", side_effect=[10, 20]))
         stack.enter_context(patch.object(build, "compute_team_form", side_effect=forms))
         stack.enter_context(patch.object(build, "store_team_season_profile"))
         store = stack.enter_context(

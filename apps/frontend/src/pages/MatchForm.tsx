@@ -1,3 +1,4 @@
+import LeagueEvidence from '../shared/components/LeagueEvidence';
 import { api } from '../core/apiClient';
 import type { MatchDetailSections, MatchDetailFormEntry } from '../core/types';
 import Card from '../shared/components/Card';
@@ -60,7 +61,7 @@ export function useOverview(matchId: number) {
   });
 }
 
-function summarizeForm(data: MatchDetailSections['overview']) {
+export function summarizeForm(data: MatchDetailSections['overview']) {
   const start = formatMatchTime(data.match.kickoff_time);
   const valid = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
   const h = data.h2h;
@@ -84,10 +85,14 @@ function summarizeForm(data: MatchDetailSections['overview']) {
 export default function MatchForm({ data }: { data: ReturnType<typeof summarizeForm> }) {
   if (!data) return <p role="alert">近期战绩的时间、比分或场次异常，请刷新赛程、比分与战绩。</p>;
   return <Card title="两队最近表现如何？">
+    {data.h2h.scope === 'english_leagues' && <p className="be-note">
+      交锋和近况统计本场之前已入库的正式比赛，含英甲、杯赛和欧战。以球探为主，缺失赛果由已关联的体彩确认比分补充。
+    </p>}
     <div className="match-form">
       <TeamForm name={`主队 · ${data.match.home_team_name}`} stats={data.home} />
       <TeamForm name={`客队 · ${data.match.away_team_name}`} stats={data.away} />
     </div>
+    <LeagueEvidence value={data.h2h.analysis} />
     <p>{!data.meetings ? '交锋明细有异常，暂不展示交手记录。' : data.h2h.total_matches
       ? `双方交手 ${data.h2h.total_matches} 场，本场主队取得 ${data.h2h.home_wins} 胜 ${data.h2h.draws} 平 ${data.h2h.away_wins} 负。`
       : '暂无可核实的交锋记录。'}</p>

@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
+from scripts.closing_market import live_quote_sql
 from scripts.market_metric_validation import (
     PROBABILITY_SUM_TOLERANCE,
     finite_number,
@@ -374,6 +375,7 @@ class BacktestEngine:
                 JOIN official_matches source_m ON source_m.id = source_mp.match_id
                 JOIN model_versions source_mv ON source_mv.id = source_mp.model_version_id
                 WHERE source_mp.predict_time < source_m.kickoff_time
+                  AND source_mp.predict_time < source_m.sale_stop_time
                   AND source_mp.validation_status = 'valid'
                   AND (source_mp.play_type <> 'spf' OR source_mp.option_code IN ('3', '1', '0'))
                   AND COALESCE(
@@ -452,6 +454,7 @@ class BacktestEngine:
                      WHERE oos.match_id = mp.match_id
                        AND oos.play_type = mp.play_type
                        AND oos.snapshot_time <= mp.predict_time
+                       AND {live_quote_sql("oos", "mp")}
                        AND oos.option_code = {odds_option_sql("mp.play_type", "mp.option_code")}
                      ORDER BY oos.snapshot_time DESC, oos.id DESC
                      LIMIT 1), 0)
@@ -461,7 +464,7 @@ class BacktestEngine:
             JOIN official_matches m ON m.id = mp.match_id
             JOIN official_results r ON r.match_id = mp.match_id
             LEFT JOIN settled_spf_results spf ON spf.match_id = mp.match_id
-            {prediction_handicap_quote_join_sql("mp")}
+            {prediction_handicap_quote_join_sql("mp", strict=True)}
             WHERE {where_clause}
               AND r.result_status IN ('final', 'confirmed')
               AND (mp.play_type <> 'rqspf' OR COALESCE(bound_rq.handicap, legacy_rq.handicap) IS NOT NULL)

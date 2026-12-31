@@ -89,7 +89,7 @@ def store_match_sale_stop_time(conn: Any, match_id: int, match: dict) -> int:
         return max(0, int(cur.rowcount))
 
 
-def store_matches(conn: Any, matches: list[dict]) -> dict[str, Any]:
+def store_matches(conn: Any, matches: list[dict], *, commit: bool = True) -> dict[str, Any]:
     """Insert or update matches in official_matches.
 
     Each match dict must have:
@@ -97,7 +97,10 @@ def store_matches(conn: Any, matches: list[dict]) -> dict[str, Any]:
       home_team_name, away_team_name, kickoff_time
 
     Unique key: (business_date, official_match_code)
+    With commit=False the caller must roll back on any returned errors.
     """
+    if not commit and conn.autocommit:
+        raise ValueError("Caller-owned transaction required")
     inserted, updated = 0, 0
     errors: list[dict[str, Any]] = []
     valid_matches: list[dict] = []
@@ -222,7 +225,8 @@ def store_matches(conn: Any, matches: list[dict]) -> dict[str, Any]:
                     updated += 1
             except Exception as e:
                 errors.append({"match_code": m.get("official_match_code"), "error": str(e)})
-    conn.commit()
+    if commit:
+        conn.commit()
     return {"inserted": inserted, "updated": updated, "errors": errors}
 
 
@@ -396,7 +400,11 @@ def _result_observation(result: dict) -> tuple[FactStatus, dict | None]:
 
 
 def store_results(
-    conn: Any, results: list[dict], *, source_acquired_at: datetime | None = None
+    conn: Any,
+    results: list[dict],
+    *,
+    source_acquired_at: datetime | None = None,
+    commit: bool = True,
 ) -> dict[str, Any]:
     """Insert or update match results.
 
@@ -405,8 +413,11 @@ def store_results(
 
     Live official crawls pass a capture timestamp to atomically append the score
     to P104's point-in-time evidence store. Historical file imports omit it and
-    therefore never masquerade as a live observation.
+    therefore never masquerade as a live observation. Historical callers may
+    pass commit=False and must roll back the batch on any returned errors.
     """
+    if not commit and (source_acquired_at is not None or conn.autocommit):
+        raise ValueError("Caller-owned transaction requires historical results only")
     acquired = to_utc(source_acquired_at) if source_acquired_at is not None else None
     inserted, updated, errors = 0, 0, []
     stored_match_ids: set[int] = set()
@@ -534,7 +545,8 @@ def store_results(
                 """,
                 (settled_ids,),
             )
-    conn.commit()
+    if commit:
+        conn.commit()
     if acquired is not None and stored_match_ids:
         streams = [
             {

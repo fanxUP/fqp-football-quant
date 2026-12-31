@@ -1516,6 +1516,11 @@ def test_screening_archive_is_transactional_and_keeps_attempts(ticket_database, 
         for i, play in [(1, "rqspf"), (2, "spf")]
     ]
     monkeypatch.setattr(job, "load_actionable_predictions", lambda *_: rows)
+    # This transaction fixture supplies both fixtures via the stubbed prediction loader.
+    def no_additional_fixtures(_conn, _archive, included):
+        assert included == {1, 2}
+
+    monkeypatch.setattr(job, "archive_missing_predictions", no_additional_fixtures)
     assert not job._generate_daily_tickets(conn, 1, window)["tickets"]
     conn.rollback()
     assert client.get(url).json()["runs"] == []
@@ -1538,7 +1543,8 @@ def test_screening_archive_is_transactional_and_keeps_attempts(ticket_database, 
     assert client.get(url.replace("12-10", "12-11")).json()["check"] is None
 
 
-def test_screening_review_uses_only_archived_picks_and_final_results(ticket_database):
+@pytest.mark.parametrize("saved_key", ["pick", "valuePick"])
+def test_screening_review_uses_only_archived_picks_and_final_results(ticket_database, saved_key):
     from scripts.recommendation_checks import save_check
 
     conn, client = ticket_database
@@ -1547,7 +1553,7 @@ def test_screening_review_uses_only_archived_picks_and_final_results(ticket_data
         {
             "matchId": 1,
             "selected": False,
-            "pick": {"play_type": "rqspf", "option_code": "A", "handicap": -2},
+            saved_key: {"play_type": "rqspf", "option_code": "A", "handicap": -2},
         },
         {"matchId": 2, "selected": True, "pick": {"play_type": "spf", "option_code": "3"}},
         {"matchId": 3, "selected": False, "pick": {"play_type": "spf", "option_code": "0"}},
@@ -1672,3 +1678,24 @@ def test_daily_review_separates_purchases_real_and_agent_settlements(ticket_data
             "SELECT source_snapshot_json FROM report_generation_runs WHERE report_type='daily'"
         )
         assert cur.fetchone()[0]["dailyReview"]["settledStake"] == 12
+
+
+def test_focus_prefers_actual_decision_even_if_latest_run_is_empty(ticket_database):
+    conn, client = ticket_database
+    migration = Path(__file__).resolve().parents[2] / "sql/142_recommendation_checks.sql"
+    with conn.cursor() as cur:
+        cur.execute(migration.read_text())
+        cur.execute("""
+            INSERT INTO recommendation_checks(decision_date,checked_at,note,tickets,matches)
+            VALUES ('2019-12-31','2019-12-31 16:00+08','early',0,'[{"matchId":1}]'),
+                   ('2019-12-31','2019-12-31 17:00+08','later',0,'[]'),
+                   ('2020-01-01','2020-01-01 10:00+08','other',0,'[{"matchId":10}]')
+        """)
+    conn.commit()
+    check = client.get("/api/recommendations/candidates?match_id=1").json()["match_check"]
+    assert check["historical"] and check["date"] == "2019-12-31"
+    assert check["archives"] == [
+        {"day": "2019-12-31", "run": 1}, {"day": "2020-01-01", "run": None}
+    ]
+    history = client.get("/api/recommendations/checks?day=2019-12-31&check_id=1").json()
+    assert len(history["runs"]) == 2 and history["check"]["matches"] == [{"matchId": 1}]

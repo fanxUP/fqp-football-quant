@@ -11,6 +11,8 @@ from difflib import SequenceMatcher
 from typing import Any
 from urllib.parse import urlencode
 
+from . import fixture_links
+
 LOTTERY_API = "https://webapi.sporttery.cn/gateway/uniform/football/getUniformMatchResultV1.qry"
 REFERER = "https://www.lottery.gov.cn/jc/zqsgkj/"
 
@@ -64,7 +66,26 @@ def sync_lottery(conn, client, start: str, end: str) -> dict[str, int]:
         rows = value.get("matchResult") or []
         now = datetime.now().isoformat(timespec="seconds")
         for r in rows:
+            matches += 1
             hs, aws = _score(r.get("sectionsNo999"))
+            if _int(r.get("leagueId")) in fixture_links.LEAGUES:
+                # An older Close snapshot must not erase a settled match.
+                if fixture_links.is_void_official_result(r):
+                    hs = aws = None
+                elif (
+                    r.get("poolStatus") not in ("Payout", "", None)
+                    or hs is None
+                    or aws is None
+                    or None in _score(r.get("sectionsNo1"))
+                ):
+                    prior = conn.execute(
+                        """SELECT 1 FROM lottery_matches WHERE lottery_match_id=?
+                           AND home_score IS NOT NULL AND away_score IS NOT NULL
+                           AND COALESCE(pool_status,'') IN ('Payout','')""",
+                        (_int(r.get("matchId")),),
+                    ).fetchone()
+                    if prior:
+                        continue
             conn.execute(
                 """INSERT INTO lottery_matches
                    (lottery_match_id,match_date,match_num,league_id,league_name,
@@ -109,7 +130,6 @@ def sync_lottery(conn, client, start: str, end: str) -> dict[str, int]:
                     now,
                 ),
             )
-            matches += 1
             for tid, name, full in (
                 (_int(r.get("homeTeamId")), r.get("homeTeam"), r.get("allHomeTeam")),
                 (_int(r.get("awayTeamId")), r.get("awayTeam"), r.get("allAwayTeam")),
@@ -205,7 +225,17 @@ def map_teams(conn) -> dict[str, int]:
         titan_id = aliases.get(norm) or aliases.get(name_norm)
         method, confidence, status = None, None, None
         titan_name = None
-        if titan_id:
+        reviewed = fixture_links.clubs().get(team["lottery_team_id"])
+        if reviewed and fixture_links.league_for_name(team["league_name"]):
+            name = team["full_name"] or team["name"]
+            if reviewed.lottery_name != name or (titan_id and titan_id != reviewed.titan_id):
+                titan_id, status = None, "ambiguous"
+            else:
+                titan_id = reviewed.titan_id
+                titan_name = id_to_name.get(titan_id, reviewed.titan_names[0])
+                method = "exact" if name in reviewed.titan_names else "alias"
+                confidence, status = 1.0, "mapped"
+        elif titan_id:
             titan_name = id_to_name.get(titan_id)
             method, confidence, status = "manual", 1.0, "mapped"
         else:
@@ -311,10 +341,21 @@ def link_matches(conn, start: str, end: str) -> dict[str, int]:
            WHERE match_date BETWEEN ? AND ? ORDER BY match_date""",
         (start, end),
     ).fetchall()
+    checked = fixture_links.resolve(conn)
     for row in rows:
+        if row["lottery_match_id"] in checked:
+            titan_id, reason = checked[row["lottery_match_id"]]
+            conn.execute(
+                "UPDATE lottery_matches SET titan_match_id=?, link_type=? WHERE lottery_match_id=?",
+                (titan_id, reason if titan_id else None, row["lottery_match_id"]),
+            )
+            stats[reason] = stats.get(reason, 0) + 1
+            if titan_id is None:
+                stats["unlinked"] += 1
+            continue
         titan_id, link_type = None, None
         found = conn.execute(
-            """SELECT match_id FROM matches WHERE lottery_jc=?
+            """SELECT match_id FROM matches WHERE lottery_jc=? AND COALESCE(league_id,0) NOT IN (36,37)
                AND match_date BETWEEN date(?, '-1 day') AND date(?, '+1 day')
                LIMIT 1""",
             (row["match_num"], row["match_date"], row["match_date"]),
@@ -327,6 +368,7 @@ def link_matches(conn, start: str, end: str) -> dict[str, int]:
             found = conn.execute(
                 """SELECT match_id FROM matches
                    WHERE home_id=? AND away_id=?
+                     AND COALESCE(league_id,0) NOT IN (36,37)
                      AND match_date BETWEEN date(?, '-1 day') AND date(?, '+1 day')
                    LIMIT 1""",
                 (home_id, away_id, row["match_date"], row["match_date"]),
@@ -340,7 +382,8 @@ def link_matches(conn, start: str, end: str) -> dict[str, int]:
             other_norm = normalize_name(other)
             for cand in conn.execute(
                 f"""SELECT match_id, home_name, away_name, home_id, away_id FROM matches
-                    WHERE {column}=? AND match_date BETWEEN date(?, '-1 day') AND date(?, '+1 day')""",
+                    WHERE {column}=? AND COALESCE(league_id,0) NOT IN (36,37)
+                      AND match_date BETWEEN date(?, '-1 day') AND date(?, '+1 day')""",
                 (base_id, row["match_date"], row["match_date"]),
             ):
                 cand_name = cand["away_name"] if home_id else cand["home_name"]
@@ -356,7 +399,8 @@ def link_matches(conn, start: str, end: str) -> dict[str, int]:
             )
             for cand in conn.execute(
                 """SELECT match_id, home_name, away_name FROM matches
-                   WHERE match_date BETWEEN date(?, '-1 day') AND date(?, '+1 day')""",
+                   WHERE COALESCE(league_id,0) NOT IN (36,37)
+                     AND match_date BETWEEN date(?, '-1 day') AND date(?, '+1 day')""",
                 (row["match_date"], row["match_date"]),
             ):
                 if (

@@ -1,11 +1,11 @@
 .events-view-switch, .lc-tabs, .lc-scope { display: flex; flex-wrap: wrap; gap: 8px; }
 .events-view-switch { margin-bottom: 20px; }
 .lc-page { min-width: 0; }
-.lc-page :is(button, select), .events-view-switch button { font: inherit; font-size: 13px; min-height: 44px; padding: 8px 12px; border: 1px solid var(--fqp-border); border-radius: 6px; background: var(--fqp-panel-2); color: var(--fqp-text); }
+.lc-page :is(button, select, input[type="datetime-local"]), .events-view-switch button { font: inherit; font-size: 13px; min-height: 44px; padding: 8px 12px; border: 1px solid var(--fqp-border); border-radius: 6px; background: var(--fqp-panel-2); color: var(--fqp-text); }
 .lc-page button, .events-view-switch button { cursor: pointer; }
 .lc-page button:disabled, .lc-page select:disabled { cursor: default; opacity: .6; }
 .lc-page button:not(:disabled):hover, .lc-page button[aria-pressed='true'], .events-view-switch button:hover, .events-view-switch button[aria-pressed='true'] { background: var(--fqp-accent-muted); border-color: var(--fqp-accent); }
-.lc-page :is(button, select, a, [tabindex]):focus-visible, .events-view-switch button:focus-visible { outline: 2px solid var(--fqp-accent-strong); outline-offset: 3px; }
+.lc-page :is(button, select, input, a, [tabindex]):focus-visible, .events-view-switch button:focus-visible { outline: 2px solid var(--fqp-accent-strong); outline-offset: 3px; }
 .lc-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto; align-items: end; gap: 16px; margin-bottom: 20px; }
 .lc-page label { display: flex; flex-direction: column; gap: 8px; color: var(--fqp-text-muted); font-size: 13px; min-width: 0; }
 .lc-page select { width: 100%; min-width: 0; }

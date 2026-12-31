@@ -1,3 +1,6 @@
+import FixtureReport, { Summary } from '../features/command-center/FixtureReport';
+import { matchFilters } from './useMatchCenterState';
+import { predictionBatch, PredictionComparison, modelReading } from './MatchContext';
 import SelectionArchive from './SelectionArchive';
 import { completenessIssue, recommendationReading } from './recommendationEvidence';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -164,6 +167,18 @@ export function buildRecommendationInsightSummary(recommendations: LiveRecommend
   return { strongSignals: topMatches(strongSignals), conflictSignals: topMatches(conflictSignals) };
 }
 
+function HistoricalForecast({ matchId, kickoff }: {matchId:number; kickoff:string}) {
+  const resource = useReadOnlyResource(async () => {
+    const result = await api.predictions({match_id:matchId, limit:200, include_summary:false});
+    if (result.predictions.some(row => row.match_id !== matchId)) throw new Error('场次不一致');
+    return predictionBatch(result.predictions, kickoff);
+  }, 60_000, false, String(matchId));
+  if (resource.error) return <p role="alert">赛前存档读取失败。<button onClick={() => void resource.refresh()}>重试</button></p>;
+  if (!resource.data) return <p role="status">正在读取赛前存档…</p>;
+  return <><p>{modelReading(resource.data)}</p>
+    {resource.data.latest && <PredictionComparison analysis={resource.data} confirmed={false}/>}</>;
+}
+
 export default function RecommendationsPage({ embedded = false, focusId, onMatchSelect }: RecommendationsPageProps) {
   const previous = useRef<{ recommendations: LiveRecommendation[]; baseline: boolean; evidenceAt: number } | null>(null);
   const fetchRecommendations = useCallback(async () => {
@@ -188,7 +203,6 @@ export default function RecommendationsPage({ embedded = false, focusId, onMatch
     previous.current = evidence;
     return { ...evidence, salesWindow: response.sales_window ?? null, retained };
   }, []);
-  const recResource = useReadOnlyResource(fetchRecommendations);
   const [metrics, setMetrics] = useState(false);
   const candidateResource = useReadOnlyResource(async () => {
     const data = await api.recommendationCandidates(focusId || undefined);
@@ -213,6 +227,13 @@ export default function RecommendationsPage({ embedded = false, focusId, onMatch
     }
     return data;
   }, 60_000, true, String(focusId ?? 'all'));
+  const focused = candidateResource.data?.match_check;
+  const skipLive = Boolean(focusId && !candidateResource.error &&
+    (focused?.match_id === focusId ? focused.historical : !previous.current));
+  const recResource = useReadOnlyResource(async () => {
+    if (!skipLive) return fetchRecommendations();
+    return { recommendations: [], baseline: false, evidenceAt: Date.now(), salesWindow: null, retained: false };
+  }, 30_000, !skipLive, skipLive ? 'archive' : 'live');
   const todayTickets = candidateResource.error ? null : candidateResource.data?.ticket_state;
   const collectionAlerts = candidateResource.error ? [] : (candidateResource.data?.collection_issues ?? []).filter(issue => issue.alert);
   const liveRecs = recResource.data?.recommendations ?? [];
@@ -416,37 +437,44 @@ export default function RecommendationsPage({ embedded = false, focusId, onMatch
     const check = !candidateResource.error && result?.match_id === focusId ? result : null;
     const state = candidateResource.data?.ticket_state;
     return <div className="be-page">
-      <Card title={first ? `${first.home_team} VS ${first.away_team}` : `比赛 #${focusId}`}>
+      <Card title={check?.home && check.away ? `${check.home} VS ${check.away}` : first ? `${first.home_team} VS ${first.away_team}` : `比赛 #${focusId}`}>
         <div className="be-status">
-          <a href={`#/matches/${focusId}`}>查看比赛详情</a>
-          <button type="button" onClick={() => { void recResource.refresh(); void candidateResource.refresh(); }}>刷新预测</button>
+          <a href={'#/war-room/'+focusId}>进入作战室</a>
+          <a href={`#/matches/${focusId}${matchFilters()}`}>查看比赛详情</a>
+          {!check?.historical && <button type="button" onClick={() => { void recResource.refresh(); void candidateResource.refresh(); }}>刷新预测</button>}
         </div>
+        <Summary key={'summary-'+focusId} id={focusId} />
+        <FixtureReport key={focusId} id={focusId} />
         <section className="match-selection" aria-label="本场筛选结果">
           {check ? <>
-            <strong>{check.included > 0 ? `今天有 ${check.included} 张 AI 模拟推荐票选了本场`
+            <strong>{check.historical ? `当日正式模拟票 ${check.total} 张 · 包含本场 ${check.included} 张` : check.included > 0 ? `今天有 ${check.included} 张 AI 模拟推荐票选了本场`
               : check.total ? `今天的 ${check.total} 张 AI 模拟推荐票都没选本场` : '今天还没查到 AI 模拟推荐票'}</strong>
-            <p>{check.date}（北京） · 只统计正式推荐，排除训练观察票。</p>
+            <p>{check.business && check.business !== check.date && `业务日 ${check.business} · `}{check.date}（北京） · 只统计正式推荐，排除训练观察票。</p>
             {!check.total && state?.date === check.date && state.reason && state.reason !== check.current &&
               <p>当天进度：{state.reason}</p>}
-            <p><b>按现在的条件看</b>　{check.current}</p>
+            {!check.historical && <><p><b>按现在的条件看</b>　{check.current}</p>
             <details>
               <summary>为什么现在的结果可能和票单不同？</summary>
               <p>赔率、在售玩法和预测会变化。这里用最新数据重新检查，不会修改票单。当时的原因以存档为准。</p>
               <p>只选单关。每种玩法先看模型认为最可能的结果，仅保留预计回报率大于零的方向。每场只选一个方向，每场模拟 2 元，每天最多 5 场，也可能不出票。按预计回报率从高到低排序，相同时优先概率高的选项。</p>
-            </details>
-            <SelectionArchive key={focusId} day={check.date} matchId={focusId} />
+            </details></>}
+            <SelectionArchive archives={check.archives} key={focusId + '/' + check.date} day={check.date} matchId={focusId} />
           </> : candidateResource.error ? <p role="alert">暂时无法核对本场是否入选，请刷新预测。</p>
-            : <p role="status">正在核对今天的模拟推荐票…</p>}
+            : <p role="status">正在核对本场的模拟推荐票…</p>}
         </section>
+        {!check && !candidateResource.error ? null : check?.historical ? check.kickoff
+          ? <HistoricalForecast key={focusId} matchId={focusId} kickoff={check.kickoff}/>
+          : <p>开赛时间待核，暂无法区分赛前预测。</p>
+          : <>
         {loading && <p role="status">正在查找本场推荐…</p>}
         {recResource.error && <p role="alert" className="be-error">读取推荐失败，请刷新预测。</p>}
         {reviewOnly && first && <p className="be-error">{reviewOnly}</p>}
         {!first && recResource.data && !recResource.error && <p role="status">
           {salesWindow?.is_open === false ? '当前休市。' : ''}
-          当前读取的 {liveRecs.length} 条记录中未找到本场推荐（最多读取 500 条）。此列表只展示预测，是否入选请看上方票单。
-        </p>}
+          当前读取的 {liveRecs.length} 条记录中未找到本场推荐（最多读取 500 条）。未入选仍可查看上方独立判断和单场报告。
+        </p>}</>}
       </Card>
-      {groupedRows.map(row => row.type === 'grouped' && <Card key={row.key}
+      {!skipLive && groupedRows.map(row => row.type === 'grouped' && <Card key={row.key}
         title={`${row.play_type_name} · ${modelNameLabel(row.options[0].model_name)}`}
         subtitle={`预测时间（北京） ${formatMatchTime(row.options[0].predict_time)}`}>
         {row.options.map(option => <p key={option.prediction_id}>
@@ -470,6 +498,7 @@ export default function RecommendationsPage({ embedded = false, focusId, onMatch
       )}
 
       <Card className="prediction-state">
+        <a href="#/">全日比赛 · 含未入选预测与复盘</a>
         {todayTickets && (
           <div role="status">
             <strong>今日模拟票 {todayTickets.total} 张</strong>
@@ -849,9 +878,24 @@ export default function RecommendationsPage({ embedded = false, focusId, onMatch
           </span>
           <button type="button" onClick={() => void candidateResource.refresh()}>刷新候选</button>
         </div>
+        {!candidateResource.error && !!candidateResource.data?.value_candidates?.length && (
+          <details className="metric-guide" open>
+            <summary>价值候选池（共 {candidateResource.data.value_total} 场，展示 {candidateResource.data.value_candidates.length} 场）</summary>
+            <p>每场展示预计回报率最高的正期望首选。单关资格按玩法判断，入池不代表已出票。</p>
+            {candidateResource.data.value_candidates.map(item => (
+              <p key={item.match_id}>
+                <b>{item.home_team} vs {item.away_team}</b> · {playTypeLabel(item.play_type)}
+                {item.handicap != null && item.play_type === 'rqspf' && ` (${item.handicap})`}
+                {' · '}{optionLabel(item.play_type, item.option_code)} · 模型 {(item.model_probability * 100).toFixed(1)}%
+                {' · '}赔率 {item.sp_value.toFixed(2)} · 预计回报率 +{(item.ev * 100).toFixed(1)}%
+                {' · '}{item.single_allowed ? '可参与单关筛选' : '该玩法无单关资格，仅保留观察，不自动串关'}
+              </p>
+            ))}
+          </details>
+        )}
         {!candidateResource.error && !!candidateResource.data?.candidates.length && (
           <details className="metric-guide">
-            <summary>查看候选比赛与官方赔率（{candidateResource.data.candidates.length} 场）</summary>
+            <summary>查看单关候选比赛与官方赔率（{candidateResource.data.candidates.length} 场）</summary>
           <div role="region" aria-label="赛前推荐候选列表" tabIndex={0} style={{ maxHeight: 320, overflow: 'auto' }}>
             <table className="fqp-table">
               <thead><tr><th>比赛</th><th>预测方向</th><th>模型概率</th><th>当前官方赔率</th></tr></thead>

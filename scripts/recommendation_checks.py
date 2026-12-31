@@ -74,6 +74,9 @@ def read_checks(conn: Any, day: date, check_id: int | None) -> dict:
             )
             row = cur.fetchone()
             if row:
+                for match in row[2]:
+                    if not match.get("pick") and match.get("valuePick"):
+                        match["pick"] = match["valuePick"]
                 picks = [m for m in row[2] if m.get("pick")]
                 results = _load_results(conn, [m["matchId"] for m in picks])
                 for match in picks:
@@ -87,7 +90,7 @@ _REASONS = {
     "odds": "官方赔率未通过检查",
     "quality": "资料评分缺失或太低",
     "single": "玩法不支持单关",
-    "ev": "单关首选没有正期望",
+    "ev": "首选没有正期望",
     "priority": "优先选了能单独选择的比赛",
     "permission": "没有允许的投注方式",
     "partner": "没有其他比赛可以组合",
@@ -137,7 +140,7 @@ def read_screening_summary(conn: Any, end: date, days: int) -> dict:
         rows = [r[0] for r in cur.fetchall()]
     rejected = [r for r in rows if not r["selected"]]
     summary["selected"] = len(rows) - len(rejected)
-    match_ids = {r["matchId"] for r in rejected if r.get("pick")}
+    match_ids = {r["matchId"] for r in rejected if r.get("pick") or r.get("valuePick")}
     results = _load_results(conn, list(match_ids))
     groups: dict[str, dict] = {}
     for row in rejected:
@@ -154,9 +157,45 @@ def read_screening_summary(conn: Any, end: date, days: int) -> dict:
                 "noPick": 0,
             },
         )
-        status = (
-            _review(row["matchId"], row["pick"], results)["status"] if row.get("pick") else "noPick"
-        )
+        pick = row.get("pick") or row.get("valuePick")
+        status = _review(row["matchId"], pick, results)["status"] if pick else "noPick"
         group[status] += 1
     summary["groups"] = sorted(groups.values(), key=lambda g: (-g["hit"], -g["miss"], g["reason"]))
     return summary
+
+
+def match_archive_context(conn, match_id, now):
+    """Prefer actual screening days, falling back to the official business day."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT business_date, home_team_name, away_team_name,
+                      kickoff_time <= %s OR lower(match_status) IN ('settled','finished'), kickoff_time
+               FROM official_matches WHERE id=%s""",
+            (now.replace(tzinfo=None), match_id),
+        )
+        match = cur.fetchone()
+        if not match:
+            return None
+        business, home, away, started, kickoff = match
+        days = {}
+        if checks_available(conn):
+            cur.execute(
+                """SELECT decision_date, max(id) FROM recommendation_checks
+                   WHERE matches @> %s::jsonb GROUP BY decision_date ORDER BY decision_date DESC""",
+                (Json([{"matchId": match_id}]),),
+            )
+            days.update(cur.fetchall())
+        from scripts.betting_ledger import recommendation_ticket_days
+
+        for d in recommendation_ticket_days(conn, match_id):
+            days.setdefault(d, None)
+        days.setdefault(business, None)
+        day = next(iter(days))
+        return day, {
+            "home": home,
+            "away": away,
+            "historical": bool(started or day < now.date()),
+            "business": business.isoformat(),
+            "kickoff": kickoff.isoformat() if kickoff else None,
+            "archives": [{"day": d.isoformat(), "run": run} for d, run in days.items()],
+        }

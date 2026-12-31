@@ -64,3 +64,20 @@ def store_verified_alias(cur: Any, team_id: int, source: str, name: str) -> tupl
     )
     row = cur.fetchone()
     return (1, 0) if row and row[1] else (0, int(bool(row)))
+
+
+def official_alias_condition(side: str, alias: str) -> str:
+    """SQL for official_matches m. Invalid or unknown supplied IDs never fall back."""
+    if side not in ("home", "away") or alias not in ("t1", "t2", "a"):
+        raise ValueError("invalid team join")
+    key = f"NULLIF(BTRIM(m.raw_json->>'{side}TeamId'), '')"
+    return f"""(({key} IS NOT NULL AND {key} ~ '^[1-9][0-9]*$'
+                 AND {alias}.source_name='sporttery_id' AND {alias}.alias_name={key})
+              OR ({key} IS NULL AND {alias}.source_name='sporttery'
+                 AND {alias}.alias_name=BTRIM(m.{side}_team_name)))"""
+
+
+OFFICIAL_TEAM_JOINS = f"""
+LEFT JOIN team_aliases t1 ON {official_alias_condition("home", "t1")}
+LEFT JOIN team_aliases t2 ON {official_alias_condition("away", "t2")}
+"""

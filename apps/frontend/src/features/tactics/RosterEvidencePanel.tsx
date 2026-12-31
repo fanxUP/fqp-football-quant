@@ -67,7 +67,7 @@ function positionName(position?: string | null) {
   return band ? { GK: '门将', DF: '后卫', MF: '中场', FW: '前锋' }[band] : position?.trim() || '位置未知';
 }
 
-function lineupEvidence(lineup: MatchDetailLineup, matchId: number, team: MatchDetailTeam) {
+export function lineupEvidence(lineup: MatchDetailLineup, matchId: number, team: MatchDetailTeam) {
   return lineup.lineup_type === 'confirmed' && lineup.players.filter(p => p.is_starting).length === 11 &&
     !!lineup.source?.trim() && hasTime(lineup.snapshot_time) && positive(lineup.snapshot_id) &&
     lineup.match_id === matchId && positive(team.id) && lineup.team_id === team.id;

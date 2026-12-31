@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from threading import Lock
+from time import monotonic
 
 from fastapi import APIRouter, Query
 
@@ -161,3 +163,26 @@ def get_backup_status(days: int = Query(30)):
         "latest_backup": latest,
         "passes_stage8": is_latest_backup_healthy(latest),
     }
+
+
+_progress_lock = Lock()
+_progress_cache: tuple[float, dict] | None = None
+
+
+@router.get("/api/ops/english-backfill")
+def english_backfill():
+    from apps.backend.src.services.english_progress import snapshot
+
+    global _progress_cache
+    # Multiple open dashboards share a short sample. Never lock the worker or its DB.
+    with _progress_lock:
+        if _progress_cache and monotonic() < _progress_cache[0]:
+            return _progress_cache[1]
+        with get_db() as conn:
+            from apps.backend.src.services.detail_progress import snapshot_details
+
+            result = snapshot(conn)
+            result["details"] = snapshot_details(conn)
+        if result["available"]:
+            _progress_cache = (monotonic() + 15, result)
+        return result

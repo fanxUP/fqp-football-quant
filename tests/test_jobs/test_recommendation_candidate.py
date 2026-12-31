@@ -156,7 +156,16 @@ def test_daily_pool_preserves_a_playable_single_when_highest_ev_is_pass_only(
     ]
     monkeypatch.setattr(recommendation, "load_actionable_predictions", lambda *_: predictions)
 
-    pool = recommendation.load_recommendation_candidates(conn)
+    predictions[-1] = (*predictions[-1][:17], "fixture_independent", None)
+    receipt = {}
+    pool = recommendation.load_recommendation_candidates(conn, read_receipt=receipt)
+    assert receipt == {
+        "prediction_rows": len(predictions),
+        "independent_rows": 1,
+        "independent_match_ids": [7],
+        "value_candidate_ids": [7],
+        "single_blocked_candidate_ids": [],
+    }
     assert [item["play_type"] for item in pool.candidates] == ["spf"]
     tickets = _build_virtual_recommendation_tickets(pool)
     assert tickets and all(ticket["ticket"]["pass_type"] == "single" for ticket in tickets)
@@ -294,8 +303,16 @@ def test_match_check_explains_ranking_and_permissions_without_changing_pool(mock
     cur.fetchall.return_value = [
         (i, "spf", i <= 6, {"_pool": {"allUp": i == 7}}) for i in range(1, 10)
     ]
+    monkeypatch.setattr(recommendation, "archive_missing_predictions", lambda *_: None)
     load = recommendation.load_recommendation_candidates
-    original = load(conn)
+    receipt = {}
+    saved = {}
+    original = load(conn, read_receipt=receipt, archive=saved)
+    assert 7 in receipt["value_candidate_ids"]
+    assert not saved[7]["valuePick"]["single_allowed"] and not saved[7].get("pick")
+    assert any(x["match_id"] == 7 for x in original.value_candidates)
+    assert all(x["match_id"] != 7 for x in original.candidates)
+    assert receipt["single_blocked_candidate_ids"] == [7]
     for match_id, reason in [
         (1, "会选中本场"),
         (6, "排在名额之外"),
@@ -319,3 +336,42 @@ def test_match_check_explains_ranking_and_permissions_without_changing_pool(mock
         assert pool.status == "insufficient_conditions" and not pool.candidates
         assert archive[1]["reasonCode"] == "ev"
         assert archive[1]["reason"] == pool.match_check
+    cur.fetchall.return_value = [(1, "spf", False)]
+    archive = {}
+    pool = load(conn, explain_match_id=1, read_receipt=receipt, archive=archive)
+    assert archive[1]["reasonCode"] == "ev"
+    assert "即使允许单关" in pool.match_check
+    assert receipt["single_blocked_candidate_ids"] == []
+    assert not pool.candidates
+
+
+def test_archived_exclusions_use_only_observed_inputs():
+    from scripts.recommendation_prediction_loader import missing_reason
+
+    for opened, quoted, sources, early, code in [
+        (False, False, None, False, "closed"),
+        (True, False, ["baseline"], False, "odds"),
+        (True, True, None, True, "early"),
+        (True, True, [], False, "missing"),
+        (True, True, ["baseline"], False, "baseline"),
+        (True, True, ["baseline", "derived"], False, "non_independent"),
+        (True, True, ["independent"], False, "ineligible"),
+        (True, True, ["unknown"], False, "unknown"),
+    ]:
+        assert missing_reason(opened, quoted, sources, early)[0] == code
+
+
+def test_live_and_saved_explanations_agree_without_changing_pool(monkeypatch):
+    monkeypatch.setattr(recommendation, "load_actionable_predictions", lambda *_: [])
+    monkeypatch.setattr(recommendation, "has_sellable_recommendation_markets", lambda *_: True)
+
+    def capture(conn, archive, included):
+        archive[20] = {"reason": "仅有市场基线，没有独立判断。"}
+
+    monkeypatch.setattr(recommendation, "archive_missing_predictions", capture)
+    archive = {}
+    saved = recommendation.load_recommendation_candidates(None, archive=archive)
+    live = recommendation.load_recommendation_candidates(None, explain_match_id=20)
+    assert live.match_check == archive[20]["reason"]
+    assert live.status == saved.status == "waiting_prediction"
+    assert not live.candidates and not saved.candidates

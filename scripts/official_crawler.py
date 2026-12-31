@@ -729,7 +729,8 @@ def _pending_result_backfill_dates(before_date: str) -> list[str]:
                     )
               )
               AND (
-                  EXISTS (
+                  m.league_name IN ('英格兰超级联赛','英格兰冠军联赛')
+                  OR EXISTS (
                       SELECT 1
                       FROM simulation_ticket_items item
                       JOIN simulation_tickets ticket ON ticket.id = item.ticket_id
@@ -834,6 +835,115 @@ def crawl_official_results(begin_date: str, end_date: str) -> dict[str, Any]:
     return combined
 
 
+def resolve_english_result(conn, client, result):
+    """Resolve by Sporttery ID. A reissued ticket needs its own verified head."""
+    from scripts.official_history_importer import derive_business_date_from_match_date
+    from scripts.sources.titan007.fixture_links import LEAGUES, NAMES, clubs
+
+    raw = result["raw_json"]
+    sid = str(raw.get("matchId") or "")
+    lid = LEAGUES.get(int(raw["leagueId"]))
+    code = raw.get("matchNumStr")
+    day = raw.get("matchDate")
+    league = raw.get("leagueName")
+    if not (sid.isdecimal() and code and day and lid and league in NAMES[lid]):
+        return None
+    business = derive_business_date_from_match_date(day, code)
+    if not business:
+        return None
+    if result["result_status"] == "confirmed" and (
+        raw.get("poolStatus") not in ("Payout", "", None)
+        or any(
+            result[key] is None
+            for key in ("half_home_goals", "half_away_goals", "full_home_goals", "full_away_goals")
+        )
+    ):
+        return None
+    names = (
+        raw.get("allHomeTeam") or raw.get("homeTeam"),
+        raw.get("allAwayTeam") or raw.get("awayTeam"),
+    )
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT m.id,m.official_match_code,m.league_name,m.home_team_name,
+                      m.away_team_name,m.kickoff_time::date,r.result_status
+                 FROM official_matches m LEFT JOIN official_results r ON r.match_id=m.id
+                WHERE m.source_match_id=%s FOR UPDATE OF m""",
+            (sid,),
+        )
+        rows = cur.fetchall()
+        if rows:
+            if len(rows) != 1:
+                return None
+            pk, ticket, competition, home, away, date, prior = rows[0]
+            if (ticket, competition, home, away, str(date)) != (code, league, *names, day):
+                return None
+            if prior in ("confirmed", "void") and result["result_status"] not in (
+                "confirmed",
+                "void",
+            ):
+                return None
+            return pk
+
+        if result["result_status"] != "confirmed":
+            return None
+        ids = tuple(str(raw.get(side + "TeamId")) for side in ("home", "away"))
+        if ids[0] == ids[1]:
+            return None
+        for key, name in zip(ids, names, strict=True):
+            club = clubs().get(int(key)) if key.isdecimal() else None
+            if not club or name != club.lottery_name:
+                return None
+        cur.execute(
+            "SELECT 1 FROM official_matches WHERE business_date=%s AND official_match_code=%s",
+            (business, code),
+        )
+        if cur.fetchone():
+            return None
+        head = client.get_match_head(sid).get("value") or {}
+        fields = (
+            "sportteryMatchId",
+            "sportteryTournamentId",
+            "sportteryHomeTeamId",
+            "sportteryAwayTeamId",
+            "matchNum",
+            "fullCourtGoal",
+        )
+        if tuple(str(head.get(k)) for k in fields) != (
+            sid,
+            str(raw["leagueId"]),
+            *ids,
+            code,
+            raw.get("sectionsNo999"),
+        ):
+            return None
+        kickoff = head.get("matchDateTime") or ""
+        if not head.get("uniformMatchId") or not kickoff.startswith(day + " "):
+            return None
+        saved = store_matches(
+            conn,
+            [
+                dict(
+                    source_match_id=sid,
+                    business_date=business,
+                    official_match_code=code,
+                    league_name=league,
+                    home_team_name=names[0],
+                    away_team_name=names[1],
+                    kickoff_time=kickoff,
+                    sale_status="finished",
+                    match_status="Settled",
+                    raw_json=dict(raw, _head=head, _sporttery_fixture_id=head["uniformMatchId"]),
+                )
+            ],
+            commit=False,
+        )
+        if saved["errors"]:
+            raise ValueError(saved["errors"][0]["error"])
+        cur.execute("SELECT id FROM official_matches WHERE source_match_id=%s", (sid,))
+        return cur.fetchone()[0]
+
+
 def _crawl_official_results_once(begin_date: str, end_date: str) -> dict[str, Any]:
     """Fetch and store match results for a date range.
 
@@ -892,27 +1002,31 @@ def _crawl_official_results_once(begin_date: str, end_date: str) -> dict[str, An
                 match_date = r.pop("_match_date", None)
                 if not code:
                     continue
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """SELECT id
-                           FROM official_matches
-                           WHERE (
-                                  %(source_match_id)s <> ''
-                                  AND source_match_id = %(source_match_id)s
-                              )
-                              OR (
-                                  official_match_code = %(match_code)s
-                                  AND kickoff_time::date = %(match_date)s::date
-                              )
-                           ORDER BY (source_match_id = %(source_match_id)s) DESC, id DESC
-                           LIMIT 1""",
-                        {
-                            "source_match_id": source_match_id,
-                            "match_code": code,
-                            "match_date": match_date,
-                        },
-                    )
-                    row = cur.fetchone()
+                if str(r["raw_json"].get("leagueId")) in ("20", "25"):
+                    pk = resolve_english_result(conn, client, r)
+                    row = (pk,) if pk else None
+                else:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            """SELECT id
+                               FROM official_matches
+                               WHERE (
+                                      %(source_match_id)s <> ''
+                                      AND source_match_id = %(source_match_id)s
+                                  )
+                                  OR (
+                                      official_match_code = %(match_code)s
+                                      AND kickoff_time::date = %(match_date)s::date
+                                  )
+                               ORDER BY (source_match_id = %(source_match_id)s) DESC, id DESC
+                               LIMIT 1""",
+                            {
+                                "source_match_id": source_match_id,
+                                "match_code": code,
+                                "match_date": match_date,
+                            },
+                        )
+                        row = cur.fetchone()
                 if row:
                     r["match_id"] = row[0]
                     raw_json = dict(r.get("raw_json") or {})

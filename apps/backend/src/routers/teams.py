@@ -8,6 +8,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query
 
 from apps.backend.src.db import get_db
+from apps.backend.src.services.english_form import english_form
 from apps.backend.src.services.match_catalog import (
     MATCH_STATUS_NOTE_SQL,
     MATCH_STATUS_SQL,
@@ -16,6 +17,7 @@ from apps.backend.src.services.match_catalog import (
     match_state_params,
     read_match_catalog,
 )
+from apps.backend.src.services.prediction_source import SOURCE_SQL
 from scripts.data_contracts import ResolutionStatus
 from scripts.prediction_statistics import canonical_prediction_rows_ctes
 
@@ -664,7 +666,7 @@ def get_match_detail(
                     SELECT DISTINCT ON (mv.model_name, mp.play_type, mp.option_code)
                         mv.model_name, mp.play_type, mp.option_code,
                         mp.model_probability, mp.market_probability, mp.fair_odds, mp.ev,
-                        mp.confidence_score, mp.predict_time
+                        mp.confidence_score, mp.predict_time, {SOURCE_SQL}
                     FROM canonical_prediction_rows mp
                     JOIN model_versions mv ON mv.id = mp.model_version_id
                     WHERE mp.match_id = %(match_id)s
@@ -686,6 +688,7 @@ def get_match_detail(
                         models.append(
                             {
                                 "model_name": pr[0],
+                                "source_category": pr[9] if len(pr) > 9 else "unknown",
                                 "play_type": pr[1],
                                 "option_code": pr[2],
                                 "model_probability": float(pr[3]) if pr[3] is not None else None,
@@ -782,7 +785,14 @@ def get_match_detail(
                     "before": history_cutoff,
                     "confirmed_results": state_params["confirmed_results"],
                 }
-                if home_team_id and away_team_id:
+                league_history = None
+                if home_team_id and away_team_id and row[1] in ("英格兰超级联赛", "英格兰冠军联赛"):
+                    league_history = english_form(
+                        cur, match_id, home_team_id, away_team_id, history_cutoff
+                    )
+                if league_history is not None:
+                    h2h_rows = league_history[0]
+                elif home_team_id and away_team_id:
                     cur.execute(
                         f"""
                         WITH home_names AS (
@@ -808,6 +818,7 @@ def get_match_detail(
                         {**history_params, "home_id": home_team_id, "away_id": away_team_id},
                     )
                     h2h_rows = cur.fetchall()
+                if h2h_rows:
                     for _, _, _, home_goals, away_goals, _, current_home_was_home in h2h_rows:
                         if home_goals == away_goals:
                             h2h_wins["draws"] += 1
@@ -834,32 +845,42 @@ def get_match_detail(
                     ],
                 }
 
+                if league_history is not None:
+                    from scripts.english_analysis import overview
+
+                    h2h["scope"] = "english_leagues"
+                    h2h["analysis"] = overview(cur, match_id, history_cutoff)
+
                 # 6. Recent form (last 5 matches per team)
                 form: dict[str, list[dict[str, Any]]] = {"home": [], "away": []}
                 for side_name, team_id in (("home", home_team_id), ("away", away_team_id)):
                     if team_id is None:
                         continue
-                    cur.execute(
-                        f"""
-                        WITH team_names AS (
-                            SELECT alias_name FROM team_aliases
-                            WHERE source_name = 'sporttery' AND team_id = %(team_id)s
+                    if league_history is not None:
+                        recent = league_history[1][team_id]
+                    else:
+                        cur.execute(
+                            f"""
+                            WITH team_names AS (
+                                SELECT alias_name FROM team_aliases
+                                WHERE source_name = 'sporttery' AND team_id = %(team_id)s
+                            )
+                            SELECT m.kickoff_time, m.home_team_name, m.away_team_name,
+                                   r.full_home_goals, r.full_away_goals, m.league_name,
+                                   m.home_team_name IN (SELECT alias_name FROM team_names)
+                            {_MATCH_DETAIL_HISTORY_SQL}
+                              AND (
+                                (m.home_team_name IN (SELECT alias_name FROM team_names)
+                                 AND m.away_team_name NOT IN (SELECT alias_name FROM team_names))
+                                OR
+                                (m.away_team_name IN (SELECT alias_name FROM team_names)
+                                 AND m.home_team_name NOT IN (SELECT alias_name FROM team_names))
+                              )
+                            ORDER BY m.kickoff_time DESC, m.id DESC LIMIT 5
+                        """,
+                            {**history_params, "team_id": team_id},
                         )
-                        SELECT m.kickoff_time, m.home_team_name, m.away_team_name,
-                               r.full_home_goals, r.full_away_goals, m.league_name,
-                               m.home_team_name IN (SELECT alias_name FROM team_names)
-                        {_MATCH_DETAIL_HISTORY_SQL}
-                          AND (
-                            (m.home_team_name IN (SELECT alias_name FROM team_names)
-                             AND m.away_team_name NOT IN (SELECT alias_name FROM team_names))
-                            OR
-                            (m.away_team_name IN (SELECT alias_name FROM team_names)
-                             AND m.home_team_name NOT IN (SELECT alias_name FROM team_names))
-                          )
-                        ORDER BY m.kickoff_time DESC, m.id DESC LIMIT 5
-                    """,
-                        {**history_params, "team_id": team_id},
-                    )
+                        recent = cur.fetchall()
                     for (
                         kickoff,
                         home_name,
@@ -868,7 +889,7 @@ def get_match_detail(
                         away_goals,
                         league,
                         is_home,
-                    ) in cur.fetchall():
+                    ) in recent:
                         goals_for = home_goals if is_home else away_goals
                         goals_against = away_goals if is_home else home_goals
                         if goals_for > goals_against:
@@ -1036,3 +1057,20 @@ def list_all_event_matches():
         ],
         "total": len(rows),
     }
+
+
+@router.get("/api/war-room")
+def war_room_catalog(day: date | None = None, official: int | None = Query(None, gt=0)):
+    from apps.backend.src.services.war_room import ZONE, catalog
+    from datetime import datetime
+
+    with get_db() as conn, conn.cursor() as cur:
+        return catalog(cur, day or datetime.now(ZONE).date(), official)
+
+
+@router.get("/api/war-room/{fixture_id}")
+def war_room_board(fixture_id: int):
+    from apps.backend.src.services.war_room import board
+
+    with get_db() as conn, conn.cursor() as cur:
+        return board(cur, fixture_id)

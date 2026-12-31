@@ -64,6 +64,8 @@ export interface ObservedFeatureBatchSummary {
 // ---- Matches & Events ----
 
 export interface TodayMatch {
+  ft_home?: number | null;
+  ft_away?: number | null;
   match_id: number;
   league_name: string;
   home_team_name: string;
@@ -252,6 +254,7 @@ export interface MatchDetailScores {
 }
 
 export interface MatchDetailPrediction {
+  source_category?: PredictionResearchEvidence['source_category'];
   model_name: string;
   play_type: string;
   option_code: string;
@@ -322,7 +325,37 @@ export interface MatchDetailH2HMatch {
   league: string;
 }
 
+interface LeagueRecord {
+  n: number; wins: number; draws: number; losses: number; gf: number; ga: number;
+  halfFull: Record<string, number>;
+}
+interface LeagueSide {
+  details?: {
+    stats: number; averages: number[]; lineups: number; starters: string[];
+    squad?: {
+      regulars: string[]; changes: number[]; retained: number | null; heavy: string[];
+      workload: { days: number; covered: number; total: number; estimated: number; leaders: string[] }[];
+      linked: number; assessed: number; impact: string[]; production?: string[]; live?: string[]; partialEvents?: string[]; replacements?: string[]; summer?: string[]; missingProduction?: string[]; returns?: string[]; moves?: string[]; transfers?: string[]; suspensions?: string[];
+    };
+    reported: number; estimated: number; multipleSources?: boolean; loads: string[];
+    injuries: number; injuryMatch: string | null; absences: string[];
+  };
+  recent: LeagueRecord; venue: LeagueRecord;
+  standing: { rank: number; points: number; played: number } | null;
+  intervalHours: number | null; scheduled14: number; last14: number; windowComplete: boolean;
+}
+interface MarketSeries {
+  market: string; company: number | string; first: (number|string)[]; last: (number|string)[];
+  since: string; until: string; count: number; changes: number;
+}
+export type LeagueAnalysis = { cutoff: string } & ({ verified: false } | {
+  verified: true; home: LeagueSide; away: LeagueSide; meetings: LeagueRecord;
+  markets: MarketSeries[] | null; official: MarketSeries[];
+});
+
 export interface MatchDetailH2H {
+  analysis?: LeagueAnalysis | null;
+  scope?: 'english_leagues';
   total_matches: number;
   home_wins: number;
   draws: number;
@@ -468,6 +501,9 @@ export interface PredictionResearchEvidence {
   odds_snapshot_id: number | null;
   odds_snapshot_time: string | null;
   prediction_group_id?: string | null;
+  source_category?: 'baseline' | 'independent' | 'projection' | 'derived' | 'fallback' | 'unknown';
+  bound_sp?: number | null;
+  bound_handicap?: number | null;
   signal_kind?: 'market_baseline' | 'market_fallback' | 'non_independent_score_projection' | 'independent_signal' | null;
   market_variant?: string | null;
   group_option_count?: number | null;
@@ -1235,8 +1271,10 @@ export interface SportteryCollectionIssue {
 }
 
 export interface RecommendationCandidatesResponse {
-  match_check?: { match_id: number; date: string; total: number; included: number; current: string };
+  match_check?: { home?: string; away?: string; historical?: boolean; kickoff?: string | null; business?: string; archives?: { day: string; run: number | null }[]; match_id: number; date: string; total: number; included: number; current: string };
   candidates: RecommendationCandidate[];
+  value_candidates?: (RecommendationCandidate & { ev: number; single_allowed: boolean })[];
+  value_total?: number;
   total: number;
   note: string;
   ticket_state?: { date: string; total: number; status: string; reason: string };
@@ -1658,3 +1696,42 @@ export interface BacktestSegment {
   model_brier: number | null;
   market_brier: number | null;
 }
+
+export interface MatchReviewCard {
+  matchId: number;
+  homeTeamName: string;
+  awayTeamName: string;
+  result: { status: string; homeGoals: number | null; awayGoals: number | null; spfResult: string | null };
+  oddsComparisonStatus: string;
+  modelSignals: {
+    modelName: string; playType: string; optionCode: string; predictTime: string;
+    modelProbability: number | null; predictionOdds: number | null; predictionOddsTime: string | null;
+    sourceCategory?: PredictionResearchEvidence['source_category'];
+  }[];
+}
+
+export type EnglishScores = {
+  league: string; season: string; fixtures: number; scores: number; eligible: number; evidence: number;
+};
+export type EnglishGroup = EnglishScores & {
+  target: number; pages: number; downloaded: number; checked: number; passed: number;
+  parsed: number; quotes: number; europe: number; asian: number; overunder: number; published: number | null; partial?: number | null; publishedGroups?: number | null;
+  issues: { mid: string; kickoff: string; errors: string[] }[];
+};
+export interface DetailProgress {
+  report?: {at:string;status:string;requests:number;pending:number;issues:{mid:string;title:string;reason:string}[]} | null;
+  seasonUpdate?: {at:string;weeks:number[];errors:[string|number,string][];status:Record<string,number>} | null;
+  espn?: number; reconstructed?: number;
+  target: number; counts: Record<string, number>; latest: string | null;
+  performance?: number | null;
+  live?: { source: string; at: string; status: string; teams: number; window: number }[];
+  statsPending?: { mid: string; title: string; partial?: string[] }[];
+  feeds?: { name: string; at: string; changed: number | null; error: string | null; failed: number; complete: boolean }[];
+  bulk: number; reported: number; minuteSources?: Record<string, number>; pages: number; used: number | null; budget: number;
+  gaps?: {mid:string;title:string;errors:string[]}[];
+  incomplete: boolean; issues: {mid:string;title:string;errors:string[]}[];
+}
+export type EnglishProgress = {details?: DetailProgress | null} & ({ available: false; groups: EnglishScores[] } | {
+  available: true; groups: EnglishGroup[]; auditAt: string; downloadAt: string;
+  stale: boolean; etaMinutes: number | null;
+});

@@ -296,7 +296,7 @@ def collect_due_official_odds(now: datetime | None = None) -> dict[str, Any]:
                     failure_reason = write_error
                 elif capture_kind == "final" and status != "complete":
                     status = "failed"
-                    failure_reason = "开赛时官方赔率已关闭或不完整，最后成功快照作为封盘赔率"
+                    failure_reason = "开赛时官方赔率已关闭或不完整，先前快照仅记录当时观测值"
                 elif completeness.missing_play_types:
                     failure_reason = "缺少玩法: " + ",".join(completeness.missing_play_types)
 

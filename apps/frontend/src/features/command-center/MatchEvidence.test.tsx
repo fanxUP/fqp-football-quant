@@ -8,8 +8,8 @@ vi.mock('../../core/apiClient', () => ({ api: { matches: { detailSection: detail
 const match = { match_id: 11, home_team_name: '界面测试主队', away_team_name: '界面测试客队', league_name: '界面测试联赛', kickoff_time: '2026-07-12T19:35:00', match_status: 'Selling' } as TodayMatch;
 function response(id = 11) {
   return { match: { id, home_team_name: match.home_team_name, away_team_name: match.away_team_name }, predictions: { models: [
-    { model_name: '测试模型A', play_type: 'spf', predict_time: '2026-07-12T10:00:00', option_code: '3', model_probability: 0 },
-    { model_name: '测试模型B', play_type: 'spf', predict_time: '2026-07-12T10:00:00', option_code: '3', model_probability: .8 },
+    { source_category: 'independent', model_name: '测试模型A', play_type: 'spf', predict_time: '2026-07-12T10:00:00', option_code: '3', model_probability: 0 },
+    { source_category: 'independent', model_name: '测试模型B', play_type: 'spf', predict_time: '2026-07-12T10:00:00', option_code: '3', model_probability: .8 },
   ] } } as MatchDetailSections['core'];
 }
 beforeEach(() => { detail.mockReset(); oddsSnapshots.mockReset(); detail.mockResolvedValue(response()); oddsSnapshots.mockResolvedValue({ snapshots: [] }); });

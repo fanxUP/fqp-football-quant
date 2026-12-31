@@ -58,7 +58,7 @@ export default function ReportPerformanceSummary({ report }: { report: ReportRes
     ['Log Loss', decimal(metrics.logLoss)],
     ['概率校准 ECE', percent(metrics.calibrationError)],
     ['平均 CLV', percent(metrics.averageClv, true)],
-    ['临场模型 Edge', percent(metrics.averageClosingEdge, true)],
+    ['停售前模型 Edge', percent(metrics.averageClosingEdge, true)],
     ['等额理论 ROI', percent(metrics.unitStakeRoi, true)],
     ['最大连续失误', `${count(metrics.maxLosingStreak)} 次`],
   ] as const;
@@ -67,7 +67,7 @@ export default function ReportPerformanceSummary({ report }: { report: ReportRes
   return <section className="automatic-report-performance" aria-label="真实赛果评价">
     <div className="automatic-report-subheading">
       <h4>真实赛果评价</h4>
-      <p>按模型最高概率选择评估 · CLV 使用推荐时市场概率与休市去水概率</p>
+      <p>按模型最高概率选择评估 · CLV 比较推荐时与停售前末次完整观测的去水概率，缺少停售时间或有效报价时留空</p>
     </div>
     <dl className="automatic-report-research-grid">
       {cards.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}

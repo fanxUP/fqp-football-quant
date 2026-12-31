@@ -12,7 +12,7 @@
      ρ 从 0 附近开始优化
 
 输入：official_matches + official_results (已结算、有比分的比赛)
-输出：更新 model_versions 表的 parameters_json 字段
+输出：向 model_versions 追加未启用的候选版本
 
 使用方式：
   from scripts.mle_trainer import fit_maher_poisson, fit_dixon_coles_rho
@@ -23,6 +23,7 @@ from __future__ import annotations
 import math
 import os
 import sys
+from collections import Counter
 from datetime import date, datetime
 from typing import Any
 
@@ -40,6 +41,7 @@ from scripts.model_artifact_identity import (  # noqa: E402
     verify_artifact_identity,
 )
 from scripts.poisson_model import poisson_pmf  # noqa: E402
+from scripts.team_registry import official_alias_condition  # noqa: E402
 from scripts.training_manifest import (  # noqa: E402
     RESULT_REVISION_VISIBILITY_CTE,
     CandidateMatch,
@@ -301,13 +303,15 @@ def _load_training_dataset(
             SELECT CASE WHEN COUNT(candidate.id) = 1 THEN MIN(candidate.id) END AS id,
                    array_agg(candidate.id ORDER BY candidate.id) AS candidate_ids
             FROM teams candidate
-            WHERE candidate.team_name_cn = m.home_team_name
+            JOIN team_aliases a ON a.team_id = candidate.id
+            WHERE {official_alias_condition("home", "a")}
         ) t1 ON true
         LEFT JOIN LATERAL (
             SELECT CASE WHEN COUNT(candidate.id) = 1 THEN MIN(candidate.id) END AS id,
                    array_agg(candidate.id ORDER BY candidate.id) AS candidate_ids
             FROM teams candidate
-            WHERE candidate.team_name_cn = m.away_team_name
+            JOIN team_aliases a ON a.team_id = candidate.id
+            WHERE {official_alias_condition("away", "a")}
         ) t2 ON true
         {observation_join}
         {cutoff_clause}
@@ -486,15 +490,16 @@ def fit_dixon_coles_rho(
             "n_low_score_matches": 0,
         }
 
+    return _fit_rho(_load_training_dataset(conn, league_id=league_id), maher_params)
+
+
+def _fit_rho(dataset: TrainingDataset, maher_params: dict[str, Any]) -> dict[str, Any]:
     attack = maher_params["attack"]
     defense = maher_params["defense"]
     home_adv = maher_params["home_advantage"]
     intercept = maher_params["league_intercept"]
 
-    team_ids, team_to_idx, home_idx, away_idx, hg_vec, ag_vec = _load_match_data(
-        conn,
-        league_id=league_id,
-    )
+    team_ids, _, home_idx, away_idx, hg_vec, ag_vec = _training_arrays(dataset)
 
     # 为每场比赛计算 lambda_h, lambda_a
     lam_h_list: list[float] = []
@@ -554,11 +559,12 @@ def fit_all_models(
     Returns:
         {"maher_poisson": {...}, "dixon_coles_rho": {...}}
     """
-    maher = fit_maher_poisson(conn, league_id=league_id)
+    dataset = _load_training_dataset(conn, league_id=league_id)
+    maher = fit_maher_poisson_dataset(dataset)
     if "error" in maher:
         return {"maher_poisson": maher, "dixon_coles_rho": {"error": "cascade"}}
 
-    dc_rho = fit_dixon_coles_rho(conn, maher, league_id=league_id)
+    dc_rho = _fit_rho(dataset, maher)
     return {
         "maher_poisson": maher,
         "dixon_coles_rho": dc_rho,
@@ -578,31 +584,50 @@ def run(dry_run: bool = False) -> dict[str, Any]:
     with get_db() as conn:
         result = fit_all_models(conn)
 
-        if "error" in result.get("maher_poisson", {}):
-            return {"status": "error", "error": result["maher_poisson"].get("error")}
+        manifest = result["maher_poisson"].get("training_manifest") or {}
+        summary = (
+            {
+                "included_count": len(manifest.get("included", [])),
+                "excluded_count": len(manifest.get("excluded", [])),
+                "exclusion_reasons": dict(
+                    Counter(row["reason"] for row in manifest.get("excluded", []))
+                ),
+            }
+            if isinstance(manifest, dict) and manifest
+            else {}
+        )
+        if "error" in result["maher_poisson"]:
+            return {"status": "error", "error": result["maher_poisson"]["error"], **summary}
 
         maher = result["maher_poisson"]
         dc = result["dixon_coles_rho"]
 
         if not maher.get("converged", False):
             return {
+                **summary,
                 "status": "error",
                 "error": "Maher MLE did not converge",
                 "optimizer_message": maher.get("optimizer_message"),
             }
         if "error" in dc:
             return {
+                **summary,
                 "status": "error",
                 "error": f"Dixon-Coles fit failed: {dc['error']}",
             }
 
-        # Each training run creates immutable versions. Historical predictions
-        # keep pointing to their original parameters, while only the new pair
-        # becomes active for subsequent prediction runs.
         training_start_date = maher.get("training_start_date")
         training_end_date = maher.get("training_end_date")
         training_manifest = maher.get("training_manifest")
+        dc_params = {
+            "rho": dc.get("rho", -0.08),
+            "nll": dc.get("nll"),
+            "n_matches": dc.get("n_total_matches", 0),
+            "maher_converged": maher.get("converged", False),
+        }
         maher_params = dict(maher)
+        # Bind the companion parameters to the same verified artifact.
+        maher_params["dixon_coles"] = dc_params
         maher_params.pop("training_manifest", None)
         for field in ("training_start_date", "training_end_date"):
             value = maher_params.get(field)
@@ -618,26 +643,13 @@ def run(dry_run: bool = False) -> dict[str, Any]:
             )
         except (TypeError, ValueError) as exc:
             return {
+                **summary,
                 "status": "error",
                 "error": f"Maher artifact identity invalid: {exc}",
             }
 
-        # Each training run creates immutable versions. Historical predictions
-        # keep pointing at their original parameters, while only the new pair
-        # becomes active for subsequent prediction runs.
         cur = conn.cursor()
         version = f"mle-{business_now().strftime('%Y%m%dT%H%M%S%f')}"
-        cur.execute(
-            """UPDATE model_versions
-               SET is_active = false
-               WHERE model_name IN ('maher_poisson', 'dixon_coles')"""
-        )
-        dc_params = {
-            "rho": dc.get("rho", -0.08),
-            "nll": dc.get("nll"),
-            "n_matches": dc.get("n_total_matches", 0),
-            "maher_converged": maher.get("converged", False),
-        }
         versions: tuple[tuple[str, str, Json, str], ...] = (
             (
                 "maher_poisson",
@@ -659,7 +671,7 @@ def run(dry_run: bool = False) -> dict[str, Any]:
                        model_name, model_type, version,
                        training_start_date, training_end_date,
                        parameters_json, description, is_active
-                   ) VALUES (%s, %s, %s, %s, %s, %s, %s, true)
+                   ) VALUES (%s, %s, %s, %s, %s, %s, %s, false)
                    RETURNING id""",
                 (
                     model_name,
@@ -696,6 +708,8 @@ def run(dry_run: bool = False) -> dict[str, Any]:
                 "rho": dc.get("rho", -0.08),
                 "n_low_score_matches": dc.get("n_low_score_matches", 0),
             },
+            "activation": "candidate",
+            **summary,
             "model_version": version,
             "model_version_ids": model_version_ids,
             "training_manifest_sha256": training_manifest.get("sha256"),

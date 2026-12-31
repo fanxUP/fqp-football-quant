@@ -1,5 +1,6 @@
+import { originLabel } from '../../shared/modelOrigin';
 import type { OfficialOddsSnapshot } from '../../core/apiClient';
-import { optionLabel } from '../../shared/constants';
+import { optionLabel, modelNameLabel } from '../../shared/constants';
 import { kickoffValue } from './activeMatches';
 import { formatTime, percent, type predictionGroups } from './presentation';
 
@@ -37,12 +38,13 @@ export default function MatchOutlook({ group, odds, kickoff, predictionError, od
     : '';
   const model = modelIssue ? [] : leaders(probabilities, Math.max(...probabilities));
   const market = oddsIssue ? [] : leaders(prices, Math.min(...prices));
-  const title = !model.length || !market.length ? '暂时无法比较'
+  const source = group ? originLabel(group.rows) : '';
+  const title = !modelIssue && source !== '独立判断' ? source + ' · 无法作独立对照' : !model.length || !market.length ? '暂时无法比较'
     : model.length > 1 || market.length > 1 ? '有并列结果'
     : model[0] === market[0] ? `两边都更看好${model[0]}` : '模型和赔率看法不同';
   return <section className="cc-outlook" aria-label="赛前胜平负对照">
     <h4>{title}</h4>
-    <p>{modelIssue || `${group?.model}认为${model.join('、')}的概率最高（${percent(Math.max(...probabilities))}）`}</p>
+    <p>{modelIssue || `${modelNameLabel(group?.model ?? "")} · ${source} · ${model.join('、')}的概率最高（${percent(Math.max(...probabilities))}）`}</p>
     <p>{oddsIssue || `官方赔率最低的是${market.join('、')}（${Math.min(...prices).toFixed(2)}）`}</p>
     <small>北京时间 · 预测 {formatTime(group?.time)} · 赔率 {formatTime(odds[0]?.snapshot_time)}</small>
     {!oddsIssue && odds.some(row => !row.is_open) && <small>有选项已记录为关闭，仅供回看。</small>}

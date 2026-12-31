@@ -13,6 +13,33 @@ from typing import Any
 
 from apps.backend.src.db import get_db
 from scripts.elo_model import update_elo_ratings
+from scripts.team_registry import OFFICIAL_TEAM_JOINS
+
+
+def pending_matches(cur: Any) -> list[Any]:
+    cur.execute(f"""
+        SELECT
+            m.id AS match_id,
+            t1.team_id AS home_team_id,
+            t2.team_id AS away_team_id,
+            DATE(m.kickoff_time)::text AS match_date,
+            r.full_home_goals AS home_goals,
+            r.full_away_goals AS away_goals,
+            m.home_team_name AS home_name,
+            m.away_team_name AS away_name,
+            m.league_name AS season,
+            NULL AS league_tier
+        FROM official_matches m
+        JOIN official_results r ON r.match_id = m.id
+        {OFFICIAL_TEAM_JOINS}
+        LEFT JOIN elo_update_logs el ON el.match_id = m.id
+        WHERE r.full_home_goals IS NOT NULL
+          AND r.full_away_goals IS NOT NULL
+          AND m.match_status = 'Settled'
+          AND el.id IS NULL
+        ORDER BY m.kickoff_time ASC, m.id ASC
+    """)
+    return cur.fetchall()
 
 
 def run(dry_run: bool = False) -> dict[str, Any]:
@@ -26,31 +53,7 @@ def run(dry_run: bool = False) -> dict[str, Any]:
         # - official_matches 已结算
         # - elo_update_logs 中无记录
         cur = conn.cursor()
-        cur.execute("""
-            SELECT
-                m.id AS match_id,
-                t1.team_id AS home_team_id,
-                t2.team_id AS away_team_id,
-                DATE(m.kickoff_time)::text AS match_date,
-                r.full_home_goals AS home_goals,
-                r.full_away_goals AS away_goals,
-                m.home_team_name AS home_name,
-                m.away_team_name AS away_name,
-                m.league_name AS season,
-                NULL AS league_tier
-            FROM official_matches m
-            JOIN official_results r ON r.match_id = m.id
-            LEFT JOIN team_aliases t1 ON t1.source_name='sporttery' AND t1.alias_name=BTRIM(m.home_team_name)
-            LEFT JOIN team_aliases t2 ON t2.source_name='sporttery' AND t2.alias_name=BTRIM(m.away_team_name)
-            LEFT JOIN elo_update_logs el ON el.match_id = m.id
-            WHERE r.full_home_goals IS NOT NULL
-              AND r.full_away_goals IS NOT NULL
-              AND m.match_status = 'Settled'
-              AND el.id IS NULL
-            ORDER BY m.kickoff_time ASC, m.id ASC
-        """)
-        matches = cur.fetchall()
-
+        matches = pending_matches(cur)
         if not matches:
             return {
                 "status": "ok",

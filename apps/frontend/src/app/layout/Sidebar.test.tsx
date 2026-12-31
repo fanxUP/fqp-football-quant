@@ -87,10 +87,10 @@ describe('Sidebar', () => {
       expect(mockNavigate).toHaveBeenCalledWith('/');
     });
 
-    it('keeps the five daily destinations in order and previews analysis tools', async () => {
+    it('keeps the six daily destinations in order and previews analysis tools', async () => {
       renderSidebar();
       expect(screen.getAllByRole('button').filter(item => item.matches('.fqp-nav-item')).map(item => item.textContent))
-        .toEqual(['今日概览', '比赛列表', '今日推荐与分析', '投注中心', '复盘与报告']);
+        .toEqual(['今日概览', '单场作战室', '比赛列表', '今日推荐与分析', '投注中心', '复盘与报告']);
       const analysis = screen.getByRole('button', { name: '深入分析' });
       expect(analysis).toHaveTextContent('联赛与赛事 · 赔率走势');
       await userEvent.click(analysis);

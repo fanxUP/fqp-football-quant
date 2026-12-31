@@ -4,7 +4,7 @@ import type { LeagueDataSource } from './types';
 /** Same-origin shared PostgreSQL reads through the ordinary session-auth API client. */
 export const sharedLeagueSource: LeagueDataSource = {
   catalog: dataset => api.leagues.catalog(dataset),
-  season: (id, dataset) => api.leagues.season(id, dataset),
+  season: (id, dataset, before) => api.leagues.season(id, dataset, before),
   fixtures: query => api.leagues.fixtures(query),
 };
 

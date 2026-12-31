@@ -59,3 +59,14 @@ it('只看当次落选但猜对的场次，作废、待确认和没有选项的�
   fireEvent.click(screen.getByText('显示全部比赛'));
   expect(screen.getAllByRole('link')).toHaveLength(5);
 });
+
+it('跨日时定位有本场明细的检查，并保留业务日入口', async () => {
+  checks.mockResolvedValueOnce({ ...page, check: { ...page.check, id: 3 } });
+  render(<SelectionArchive day="2026-12-26" matchId={8} archives={[
+    {day:'2026-12-26', run:3}, {day:'2026-12-27', run:null},
+  ]} />);
+  fireEvent.click(screen.getByText('查看本场当时的筛选记录'));
+  expect(await screen.findByText(/默认定位本场最近一次记录/)).toBeVisible();
+  expect(checks).toHaveBeenLastCalledWith('2026-12-26', 3);
+  expect(screen.getByText(/2026-12-27 · 无本场明细/)).toBeInTheDocument();
+});

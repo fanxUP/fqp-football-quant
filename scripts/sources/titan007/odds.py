@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from bs4 import BeautifulSoup
@@ -184,11 +185,12 @@ def parse_vip_change(html: str) -> list[dict[str, Any]]:
     soup = BeautifulSoup(html, "html.parser")
     rows: list[dict[str, Any]] = []
     for tr in soup.find_all("tr"):
-        tds = tr.find_all("td")
+        tds = tr.find_all("td", recursive=False)
         if len(tds) < 5:
             continue
         texts = [re.sub(r"\s+", " ", td.get_text(" ", strip=True)).strip() for td in tds]
-        if not re.fullmatch(r"\d+(?:\+\d+)?", texts[0]):
+        pre = not texts[0] and not texts[1] and texts[-1] in {"早", "即", "初"}
+        if not pre and not re.fullmatch(r"\d+(?:\+\d+)?", texts[0]):
             continue
         home: str | None = None
         line: str | None = None
@@ -225,3 +227,123 @@ def parse_league_odds_ajax(text: str) -> dict[str, Any]:
                 parsed
             )
     return out
+
+
+# 球探让球盘以主让为正，受让为负。历史表保留原始盘口文本。
+_LINES = {
+    name: i / 2
+    for i, name in enumerate(
+        "平手 半球 一球 球半 两球 两球半 三球 三球半 四球 四球半 五球 五球半 六球 六球半 七球 七球半 八球".split()
+    )
+}
+
+
+def line_value(raw):
+    text = str(raw).strip()
+    sign = -1 if text.startswith(("受", "-")) else 1
+    parts = text.removeprefix("受让").removeprefix("受").removeprefix("-").split("/")
+    if len(parts) > 2:
+        return None
+    values = [_LINES.get(p.strip(), _f(p)) for p in parts]
+    if None in values or (len(parts) == 2 and abs(values[1] - values[0]) != 0.5):
+        return None
+    return sign * sum(values) / len(values)
+
+
+def change_at(raw, kickoff):
+    """站点北京时间。仅对缺年份的日期使用项目的 180 天 / 12 小时窗口。"""
+    text = str(raw).strip()
+    if re.fullmatch(r"\d{4}-\d{1,2}-\d{1,2} \d{1,2}:\d{2}", text):
+        try:
+            return datetime.strptime(text, "%Y-%m-%d %H:%M")
+        except ValueError:
+            return None
+    for year in range(kickoff.year - 1, kickoff.year + 2):
+        try:
+            at = datetime.strptime(f"{year}-{text}", "%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+        if kickoff - timedelta(days=180) <= at <= kickoff + timedelta(hours=12):
+            return at
+    return None
+
+
+def pregame_quotes(rows, kickoff):
+    """Both feeds are newest first. Keep source order within the same minute."""
+    quotes = []
+    for row in rows:
+        if row.get("minute") or row.get("score") or row.get("status") == "滚":
+            continue
+        if not row.get("home") or not row.get("away") or line_value(row.get("line")) is None:
+            continue
+        at = change_at(row.get("change_time"), kickoff)
+        if at and at < kickoff.replace(second=0, microsecond=0):
+            quotes.append((at, row))
+    return [row for _, row in sorted(quotes, key=lambda pair: pair[0], reverse=True)]
+
+
+def euro_snapshot(company, history, kickoff):
+    quotes = pregame_quotes(history, kickoff)
+    if not quotes:
+        return None
+    result = dict(company, change_time=quotes[0]["change_time"])
+    for prefix, quote in (("initial", quotes[-1]), ("live", quotes[0])):
+        for key, field in (("home", "home"), ("draw", "line"), ("away", "away")):
+            if result.get(f"{prefix}_{key}") != quote[field]:
+                result[f"{prefix}_return"] = None
+            result[f"{prefix}_{key}"] = quote[field]
+            result[f"{prefix}_kelly_{key}"] = quote.get(f"live_kelly_{key}")
+    return result
+
+
+def vip_company(html, mid, cid, page):
+    """VIP IDs are independent of 1x2d IDs."""
+    link = re.search(rf"{page}\.aspx\?id=(\d+)&companyid=(\d+)&", html, re.I)
+    chart = re.search(r"&company=([^&]*)&scheid=(\d+)&", html)
+    if not link or link.groups() != (str(mid), str(cid)) or (chart and chart[2] != str(mid)):
+        raise ValueError("VIP match or company mismatch")
+    return chart[1] if chart else None
+
+
+def odds_kickoff(conn, mid, meta):
+    if meta and str(meta.get("ScheduleID")) != str(mid):
+        raise ValueError("1x2d match mismatch")
+    times = set()
+    for (value,) in conn.execute(
+        "SELECT match_time FROM league_results WHERE match_id=? UNION SELECT kickoff FROM matches WHERE match_id=?",
+        (mid, mid),
+    ):
+        if value:
+            at = datetime.fromisoformat(value)
+            if at.tzinfo:
+                at = at.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None)
+            times.add(at)
+    if meta.get("MatchTime"):
+        utc = parse_1x2d_time(meta["MatchTime"])
+        if not utc:
+            raise ValueError("invalid 1x2d kickoff")
+        times.add(datetime.fromisoformat(utc) + timedelta(hours=8))
+    if len(times) != 1:
+        raise ValueError("missing or conflicting odds kickoff")
+    return times.pop()
+
+
+def vip_snapshot(rows, kickoff, mid, cid, company, odds_type):
+    quotes = pregame_quotes(rows, kickoff)
+    if not quotes:
+        return None
+    initial, latest = quotes[-1], quotes[0]
+    return {
+        "match_id": mid,
+        "company_id": cid,
+        "company_name": company,
+        "odds_type": odds_type,
+        "source": "vip",
+        "initial_home": initial["home"],
+        "initial_line": line_value(initial["line"]),
+        "initial_away": initial["away"],
+        "live_home": latest["home"],
+        "live_line": line_value(latest["line"]),
+        "live_away": latest["away"],
+        "updated_at": latest["change_time"],
+    }

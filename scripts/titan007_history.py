@@ -23,6 +23,8 @@ from itertools import chain, islice
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from scripts.sources.titan007 import fixture_links
+
 VERSION = "titan007-history/v1"
 DOMAINS = (
     "match_stats",
@@ -249,19 +251,25 @@ def load_matches(conn):
     league = {r["match_id"]: dict(r) for r in conn.execute("select * from league_results")}
     detailed = {r["match_id"]: dict(r) for r in conn.execute("select * from matches")}
     lottery = defaultdict(list)
+    checked = fixture_links.resolve(conn, catalogs=(league, detailed))
     for r in conn.execute("select * from lottery_matches where titan_match_id is not null"):
-        lottery[r["titan_match_id"]].append(
-            {
-                k: r[k]
-                for k in (
-                    "lottery_match_id",
-                    "home_team",
-                    "home_full_name",
-                    "away_team",
-                    "away_full_name",
-                )
-            }
-        )
+        mid = r["titan_match_id"]
+        fields = ("lottery_match_id", "home_team", "home_full_name", "away_team", "away_full_name")
+        if r["lottery_match_id"] in checked or any(
+            source.get(mid, {}).get("league_id") in fixture_links.NAMES
+            for source in (league, detailed)
+        ):
+            if checked.get(r["lottery_match_id"], (None,))[0] != mid:
+                continue
+            fields += (
+                "league_id",
+                "home_team_id",
+                "away_team_id",
+                "match_num",
+                "match_date",
+                "pool_status",
+            )
+        lottery[mid].append({k: r[k] for k in fields})
     result = {}
     rejected = Counter()
     examples = []
@@ -270,6 +278,8 @@ def load_matches(conn):
         b = league.get(mid)
         try:
             if a and b:
+                if a["league_id"] in fixture_links.NAMES or b["league_id"] in fixture_links.NAMES:
+                    a = fixture_links.reconcile(a, b)
                 if (a["home_id"], a["away_id"]) != (b["home_id"], b["away_id"]):
                     raise ValueError("team_conflict")
                 if (
@@ -498,7 +508,8 @@ class IteratorText(io.TextIOBase):
 def _official_match(row, official):
     meta = json.loads(row["source_metadata"])
     ids = []
-    for link in meta.get("lottery_links", []):
+    links = meta.get("lottery_links", [])
+    for link in links:
         candidate = official.get(str(link["lottery_match_id"]))
         if candidate is None:
             continue
@@ -506,7 +517,31 @@ def _official_match(row, official):
             continue
         if candidate["away_team_name"] not in (link["away_team"], link["away_full_name"]):
             continue
-        if timestamp(str(candidate["kickoff_time"]), site_time=True) != row["kickoff_at"]:
+        if not fixture_links.kickoff_ok(
+            row.get("source_competition_id"),
+            row["kickoff_at"],
+            candidate["kickoff_time"],
+            finished=row.get("match_status") == "finished",
+            scores=(
+                meta.get("home_half"),
+                meta.get("away_half"),
+                row.get("home_goals"),
+                row.get("away_goals"),
+            ),
+            result=candidate,
+        ):
+            continue
+        if not fixture_links.official_identity_ok(
+            links,
+            competition=row.get("source_competition_id"),
+            team_ids=(row.get("source_home_team_id"), row.get("source_away_team_id")),
+            team_names=(row.get("home_name"), row.get("away_name")),
+            league=candidate.get("league_name"),
+            code=candidate.get("official_match_code"),
+            official_status=candidate.get("match_status"),
+            kickoff=candidate["kickoff_time"],
+            official_names=(candidate["home_team_name"], candidate["away_team_name"]),
+        ):
             continue
         ids.append(candidate["id"])
     return ids[0] if len(set(ids)) == 1 else None
@@ -562,9 +597,22 @@ def import_package(conn, package, *, dry_run=False, progress=print):
         )
         teams = {int(r["source_team_id"]): r["team_id"] for r in cur.fetchall()}
         cur.execute(
-            "select id,source_match_id,home_team_name,away_team_name,kickoff_time from official_matches"
+            "select id,source_match_id,home_team_name,away_team_name,kickoff_time,"
+            "league_name,official_match_code,match_status from official_matches"
         )
         official = {r["source_match_id"]: r for r in cur.fetchall()}
+
+        english = {
+            r["id"]: r for r in official.values() if fixture_links.league_for_name(r["league_name"])
+        }
+        if english:
+            cur.execute(
+                "select match_id,result_status,half_home_goals,half_away_goals,"
+                "full_home_goals,full_away_goals from official_results where match_id=any(%s)",
+                (list(english),),
+            )
+            for result in cur.fetchall():
+                english[result["match_id"]].update(result)
 
         def mapped_matches():
             buffer = io.StringIO()

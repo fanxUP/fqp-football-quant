@@ -57,6 +57,6 @@ export default function AgentDecisionTimeline() {
         <summary>查看更早的 {older.length} 条决策</summary>
         {older.map(day => <Decision key={day.decisionDate} day={day} />)}
       </details>}
-    </> : resource.data && <p>还没有决策记录。系统从北京时间 16:00 起检查赛前预测。</p>}
+    </> : resource.data && <p>还没有决策记录。系统从北京时间 11:00 起检查赛前预测。</p>}
   </section>;
 }

@@ -168,7 +168,13 @@ def _has_recent_lineup_checks(conn: Any, match: dict) -> bool:
 def _run_impl(dry_run: bool = False, *, window_minutes: int | None = None) -> dict[str, Any]:
     api_key = os.getenv("API_FOOTBALL_KEY", "")
     if not api_key:
-        return {"status": "error", "message": "API_FOOTBALL_KEY not set"}
+        from scripts.live_squads import run as collect_public
+
+        if dry_run or (window_minutes not in (None, 90)):
+            return dict(
+                status="skipped", reason="public feed supports only the current live window"
+            )
+        return collect_public("lineup")
     lookahead = window_minutes or int(os.getenv("LINEUP_LOOKAHEAD_MINUTES", "90"))
     now = _business_now()
     client = ApiFootballClient(api_key=api_key)

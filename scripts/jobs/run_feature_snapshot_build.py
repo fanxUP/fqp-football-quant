@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -32,8 +33,9 @@ from scripts.features.build_basic_features import (
     compute_rest_days,
     compute_team_form,
 )
+from scripts.features.populate_teams_leagues import populate_all
 from scripts.prematch_schedule import current_official_quote
-from scripts.team_registry import resolve_team_alias
+from scripts.team_registry import OFFICIAL_TEAM_JOINS, resolve_team_alias
 
 
 def _player_facts(
@@ -86,20 +88,12 @@ def _resolve_competition_season_id(
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT cs.id
+            SELECT CASE WHEN count(*) = 1 THEN min(cs.id) END
             FROM competition_seasons cs
             JOIN competitions c ON c.id = cs.competition_id
             JOIN seasons s ON s.id = cs.season_id
             WHERE c.competition_name_cn = %(league_name)s
               AND %(kickoff_date)s::date BETWEEN s.start_date AND s.end_date
-            ORDER BY EXISTS (
-                         SELECT 1
-                         FROM season_standings_snapshots standings
-                         WHERE standings.competition_season_id = cs.id
-                     ) DESC,
-                     s.is_current DESC,
-                     s.start_date DESC
-            LIMIT 1
             """,
             {"league_name": league_name, "kickoff_date": kickoff_time.date()},
         )
@@ -124,6 +118,14 @@ def build_observed_feature_batch(conn: Any, *, match_id: int, cutoff: Any, conte
     return build(conn, match_id=match_id, cutoff=cutoff, context=context)
 
 
+def _unambiguous_team(side: str, alias: str) -> str:
+    """An existing name alias cannot settle conflicting canonical names."""
+    return f"""CASE WHEN {alias}.source_name='sporttery' AND EXISTS (
+        SELECT 1 FROM teams other WHERE btrim(other.team_name_cn)=btrim(m.{side}_team_name)
+        AND other.id <> {alias}.team_id
+    ) THEN NULL ELSE {alias}.team_id END"""
+
+
 def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, Any]:
     """Build full feature snapshots for matches.
 
@@ -137,6 +139,7 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
     if dry_run:
         return {"status": "dry_run", "message": "feature snapshot build (dry run)"}
 
+    registry = populate_all(upcoming=match_id is None, match_id=match_id)
     business_now = _business_now_naive()
     snap_time = business_now.isoformat(timespec="seconds")
     feature_version = CURRENT_SNAPSHOT_VERSION
@@ -147,43 +150,62 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
         # ---------------------------------------------------------------
         with conn.cursor() as cur:
             cur.execute(
-                """
-                SELECT id, home_team_name, away_team_name, league_name, kickoff_time
+                f"""
+                SELECT m.id, home_team_name, away_team_name, league_name, kickoff_time,
+                       {_unambiguous_team("home", "t1")}, {_unambiguous_team("away", "t2")},
+                       m.raw_json->>'homeTeamId', m.raw_json->>'awayTeamId'
                 FROM official_matches m
+                {OFFICIAL_TEAM_JOINS}
                 WHERE kickoff_time > %(now)s AND (
                     m.id = %(match)s OR
                     (%(match)s IS NULL AND sale_status = 'selling' AND EXISTS (
                         SELECT 1 FROM official_odds_snapshots o WHERE o.match_id = m.id
                     ))
                 )
-                ORDER BY kickoff_time, id
+                ORDER BY kickoff_time, m.id
                 """,
                 {"now": business_now, "match": match_id},
             )
             matches = cur.fetchall()
 
-        if not matches:
-            return {"status": "ok", "snapshots_built": 0, "note": "no matches to process"}
-
+        successful = []
+        skipped = []
+        unresolved_seasons = []
         snapshots_built = 0
         profiles_updated = 0
         completeness_total = 0.0
         dim_stats = {d: 0.0 for d in _DIMENSIONS}
         failed_matches: list[dict[str, Any]] = []
 
-        for mid, home, away, league, kt in matches:
+        for mid, home, away, league, kt, home_id, away_id, hid, aid in matches:
             try:
                 kickoff_str = kt.isoformat() if isinstance(kt, datetime) else str(kt)
 
                 # ---------------------------------------------------
                 # 3. Resolve team IDs
                 # ---------------------------------------------------
-                home_id = _resolve_team_id(conn, home)
-                away_id = _resolve_team_id(conn, away)
-                if home_id == away_id:
-                    home_id = away_id = None
+                reasons = {}
+                for side, tid, raw in (("home", home_id, hid), ("away", away_id, aid)):
+                    key = (raw or "").strip()
+                    if key and not re.fullmatch("[1-9][0-9]{0,63}", key):
+                        reasons[side] = "invalid_source_id"
+                    elif tid is None:
+                        reasons[side] = "unmapped_source_id" if key else "missing_or_ambiguous_name"
+                if (
+                    hid
+                    and hid.strip() == (aid or "").strip()
+                    and re.fullmatch("[1-9][0-9]{0,63}", hid.strip())
+                ):
+                    reasons = {"both": "same_team"}
+                elif not reasons and home_id == away_id:
+                    reasons["both"] = "same_team"
+                if reasons:
+                    skipped.append({"match_id": mid, "reasons": reasons})
+                    continue
                 has_mapping = can_build_team_dependent_features(home_id, away_id)
                 competition_season_id = _resolve_competition_season_id(conn, league, kt)
+                if competition_season_id is None:
+                    unresolved_seasons.append(mid)
 
                 # ---------------------------------------------------
                 # 4. Compute team profiles
@@ -191,7 +213,7 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
                 profile_team_count = 0
                 team_forms: dict[str, dict[str, Any]] = {}
                 team_strength: dict[str, float] = {}
-                if has_mapping and competition_season_id and home_id and away_id:
+                if has_mapping and home_id and away_id:
                     for side, tname, tid in [
                         ("home", home, home_id),
                         ("away", away, away_id),
@@ -202,6 +224,7 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
                             last_n=10,
                             conn=conn,
                             team_id=tid,
+                            as_of=snap_time,
                         )
                         team_forms[side] = form
                         if form["matches_played"] > 0:
@@ -219,7 +242,7 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
                                 "data_confidence": min(1.0, form["matches_played"] / 10),
                                 "raw_json": form,
                             }
-                            if store_team_season_profile(conn, profile):
+                            if competition_season_id and store_team_season_profile(conn, profile):
                                 profiles_updated += 1
                             team_strength[f"{side}_attack_strength_score"] = profile[
                                 "attack_strength_score"
@@ -237,8 +260,12 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
                 )
 
                 # Basic features
-                home_rest = compute_rest_days(home, kickoff_str, conn, team_id=home_id)
-                away_rest = compute_rest_days(away, kickoff_str, conn, team_id=away_id)
+                home_rest = compute_rest_days(
+                    home, kickoff_str, conn, team_id=home_id, as_of=snap_time
+                )
+                away_rest = compute_rest_days(
+                    away, kickoff_str, conn, team_id=away_id, as_of=snap_time
+                )
                 rest_diff = (
                     (home_rest or 0) - (away_rest or 0)
                     if home_rest is not None and away_rest is not None
@@ -275,7 +302,7 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
                     "home_team_market_value": None,
                     "away_team_market_value": None,
                     "team_market_value_ratio": None,
-                    # Observed official last-10 form, not opponent-adjusted team strength.
+                    # Observed football last-10 form, not opponent-adjusted team strength.
                     "home_attack_strength_score": team_strength.get("home_attack_strength_score"),
                     "away_attack_strength_score": team_strength.get("away_attack_strength_score"),
                     "home_defense_strength_score": team_strength.get("home_defense_strength_score"),
@@ -293,8 +320,8 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
                         "feature_schema_version": FEATURE_SCHEMA_VERSION,
                         "team_form": team_forms,
                         "form_definition": {
-                            "source": "official_settled_history",
-                            "window": "last_10_available_matches_before_kickoff",
+                            "source": "football_completed_history_v1",
+                            "window": "last_10_completed_by_snapshot_3h_estimate",
                             "attack_unit": "goals_for_per_match",
                             "defense_unit": "goals_against_per_match_lower_is_better",
                             "opponent_adjusted": False,
@@ -315,7 +342,7 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
                         "source": "sporttery.cn",
                         "enrichment_sources": [
                             "api-football" if (injury_coverage or lineup_coverage) else None,
-                            "official_settled_history" if profile_team_count else None,
+                            "football_completed_history_v1" if profile_team_count else None,
                         ],
                     },
                 }
@@ -328,6 +355,7 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
                     raise RuntimeError("snapshot insert returned no id")
                 for key, value in dimension_coverage.items():
                     dim_stats[key] += value
+                successful.append(mid)
                 snapshots_built += 1
                 completeness_total += float(completeness["data_completeness_score"])
 
@@ -337,7 +365,7 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
                 print(f"[feature_snapshot_build] error on match {mid}: {e}")
                 continue
 
-    return _snapshot_job_result(
+    result = _snapshot_job_result(
         feature_version=feature_version,
         matches_processed=len(matches),
         snapshots_built=snapshots_built,
@@ -346,6 +374,23 @@ def _run_impl(match_id: int | None = None, dry_run: bool = False) -> dict[str, A
         dim_stats=dim_stats,
         failed_matches=failed_matches,
     )
+
+    result.update(
+        registry=registry,
+        successful_match_ids=successful,
+        skipped_matches=skipped,
+        skipped_count=len(skipped),
+        unresolved_season_match_ids=unresolved_seasons,
+    )
+    if not matches:
+        result.update(quality_status="no_targets", note="no matches to process")
+    elif len(skipped) == len(matches):
+        result.update(status="skipped", quality_status="skipped")
+    return result
+
+
+def refresh_upcoming() -> dict[str, Any]:
+    return run()
 
 
 def run(match_id: int | None = None, dry_run: bool = False) -> dict[str, Any]:

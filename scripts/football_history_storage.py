@@ -162,6 +162,20 @@ def match_history_reference(
             return {**result, "status": "ambiguous"}
         batch = selected["batch_id"]
         source_match = selected["source_match_id"]
+        # Published IDs are immutable. Resolve missing English identities at read
+        # time, without implying that the mapping existed at collection time.
+        team_ids = {side: selected.get(side + "_team_id") for side in ("home", "away")}
+        if selected.get("source_competition_id") in (36, 37) and None in team_ids.values():
+            cur.execute(
+                """SELECT source_team_id, team_id FROM football_team_source_links
+                   WHERE source_name='titan007' AND id_system='league_team'
+                     AND source_team_id IN (%s, %s)""",
+                (str(selected["source_home_team_id"]), str(selected["source_away_team_id"])),
+            )
+            mapped = {row["source_team_id"]: row["team_id"] for row in cur.fetchall()}
+            for side in team_ids:
+                if team_ids[side] is None:
+                    team_ids[side] = mapped.get(str(selected["source_" + side + "_team_id"]))
         result.update(
             status="available",
             batch={
@@ -173,6 +187,8 @@ def match_history_reference(
             },
             source_match={
                 "id": source_match,
+                "home_team_id": team_ids["home"],
+                "away_team_id": team_ids["away"],
                 "home_name": selected["home_name"],
                 "away_name": selected["away_name"],
                 "kickoff_at": selected["kickoff_at"],

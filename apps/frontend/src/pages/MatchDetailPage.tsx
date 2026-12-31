@@ -1,3 +1,6 @@
+import { originLabel } from '../shared/modelOrigin';
+import { matchAnalysisHref } from './useMatchCenterState';
+import { kickoffValue } from '../features/command-center/activeMatches';
 import { dimensionNotes } from '../features/analysis/assessMatch';
 import MatchForm, { comparison, useOverview } from './MatchForm';
 import { useState } from 'react';
@@ -89,8 +92,8 @@ function MatchQuery({ matchId }: MatchDetailPageProps) {
     return result.snapshots;
   });
   const predictionResource = useManualEvidence(async () => {
-    const result = await api.predictions({ match_id: matchId, limit: 50, include_summary: false });
-    if (!Array.isArray(result.predictions) || result.predictions.length > 50 || result.predictions.some(row => row.match_id !== matchId)) throw new Error('预测与所选比赛不一致');
+    const result = await api.predictions({ match_id: matchId, limit: 200, include_summary: false });
+    if (!Array.isArray(result.predictions) || result.predictions.length > 200 || result.predictions.some(row => row.match_id !== matchId)) throw new Error('预测与所选比赛不一致');
     return result.predictions;
   });
   const features: FeatureSnapshot[] = featureResource.data ?? [];
@@ -116,6 +119,16 @@ function MatchQuery({ matchId }: MatchDetailPageProps) {
     { key: 'predict_time', title: '预测时间（北京）', render: v => <>{formatMatchTime(String(v))}<div className="be-note">{timing(String(v), match?.kickoff_time)}</div></> },
     { key: 'model_name', title: '模型', render: v => modelNameLabel(String(v)) },
     { key: 'play_type', title: '玩法', render: (v) => playTypeLabel(String(v)) },
+    { key: 'research_evidence', title: '来源与当时赔率', render: (_, row) => {
+      const evidence = row.research_evidence;
+      const source = originLabel([row]);
+      return <>{source}<div className="be-note">
+        {evidence?.bound_sp != null && evidence.odds_snapshot_time
+          ? <>赔率 {evidence.bound_sp.toFixed(2)}{row.play_type === 'rqspf' && ` · 让球 ${evidence.bound_handicap ?? '待核'}`}
+            <br />{formatMatchTime(evidence.odds_snapshot_time)}（北京）</>
+          : '绑定报价待核'}
+      </div></>;
+    } },
     { key: 'option_code', title: '选项', render: (v, row) => <span className="fqp-mono">{optionLabel(row.play_type, String(v))}</span> },
     {
       key: 'model_probability',
@@ -187,9 +200,10 @@ function MatchQuery({ matchId }: MatchDetailPageProps) {
         </div>
       </Card>
       <div className="be-toolbar">
-        {match && !schedule.error && !finished && (
-          <a className="fqp-btn fqp-btn-primary" href={`#/analysis?section=pre_match&match=${matchId}`}>查看本场推荐</a>
+        {match && !schedule.error && (
+          <a className="fqp-btn fqp-btn-primary" href={matchAnalysisHref(matchId)}>{finished || (match.kickoff_time && kickoffValue(match.kickoff_time) <= Date.now()) ? '回看赛前记录' : '查看本场推荐'}</a>
         )}
+        <a className="fqp-btn" href={`#/war-room/${matchId}`}>进入作战室</a>
         <a className="fqp-btn" href={`#/analysis?section=explanations&factorMatch=${matchId}`}>查看胜平负影响因素</a>
       </div>
       {schedule.data && <MatchForm data={schedule.data.stats} />}
@@ -241,8 +255,8 @@ function MatchQuery({ matchId }: MatchDetailPageProps) {
 
         {activeTab === 'predictions' && (
           <Card>
-            <p>模型概率是模型对结果的估计，市场概率由赔率换算。预期回报率按模型概率和赔率估算，实际结果可能不同。</p>
-            <ReadEvidenceStatus resource={predictionResource} label="刷新模型预测" note="最多 50 条预测" />
+            <p>市场基线由当时赔率换算。市场派生、比分推算和回退均不代表独立判断。后续赔率见官方赔率，缺少精确停售证据时无法核实收盘价。</p>
+            <ReadEvidenceStatus resource={predictionResource} label="刷新模型预测" note="最多 200 条预测" />
             {predictionResource.data === null ? (predictionResource.loading ? <LoadingSpinner text="读取模型预测" /> : null) : <>
             {predictions.length > 0 ? (
               <DataTable

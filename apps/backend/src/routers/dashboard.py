@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from apps.backend.src.db import get_db
 from apps.backend.src.services.odds_movement import list_odds_movements
+from apps.backend.src.services.prediction_source import TODAY_SQL
 from apps.backend.src.services.read_performance import ReadSnapshotCache
 from scripts.business_time import business_now
 
@@ -47,9 +48,7 @@ def _read_today_summary():
     try:
         with get_db() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT match_count, predicted_match_count, ai_stake_today, pending_settlement_count, business_date FROM v_dashboard_today_summary"
-                )
+                cur.execute(TODAY_SQL)
                 row = cur.fetchone()
                 columns = [desc[0] for desc in cur.description]
     except Exception as exc:
@@ -76,6 +75,16 @@ def _read_today_summary():
                     "label": "已预测比赛",
                     "value": data.get("predicted_match_count", 0),
                 },
+                *[
+                    {"key": key, "label": label, "value": data[key]}
+                    for key, label in (
+                        ("baseline_count", "仅市场基线"),
+                        ("independent_count", "有独立判断"),
+                        ("non_independent_count", "含派生或回退且无独立判断"),
+                        ("unknown_count", "来源待核"),
+                    )
+                    if key in data
+                ],
                 {
                     "key": "ai_stake_today",
                     "label": "AI 模拟投入",

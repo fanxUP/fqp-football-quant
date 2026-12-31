@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 
 from scripts.features.populate_teams_leagues import (
     _competition_code,
@@ -29,6 +29,7 @@ def test_upsert_competition_season_reuses_known_competition(mock_conn):
     created = _upsert_competition_season(
         cur,
         league_name="瑞典超级联赛",
+        window=(date(2026, 3, 1), date(2026, 11, 30)),
         kickoff_time=datetime(2026, 7, 16, 19, 0),
     )
 
@@ -37,3 +38,40 @@ def test_upsert_competition_season_reuses_known_competition(mock_conn):
     assert any("FROM competitions" in sql for sql in sql_calls)
     assert any("FROM seasons" in sql for sql in sql_calls)
     assert any("INSERT INTO competition_seasons" in sql for sql in sql_calls)
+
+
+def test_cross_year_and_unconfirmed_seasons():
+    from scripts.features.populate_teams_leagues import season_window
+
+    windows: list[tuple[date, date]] = []
+    league = "英格兰冠军联赛"
+    assert season_window(windows, league, date(2027, 1, 1)) == (
+        date(2026, 8, 14),
+        date(2027, 5, 30),
+    )
+    assert season_window(windows, league, date(2027, 5, 31)) is None
+    assert season_window(windows, "澳大利亚超级联赛", date(2026, 12, 26)) is None
+    windows = [
+        (date(2026, 1, 1), date(2026, 12, 31)),
+        (date(2026, 8, 1), date(2027, 5, 1)),
+    ]
+    assert season_window(windows, league, date(2026, 12, 26)) is None
+
+
+def test_same_name_and_same_side_blocked(mock_conn):
+    from scripts.features.populate_teams_leagues import populate_cursor
+
+    _, cur = mock_conn
+    cur.fetchall.side_effect = [
+        [
+            ("同名", "同名", None, None, "21", "22", None),
+            ("主", "客", None, None, "23", "23", None),
+        ],
+        [],
+        [],
+    ]
+    result = populate_cursor(cur)
+    assert result["ambiguous_teams"] == 2
+    assert result["invalid_sides"] == 2
+    assert result["teams_created"] == 0
+    assert all("INSERT" not in c.args[0] for c in cur.execute.call_args_list)

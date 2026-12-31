@@ -493,6 +493,7 @@ const ENGLISH_SIDEBAR_GROUPS: Record<string, string> = {
 
 const ENGLISH_PANELS: Record<string, string> = {
   today_dashboard: 'Today dashboard',
+  war_room: 'Match room',
   match_center: 'Match center',
   event_center: 'Event center',
   odds_movement: 'Odds movement',

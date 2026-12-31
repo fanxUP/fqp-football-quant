@@ -344,6 +344,15 @@ export interface OfficialOddsSnapshot {
 }
 
 export const api = {
+  roomGames: (day?: string, official?: number) =>
+    request<{ day: string | null; matches: import('../features/war-room/types').Game[] }>(`/api/war-room${qs({day, official})}`),
+  roomBoard: (fixture: number) =>
+    request<import('../features/war-room/types').Board | null>(`/api/war-room/${fixture}`),
+  fixtureReport: (kind: 'fixture' | 'official', id: number) => request<{
+    mode?: string; fixture_id?: number; official_id?: number;
+    pages: { label: string; markdown: string }[];
+    evaluation?: { matches: number; paired?: { n: number; corrected: number; lost: number; brier_delta: number | null }; stages: Record<string, { n: number; model_hits: number; decision_hits: number; brier: number; market_n: number; market_hits: number; purchases: number }> };
+  }>(`/api/fixture-reports/${kind}/${id}`),
   // Health
   health: () => request<{ status: string; service?: string }>('/health'),
 
@@ -444,11 +453,11 @@ export const api = {
   // Shared, read-only supplementary league data. Browsing never collects data.
   leagues: {
     catalog: (dataset?: import('../features/league-center/types').LeagueDataset) => request<import('../features/league-center/types').LeagueCatalog>(`/api/league-data/catalog${qs({ dataset: dataset === 'verified' ? dataset : undefined })}`),
-    season: (id: number, dataset?: import('../features/league-center/types').LeagueDataset) => request<import('../features/league-center/types').LeagueSeasonData>(`/api/league-data/seasons/${id}${qs({ dataset: dataset === 'verified' ? dataset : undefined })}`),
+    season: (id: number, dataset?: import('../features/league-center/types').LeagueDataset, before?: string) => request<import('../features/league-center/types').LeagueSeasonData>(`/api/league-data/seasons/${id}${qs({ before, dataset: dataset === 'verified' ? dataset : undefined })}`),
     fixtures: (query: import('../features/league-center/types').LeagueFixtureQuery) =>
       request<import('../features/league-center/types').LeagueFixturePage>(`/api/league-data/seasons/${query.competitionSeasonId}/fixtures${qs({
         dataset: query.dataset === 'verified' ? query.dataset : undefined,
-        round_id: query.roundId ?? undefined, status: query.status, team_id: query.teamId ?? undefined,
+        lottery: query.lottery, round_id: query.roundId ?? undefined, status: query.status, team_id: query.teamId ?? undefined,
         limit: query.limit, offset: query.offset, batch_id: query.batchId,
       })}`),
   },
@@ -550,6 +559,9 @@ export const api = {
 
   // Reviews
   reviews: {
+    matchCards: (date: string) =>
+      request<{ date: string; cards: import('./types').MatchReviewCard[]; total: number }>(
+        `/api/reviews/match-cards${qs({ date })}`),
     daily: (limit?: number) =>
       request<{ reviews: DailyReview[]; total: number }>(
         `/api/reviews/daily${qs({ limit })}`,
@@ -580,6 +592,7 @@ export const api = {
 
   // Ops health (Stage 8)
   ops: {
+    englishBackfill: () => request<import("./types").EnglishProgress>("/api/ops/english-backfill"),
     health: () => request<Record<string, unknown>>('/api/ops/health'),
     pipeline: () => request<Record<string, unknown>>('/api/ops/pipeline'),
     evidenceChain: (days?: number) =>

@@ -162,7 +162,7 @@ def _resolve_selections(conn, request: CreateTimeMachineTicketRequest) -> list[d
             )
             row = cur.fetchone()
             if not row:
-                raise HTTPException(status_code=422, detail="所选历史比赛或官方封盘赔率不存在")
+                raise HTTPException(status_code=422, detail="所选历史比赛或赛前参考赔率不存在")
             resolved.append(
                 {
                     "match_id": row[0],

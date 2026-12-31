@@ -118,13 +118,27 @@ def _result_from_row(row: list[Any], round_no: int, season: str) -> dict[str, An
     }
 
 
-def normalize_results(data: dict[str, Any], season: str) -> list[dict[str, Any]]:
+def normalize_results(
+    data: dict[str, Any], season: str, *, championship_stage: int | None = None
+) -> list[dict[str, Any]]:
     out = []
     for round_no, rows in sorted(data.get("rounds", {}).items()):
         for row in rows:
-            rec = _result_from_row(row, round_no, season)
-            if rec:
-                out.append(rec)
+            # 英冠半决赛外层是两队及总比分，只有内层两回合各自有比赛 ID。
+            legs = [row]
+            if championship_stage == 88:
+                if not isinstance(row, list) or len(row) != 6:
+                    raise ValueError("英冠附加赛两回合结构有变")
+                legs = row[4:]
+            for leg in legs:
+                rec = _result_from_row(leg, round_no, season)
+                if championship_stage in (88, 90):
+                    if not rec or rec["league_id"] != 37 or not rec["match_id"]:
+                        raise ValueError("英冠附加赛场次无效")
+                    rec["round"] = None
+                    rec["flags"].append({"sub_league_id": championship_stage})
+                if rec:
+                    out.append(rec)
     return out
 
 
@@ -164,6 +178,10 @@ def normalize_standings(data: dict[str, Any]) -> list[dict[str, Any]]:
                     "goals_for_avg": row[agf],
                     "goals_against_avg": row[aga],
                     "points": _int(row[pts]),
+                    # totalScore already includes the cumulative deduction.
+                    "deduction": _int(row[17]) if key == "total" and len(row) > 17 else None,
+                    "deduction_reason": (row[18] or None)
+                    if key == "total" and len(row) > 18 else None,
                 }
             )
     return out

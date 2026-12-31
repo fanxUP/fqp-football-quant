@@ -1,6 +1,6 @@
 # 06_API接口设计
 
-完整接口草案见 api/openapi.yaml。
+本页列出部分业务接口。对照 [OpenAPI 契约](../api/openapi.yaml)、[应用注册](../apps/backend/src/app.py) 与 [契约测试](../tests/test_api/test_openapi_contract.py) 维护。下列兼容路径映射到同名的 `/api/` 处理器，登录要求见 [会话说明](67_登录模块设计.md)。路径存在只证明路由可达，鉴权、输入和实际数据另验。
 
 ## 核心接口
 
