@@ -20,7 +20,7 @@ cp .env.local.example .env.local
 
 ## 独立交付
 
-在仓库根目录执行。首次启用组件控制需要新版监管器在计划维护窗口启动。旧监管器没有控制套接字，命令会退出。采集期间不要用整栈重启来启用它。首次发布前 8066 沿用开发模式。
+在仓库根目录执行。新版监管器在下次正常维护启动时接管组件控制。采集期间不要整栈重启。已登记的旧监管器通过 .runtime/frontend-builds/legacy.pid 过渡，只适用于本机默认端口，status 显示 legacy。控制命令校验监管器目录、父子关系和独立进程组，禁止重启采集和调度。控制套接字生效后优先使用新版，可移除过渡标记。
 
 | 目的 | 命令 |
 | --- | --- |
@@ -28,6 +28,7 @@ cp .env.local.example .env.local
 | 按需开发，Ctrl+C 关闭 | `.venv/bin/python -m scripts.local.components dev` |
 | 低优先级构建当前工作区，记下输出的 web- 目录名 | `.venv/bin/python -m scripts.local.components build` |
 | 发布或回退到指定构建 | `.venv/bin/python -m scripts.local.components publish web-实际目录名` |
+| 回退到开发模式并验证 Vite 客户端 | `.venv/bin/python -m scripts.local.components publish dev` |
 | 仅重载当前工作区 API | `.venv/bin/python -m scripts.local.components api` |
 
 稳定页使用 127.0.0.1:8066 和本机 Vite preview，读取 .runtime/frontend-builds 下选中的产物。开发页使用 127.0.0.1:8067，默认代理同一个 8080 API，写操作仍影响业务数据。自定义端口时给 dev 传入 FQP_BACKEND_PORT。两页都仅在本机使用。前端发布短暂重启页面服务，核对首页内容，失败尝试切回原版本。首次回退目标为开发模式。旧产物保留以供回退。

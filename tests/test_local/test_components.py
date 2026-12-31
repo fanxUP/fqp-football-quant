@@ -66,3 +66,15 @@ def test_frontend_does_not_inherit_backend_config(tmp_path, monkeypatch):
     assert calls[1][0][-2:] == (str(tmp_path / "web-new"), "2")
     for _, options in calls:
         assert options["env"] == {"VITE_PROXY_TARGET": env["VITE_PROXY_TARGET"]}
+
+
+def test_return_to_dev_restarts_only_frontend(builds, monkeypatch):
+    previous = builds / "web-old"
+    previous.mkdir()
+    components.select_build(previous)
+    calls = []
+    monkeypatch.setattr(sys, "argv", ["components", "publish", "dev"])
+    monkeypatch.setattr(components, "restart", lambda *args: calls.append(args))
+    components.main()
+    assert not components.CURRENT.is_symlink()
+    assert calls == [("frontend", {"frontend": 42}, None)]

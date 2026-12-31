@@ -3,7 +3,7 @@
     "node": ">=24 <25"
   },
   "scripts": {
-    "dev": "vite",
+    "dev": "sh local-dev.sh",
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",

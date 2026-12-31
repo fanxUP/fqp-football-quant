@@ -23,6 +23,10 @@ def control(action="status"):
         try:
             client.connect(str(CONTROL))
         except OSError as exc:
+            if not CONTROL.exists() and (BUILDS / "legacy.pid").is_file():
+                from scripts.local.legacy_control import legacy_control
+
+                return legacy_control(action)
             raise SystemExit("组件控制不可用，请在维护窗口启用新版监管器") from exc
         client.sendall(action.encode() + b"\n")
         with client.makefile("rb") as stream:
@@ -48,8 +52,14 @@ def restart(component, before, expected=None):
         time.sleep(1)
         try:
             with opener.open(f"http://127.0.0.1:{port}{route}", timeout=2) as response:
-                if response.status != 200 or (expected and response.read() != expected):
+                if response.status != 200:
                     continue
+                if component == "frontend":
+                    body = response.read()
+                    if expected is None and b"/@vite/client" not in body:
+                        continue
+                    if expected is not None and body != expected:
+                        continue
         except OSError:
             continue
         after = control()["pids"]
@@ -116,17 +126,20 @@ def main():
             restart("backend", before)
             return
         name = args.release or ""
-        path = BUILDS / name
-        if (
-            not name.startswith("web-")
-            or Path(name).name != name
-            or path.is_symlink()
-            or not (BUILDS / (name + ".ready")).is_file()
-        ):
-            parser.error("请指定 build 成功输出的版本目录名")
-        expected = (path / "index.html").read_bytes()
-        if not expected.strip():
-            parser.error("构建首页为空")
+        if name == "dev":
+            path = expected = None
+        else:
+            path = BUILDS / name
+            if (
+                not name.startswith("web-")
+                or Path(name).name != name
+                or path.is_symlink()
+                or not (BUILDS / (name + ".ready")).is_file()
+            ):
+                parser.error("请指定 build 成功输出的版本目录名")
+            expected = (path / "index.html").read_bytes()
+            if not expected.strip():
+                parser.error("构建首页为空")
         previous = CURRENT.resolve() if CURRENT.is_symlink() else None
         print("原版本", previous.name if previous else "dev")
         select_build(path)
