@@ -64,7 +64,8 @@ export default function Pitch({sheets,post}:{sheets:Pair<Sheet>;post:boolean}) {
   const [focus,select]=useState<{p:Player; side:Side; bench:boolean}>();
   const sides:Side[]=['home','away'];
   const player=focus?.p;
-  return <div className="wr-center">
+  return <section className="wr-center" aria-labelledby="wr-pitch-title">
+    <div className="wr-pitch-heading"><h2 id="wr-pitch-title">球场与阵容</h2><span>点击球员查看位置与名单状态</span></div>
     <div className="wr-grass">
       <svg viewBox="0 0 1000 640" preserveAspectRatio="none" aria-hidden="true">
         <rect x="2" y="2" width="996" height="636"/>
@@ -86,19 +87,26 @@ export default function Pitch({sheets,post}:{sheets:Pair<Sheet>;post:boolean}) {
         }));
       })}
     </div>
-    <small>{post?'赛后 ESPN 名单，仅用于复盘':'最新收录名单，与下方预测版本独立'} · 按位置分组示意，非实测坐标</small>
+    <p className="wr-pitch-caption">{post?'赛后 ESPN 名单，仅用于复盘':'最新收录名单，与预测版本独立'}。球员按位置分组示意，位置不是实测坐标。</p>
     {player && <div className={'wr-focus '+focus.side}><span><Portrait id={player.photo}/></span>
       <div><strong>{player.number && '#'+player.number+' '}{player.name}</strong><br/>
       {focus.side==='home'?'主队':'客队'} · {focus.bench?'替补':status(sheets[focus.side],post)} · {player.position||'位置未知'}
       {player.slot && ' · 来源阵位 '+player.slot}</div>
       <button onClick={()=>select(undefined)}>关闭</button></div>}
-    <div className="wr-lists">{sides.map(side=>{
+    <div className="wr-lists" aria-label="两队完整名单">{sides.map(side=>{
       const s=sheets[side];
-      return <details key={side}><summary>{side==='home'?'主':'客'}队名单 · 替补 {s?.bench?.length??'未知'}</summary>
-        {s && [s.starters,s.bench].map((list,index)=><div key={index}>
-          <small>{index?'替补':'首发'} · {list?.length??'未收录'}</small>
-          {list?.map(p=><button key={p.source_key} onClick={()=>select({p,side,bench:!!index})}>{p.name} · {p.position||'—'}</button>)}
-        </div>)}</details>;
+      const groups=s && rowsFor(s).length
+        ? [{label:'替补',list:s.bench,bench:true}]
+        : [{label:'首发',list:s?.starters,bench:false},{label:'替补',list:s?.bench,bench:true}];
+      return <section className={'wr-roster-side '+side} key={side} aria-labelledby={'wr-roster-'+side}>
+        <h3 id={'wr-roster-'+side}>{side==='home'?'主队':'客队'}名单 <small>{status(s,post)}</small></h3>
+        {groups.map(group=><div className="wr-roster-group" key={group.label}>
+          <h4>{group.label} <span>{group.list?.length??'未知'} 人</span></h4>
+          {group.list?.length ? <ul>{group.list.map(p=><li key={p.source_key}>
+            <button type="button" onClick={()=>select({p,side,bench:group.bench})}>{p.name}<span>{p.position||'位置未知'}</span></button>
+          </li>)}</ul> : <p>{group.list?'暂无记录':'名单未收录'}</p>}
+        </div>)}
+      </section>;
     })}</div>
-  </div>;
+  </section>;
 }

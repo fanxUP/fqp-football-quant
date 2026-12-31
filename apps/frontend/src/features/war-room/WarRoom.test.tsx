@@ -36,7 +36,7 @@ it('separates post-match formation and selection from prematch views and resets 
   expect(screen.getByText(/4-2-3-1/)).toBeInTheDocument();
   expect(screen.queryByText('关闭')).toBeNull();
   fireEvent.click(screen.getByText('下一场'));
-  await screen.findByText('西城');
+  await screen.findByRole('heading', { name: '西城' });
   expect(screen.queryByLabelText('Player 0 G')).toBeNull();
   expect(api.fixtureReport).toHaveBeenCalledWith('fixture',9);
 });
@@ -55,5 +55,5 @@ it('keeps replay text separate from a real unlisted forecast',async()=>{
   vi.mocked(api.fixtureReport).mockResolvedValueOnce({fixture_id:8,mode:'历史回放',pages:[{label:'模拟',markdown:'**综合倾向 客胜**'}]});
   render(<WarRoom/>);
   expect(await screen.findByText('55.0% / 30.0% / 15.0%')).toBeInTheDocument();
-  expect(screen.getByText('综合倾向 客胜').closest('details')).not.toHaveAttribute('open');
+  expect(screen.getByText('综合倾向 客胜')).toBeInTheDocument();
 });

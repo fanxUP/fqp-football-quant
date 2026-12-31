@@ -2,6 +2,48 @@ import { useState } from 'react';
 import { api } from '../../core/apiClient';
 import useReadOnlyResource from './useReadOnlyResource';
 
+type SeasonSummary = {
+  team: string;
+  played: string;
+  wins: string;
+  draws: string;
+  losses: string;
+  goalsFor: string;
+  goalsAgainst: string;
+  pointsPerGame: string;
+  goalsForPerGame: string;
+  goalsAgainstPerGame: string;
+};
+
+function seasonSummary(line: string): SeasonSummary | null {
+  if (!line.startsWith('- ')) return null;
+  const marker = line.indexOf('。场均积分');
+  if (marker < 0) return null;
+  const recordStart = line.slice(0, marker).lastIndexOf('　');
+  if (recordStart < 0) return null;
+
+  const team = line.slice(2, recordStart).trim();
+  const record = line.slice(recordStart + 1, marker).trim();
+  const values = line.slice(marker).match(/。场均积分\s*\/\s*进球\s*\/\s*失球\s+(.+)$/)?.[1]
+    ?.split(/\s*\/\s*/).map(value => value.trim());
+  if (!team || !values?.length) return null;
+
+  const season = record.match(/^(\d+)场(\d+)胜(\d+)平(\d+)负，进(\d+)失(\d+)$/);
+  const averages = values.length === 1 && values[0] === '未知' ? ['未知', '未知', '未知'] : values;
+  return {
+    team,
+    played: season?.[1] ?? '—',
+    wins: season?.[2] ?? '—',
+    draws: season?.[3] ?? '—',
+    losses: season?.[4] ?? '—',
+    goalsFor: season?.[5] ?? '—',
+    goalsAgainst: season?.[6] ?? '—',
+    pointsPerGame: averages[0] ?? '—',
+    goalsForPerGame: averages[1] ?? '—',
+    goalsAgainstPerGame: averages[2] ?? '—',
+  };
+}
+
 export function Body({ markdown }: { markdown: string }) {
   return <article style={{ lineHeight: 1.7, overflowWrap: 'anywhere' }}>
     {markdown.split(/\n\n+/).map((block, i) => {
@@ -13,6 +55,22 @@ export function Body({ markdown }: { markdown: string }) {
             <tr key={j}>{line.split('|').slice(1, -1).map((v, k) =>
               j ? <td key={k}>{v}</td> : <th key={k}>{v}</th>)}</tr>)}</tbody>
         </table></div>;
+      const lines = text.split('\n');
+      const seasonRows = lines.map(seasonSummary).filter((row): row is SeasonSummary => row !== null);
+      if (seasonRows.length > 0 && seasonRows.length === lines.length) {
+        const headings = ['球队', '场次', '胜', '平', '负', '进球', '失球', '场均积分', '场均进球', '场均失球'];
+        return <div key={i} className="fixture-report-table-wrap" style={{ overflowX: 'auto' }}>
+          <table className="fixture-report-table" style={{ minWidth: 760, whiteSpace: 'nowrap', borderSpacing: '10px 5px' }}>
+            <thead><tr>{headings.map(label => <th key={label}>{label}</th>)}</tr></thead>
+            <tbody>{seasonRows.map(row => <tr key={row.team}>
+              <th scope="row">{row.team}</th>
+              <td>{row.played}</td><td>{row.wins}</td><td>{row.draws}</td><td>{row.losses}</td>
+              <td>{row.goalsFor}</td><td>{row.goalsAgainst}</td>
+              <td>{row.pointsPerGame}</td><td>{row.goalsForPerGame}</td><td>{row.goalsAgainstPerGame}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>;
+      }
       return <p key={i} style={{ whiteSpace: 'pre-line' }}>{text}</p>;
     })}
   </article>;
