@@ -46,9 +46,14 @@ def changed_paths(event: str, before: str) -> list[str]:
     return [os.fsdecode(name) for name in raw.split(b"\0") if name]
 
 
+def profile(jobs: set[str]) -> str:
+    return "full" if jobs == ALL else "backend"
+
+
 if __name__ == "__main__":
     selected = select(changed_paths(os.environ["GITHUB_EVENT_NAME"], os.getenv("BEFORE", "")))
     print("CI jobs:", sorted(selected))
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
+        print(f"profile={profile(selected)}", file=out)
         for job in sorted(ALL):
             print(f"{job}={str(job in selected).lower()}", file=out)

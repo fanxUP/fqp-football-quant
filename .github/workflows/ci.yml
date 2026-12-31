@@ -17,6 +17,7 @@ jobs:
   scope:
     runs-on: ubuntu-latest
     outputs:
+      profile: ${{ steps.choose.outputs.profile }}
       docs: ${{ steps.choose.outputs.docs }}
       backend: ${{ steps.choose.outputs.backend }}
       frontend: ${{ steps.choose.outputs.frontend }}
@@ -104,9 +105,11 @@ jobs:
           npm run build
 
       - uses: actions/setup-python@v6
+        if: needs.scope.outputs.backend != 'true'
         with:
           python-version: "3.14"
       - name: Check frontend publishing and local runtime contracts
+        if: needs.scope.outputs.backend != 'true'
         run: |
           python -m pip install $(grep -hE '^(pytest|psycopg2-binary)==' requirements{,-dev}.txt)
           python -m pytest -q --confcutdir=tests/test_local \
@@ -299,13 +302,10 @@ jobs:
           DATABASE_URL: postgresql://fqp:fqp_test_password@127.0.0.1:5432/fqp_prematch_test_ci
           FQP_PREMATCH_TEST_DSN: postgresql://fqp:fqp_test_password@127.0.0.1:5432/fqp_prematch_test_ci
 
-      - name: Run tests with coverage
+      - name: Run selected regressions and verify required database results
         run: |
           set -euo pipefail
-          pytest tests apps/backend/src --cov=. --cov-report=xml --cov-report=term \
-            --ignore=tests/test_scripts/test_prematch_schedule.py \
-            --ignore=tests/test_scripts/test_traditional_market_reference.py \
-            --cov-fail-under=50 -m "not slow" --junitxml="${RUNNER_TEMP}/regressions.xml"
+          python -m scripts.ci.regressions "$PROFILE" "${RUNNER_TEMP}/regressions.xml"
           python - <<'PY'
           import os
           from pathlib import Path
@@ -349,6 +349,7 @@ jobs:
               print(f"{module}: {len(selected)} passed, no skips")
           PY
         env:
+          PROFILE: ${{ needs.scope.outputs.profile }}
           DATABASE_URL: postgresql://fqp:fqp_test_password@localhost:5432/fqp_test
           FQP_PI_TEST_DB: postgresql://fqp:fqp_test_password@localhost:5432/fqp_pi_test
           FQP_QUOTA_TEST_REDIS_URL: redis://127.0.0.1:6379/15

@@ -83,6 +83,19 @@ has_symlink_component() {
     return 1
 }
 printf 'Current: %s\nTarget: %s\n' "$ROLLBACK_SHA" "$RELEASE_SHA"
+# A documentation/test-only change has no runtime artifact. Never skip recovery.
+if [[ "$ROLLBACK_SHA" != "$RELEASE_SHA" && ( "$RELEASE_MODE" == --plan || "$RELEASE_MODE" == --apply ) ]]; then
+    if as_checkout_owner git diff --quiet --no-renames "$ROLLBACK_SHA" "$RELEASE_SHA" -- . \
+        ':(exclude)docs/*.md' ':(exclude)README.md' ':(exclude)AGENTS.md' \
+        ':(exclude)tests/*.py' ':(exclude).github/workflows/*.yml'; then
+        echo 'No runtime changes. Skip deployment and keep the current release.'
+        [[ "$RELEASE_MODE" == --plan ]] || exit 2
+        exit 0
+    else
+        diff_status=$?
+        [[ "$diff_status" == 1 ]] || exit "$diff_status"
+    fi
+fi
 # Runtime dependency changes still require a separately prepared release. Only
 # supported frontend changes have a matching lockfile rollback path here.
 if ! as_checkout_owner git diff --quiet "$ROLLBACK_SHA" "$RELEASE_SHA" -- requirements.txt requirements-dev.txt pyproject.toml .python-version .node-version apps/model-bridge/package.json apps/model-bridge/package-lock.json; then
@@ -102,7 +115,7 @@ if [[ "$RELEASE_MODE" == '--plan' ]]; then
     if [[ "$FRONTEND_DEPENDENCIES_CHANGED" == true ]]; then
         echo 'Verified frontend dependency change; rollback will reinstall the prior lockfile.'
     fi
-    echo 'Plan only. Record quality/rollback/HTTP evidence and a migration rehearsal before apply. Ordinary pending migrations require a recent verified backup; --apply-no-backup accepts only reviewed pinned migration sets 123, 124+125, 126, 127, 128, 129, 130, 131, the exact 132+133 prematch scheduling pair, or migration 139 alone after isolated PostgreSQL rehearsals. Migrations 124+125, 126, 127, 128, 129, 130, and 132+133 require isolated PostgreSQL rollback/runtime-role evidence; 131 additionally requires production source-table, queue-seed, trigger, refresh, permission and down-migration evidence plus a report signed with the production host Ed25519 key. The 132+133 rehearsal must prove schedule/odds consumers, published-reference immutability, rollback data preservation, and matching up/down SQL checksums. Migration 139 requires exact up/down SQL checksums, unchanged business rows, a valid/ready recovery index, raw EXPLAIN JSON tied to the reviewed query SHA and showing the restricted fqp role scanning ai_job_runs with the execution-protocol index condition, a report signed by the production host Ed25519 key in namespace fqp-p105-migration-139, rollback removal and valid reapplication; the concurrent-index rehearsal uses 5-second lock and 900-second statement timeouts configured in the migration runner.'
+    echo 'Plan only. Verify target, quality, rollback and protected HTTP smoke. Only pending migrations require a copy rehearsal and verified recent backup. Historical exceptions: see ops/server/LEGACY_MIGRATIONS.md.'
     exit 0
 fi
 [[ -f "$RELEASE_EVIDENCE" ]] || { echo 'Missing release evidence JSON' >&2; exit 1; }

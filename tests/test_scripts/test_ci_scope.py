@@ -60,3 +60,31 @@ def test_missing_push_base(monkeypatch):
 
     monkeypatch.setattr(subprocess, "check_output", missing)
     assert select(changed_paths("push", "a" * 40)) == ALL
+
+
+def test_backend_profile_keeps_required_modules_and_mixed_frontend():
+    from pathlib import Path
+
+    from scripts.ci.regressions import BACKEND, DEDICATED, arguments
+    from scripts.ci.scope import profile
+
+    jobs = select(["apps/frontend/src/pages/Page.tsx", "apps/backend/src/services/foo.py"])
+    args = arguments(profile(jobs), Path("report.xml"))
+    assert "tests" not in args and "--cov=." not in args
+    assert "tests/test_local/test_frontend_publish.py" in args
+    assert all(Path(path).exists() for path in (*BACKEND, *DEDICATED))
+    assert all(f"--ignore={path}" in args for path in DEDICATED)
+    assert "tests/test_api" in args and "tests/test_computation" in args
+    assert "tests/test_sql" in args and "apps/backend/src" in args
+
+
+@pytest.mark.parametrize("paths", [[], ["sql/change.sql"], ["ops/server/deploy.sh"], ["unknown"]])
+def test_full_profile_retains_coverage(paths):
+    from pathlib import Path
+
+    from scripts.ci.regressions import arguments
+    from scripts.ci.scope import profile
+
+    args = arguments(profile(select(paths)), Path("report.xml"))
+    assert "tests" in args and "--cov-fail-under=50" in args
+    assert "-m" not in args[2:]

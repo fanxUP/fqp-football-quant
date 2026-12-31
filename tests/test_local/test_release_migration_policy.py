@@ -10,8 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from ops.server import legacy_migration_evidence as policy
 from ops.server import migrate as migration_runner
-from ops.server import release_migration_policy as policy
+from ops.server import release_migration_policy as release
 from scripts.prediction_job_execution import _RUNNING_OWNER_QUERY
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -272,7 +273,7 @@ def rehearsal_record(directory: Path, pending=None, signing_key: Path | None = N
 def validate(
     record, pending, *, project_root=ROOT, evidence_directory=None, mode="--apply-no-backup"
 ):
-    policy.validate_release_migrations(
+    release.validate_release_migrations(
         record,
         mode,
         pending,
@@ -899,7 +900,7 @@ def test_other_pending_migrations_still_require_a_recent_verified_backup(tmp_pat
     digest = hashlib.sha256(backup.read_bytes()).hexdigest()
     called = []
     monkeypatch.setattr(policy.subprocess, "run", lambda *args, **kwargs: called.append(args))
-    monkeypatch.setattr(policy, "utc_now", lambda: datetime.now(UTC))
+    monkeypatch.setattr(release, "utc_now", lambda: datetime.now(UTC))
 
     with pytest.raises(SystemExit, match="verified pre-deployment backup"):
         validate(
@@ -1529,7 +1530,7 @@ def test_no_backup_131_policy_file_accepts_signed_production_rehearsal(
     evidence_path.write_text(
         json.dumps(prediction_statistics_rehearsal_record(tmp_path, trusted_migration_131_signer))
     )
-    policy.validate_release_file(
+    release.validate_release_file(
         evidence_path,
         "--apply-no-backup",
         MIGRATION_131,
@@ -1587,3 +1588,11 @@ def test_no_backup_130_sql_tampering_is_rejected(tmp_path):
             project_root=tmp_path,
             evidence_directory=tmp_path,
         )
+
+
+def test_standard_release_needs_no_historical_module(monkeypatch, tmp_path):
+    assert release.PREMATCH_PAIR == policy.REVIEWED_NO_BACKUP_PREMATCH
+    monkeypatch.setattr(release, "_legacy", lambda: pytest.fail("unexpected legacy check"))
+    validate({}, [], project_root=tmp_path, mode="--apply")
+    with pytest.raises(SystemExit, match="copy rehearsal"):
+        validate({}, ["163_new.sql"], project_root=tmp_path, mode="--apply")
