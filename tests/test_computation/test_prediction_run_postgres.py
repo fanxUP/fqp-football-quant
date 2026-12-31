@@ -3847,8 +3847,7 @@ def isolated_database(request):
                 kickoff_time TIMESTAMP,
                 match_status VARCHAR(32),
                 home_team_name TEXT,
-                away_team_name TEXT,
-                raw_json JSONB NOT NULL DEFAULT '{}'
+                away_team_name TEXT
             )"""
         )
         cursor.execute(
@@ -4505,6 +4504,7 @@ def test_maher_training_query_excludes_ambiguous_team_names_with_candidate_audit
 
     conn, _schema_name = isolated_database
     with conn.cursor() as cursor:
+        cursor.execute("ALTER TABLE official_matches ADD raw_json JSONB NOT NULL DEFAULT '{}'")
         cursor.executemany(
             "INSERT INTO teams (team_name_cn) VALUES (%s)",
             [("Shared FC",), ("Shared FC",), ("Away One",), ("Home One",)],
@@ -4550,10 +4550,13 @@ def test_maher_training_query_excludes_ambiguous_team_names_with_candidate_audit
 
     assert [sample.match_id for sample in dataset.samples] == [match_ids[1]]
     assert [(entry.match_id, entry.reason) for entry in dataset.manifest.excluded] == [
-        (match_ids[0], f"team_identity_ambiguous:home={shared_ids}"),
+        (
+            match_ids[0],
+            f"team_identity_ambiguous:home=[{','.join(map(str, shared_ids))}]",
+        ),
         (
             match_ids[2],
-            f"match_not_settled;team_identity_ambiguous:home={shared_ids}",
+            f"match_not_settled;team_identity_ambiguous:home=[{','.join(map(str, shared_ids))}]",
         ),
     ]
 
