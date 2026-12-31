@@ -339,11 +339,12 @@ if __name__ == "__main__":
     if args.save:
         # Reports run after both original summaries are safely published.
         try:
-            from scripts.fixture_archive import ROOT, cycle
+            from scripts import fixture_archive
 
             # Only the installed live archive may publish official predictions.
+            archive_root = fixture_archive.ROOT
             daily_ids = set()
-            if (args.directory / "reports").resolve() == ROOT.resolve():
+            if (args.directory / "reports").resolve() == archive_root.resolve():
                 try:
                     from scripts.fixture_official import day_cycle
 
@@ -353,7 +354,9 @@ if __name__ == "__main__":
                             options="-c statement_timeout=15000 -c lock_timeout=500",
                         )
                     ) as official_db:
-                        daily_ids, states = day_cycle(official_db, ROOT, datetime.now(ZONE).date())
+                        daily_ids, states = day_cycle(
+                            official_db, archive_root, datetime.now(ZONE).date()
+                        )
                         print("official day", states)
                 except Exception as exc:
                     print("official day error", type(exc).__name__, file=sys.stderr)
@@ -369,7 +372,9 @@ if __name__ == "__main__":
                     r["fixture_id"] for r in summary["pending"] + summary["challenger"]["pending"]
                 }
                 pending.update(daily_ids)
-                failures = cycle(archive_db, args.directory / "reports", pending, fetch=True)
+                failures = fixture_archive.cycle(
+                    archive_db, args.directory / "reports", pending, fetch=True
+                )
                 print("fixture reports", len(pending), "pending, errors", failures)
         except Exception as exc:
             print("fixture report error", type(exc).__name__, file=sys.stderr)

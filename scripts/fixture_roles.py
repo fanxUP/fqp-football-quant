@@ -6,6 +6,7 @@ import subprocess
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from statistics import mean
+from typing import Any
 
 from scripts.fixture_events import fetch
 from scripts.fixture_independent import (
@@ -211,6 +212,7 @@ def report(name, result):
 
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True, parents=True)
-    details = {"bench": defaultdict(set)}
-    report("tm", compare(*europe(2023, details), details))
+    details: dict[str, Any] = {"bench": defaultdict(set)}
+    games, stats, sheets, xg = europe(2023, details)
+    report("tm", compare(games, stats, sheets, xg, details))
     report("es", compare(*events()))

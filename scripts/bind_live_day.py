@@ -76,7 +76,7 @@ if __name__ == "__main__":
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     rows = {r["event"]: r for r in map(json.loads, args.audit.read_text().splitlines())}
-    counts = Counter()
+    counts: Counter[str] = Counter()
     with closing(psycopg2.connect("dbname=fqp")) as db:
         for i, label in enumerate(("36", "37", "英甲", "英乙"), 1):
             comp = f"eng.{i}"

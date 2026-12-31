@@ -297,7 +297,9 @@ def map_teams(conn) -> dict[str, int]:
                         method, confidence, status = "fuzzy", score, "unmatched"
                 else:
                     method, confidence, status = "fuzzy", 0.0, "unmatched"
+        assert status is not None
         if status == "mapped":
+            assert method is not None
             stats[method] += 1
         else:
             stats[status] += 1

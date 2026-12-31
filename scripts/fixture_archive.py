@@ -11,7 +11,7 @@ from scripts.fixture_forecast import ZONE
 from scripts.fixture_report import header, prob, render
 from scripts.fixture_single import grade, process, run
 
-ROOT = Path(__file__).resolve().parents[1] / "data/analysis/stage5/paired/reports"
+ROOT: Path = Path(__file__).resolve().parents[1] / "data/analysis/stage5/paired/reports"
 LABELS = {
     "early": "提前赛前",
     "assessment": "单关与价格复核",

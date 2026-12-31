@@ -25,16 +25,17 @@ if __name__ == "__main__":
         and not proxy.username
     ):
         env["HTTPS_PROXY"] = f"{proxy.scheme}://{proxy.hostname}:{proxy.port}"
+    program_arguments = [
+        str(root / ".venv/bin/python"),
+        "-B",
+        "-m",
+        "scripts.season_feeds",
+        "--apply",
+    ]
     job = dict(
         Label=label,
         WorkingDirectory=str(root),
-        ProgramArguments=[
-            str(root / ".venv/bin/python"),
-            "-B",
-            "-m",
-            "scripts.season_feeds",
-            "--apply",
-        ],
+        ProgramArguments=program_arguments,
         StartCalendarInterval=dict(Hour=10, Minute=25),
         EnvironmentVariables=env,
         RunAtLoad=True,
@@ -47,7 +48,7 @@ if __name__ == "__main__":
         job.pop("StartCalendarInterval")
         job.update(
             StartInterval=600,
-            ProgramArguments=[*job["ProgramArguments"][:3], "scripts.live_squads"],
+            ProgramArguments=[*program_arguments[:3], "scripts.live_squads"],
             StandardOutPath=str(logs / "live.log"),
             StandardErrorPath=str(logs / "live.err"),
         )
