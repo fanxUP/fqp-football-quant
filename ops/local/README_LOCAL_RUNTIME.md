@@ -18,6 +18,22 @@ cp .env.local.example .env.local
 ./ops/local/manage_local_stack.sh start
 ```
 
+## 独立交付
+
+在仓库根目录执行。首次启用组件控制需要新版监管器在计划维护窗口启动。旧监管器没有控制套接字，命令会退出。采集期间不要用整栈重启来启用它。首次发布前 8066 沿用开发模式。
+
+| 目的 | 命令 |
+| --- | --- |
+| 查看当前版本、端口和进程号 | `.venv/bin/python -m scripts.local.components status` |
+| 按需开发，Ctrl+C 关闭 | `.venv/bin/python -m scripts.local.components dev` |
+| 低优先级构建当前工作区，记下输出的 web- 目录名 | `.venv/bin/python -m scripts.local.components build` |
+| 发布或回退到指定构建 | `.venv/bin/python -m scripts.local.components publish web-实际目录名` |
+| 仅重载当前工作区 API | `.venv/bin/python -m scripts.local.components api` |
+
+稳定页使用 127.0.0.1:8066 和本机 Vite preview，读取 .runtime/frontend-builds 下选中的产物。开发页使用 127.0.0.1:8067，默认代理同一个 8080 API，写操作仍影响业务数据。自定义端口时给 dev 传入 FQP_BACKEND_PORT。两页都仅在本机使用。前端发布短暂重启页面服务，核对首页内容，失败尝试切回原版本。首次回退目标为开发模式。旧产物保留以供回退。
+
+API 命令会短暂停止接口并检查 /health。先确认没有进行中的接口任务，代码和依赖可直接使用。它不切换代码快照，回退需恢复原 API 代码再重载。登录仍遵循后端版本校验。以上操作不执行迁移，不向采集或调度发送控制命令。发布后对照进程号和心跳，另行核查实际页面及业务接口。
+
 ## 管理
 
 ```bash

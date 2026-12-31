@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import fcntl
+import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -71,10 +74,29 @@ def build_process_specs(
     )
 
 
+CONTROL = ROOT / ".runtime/local-components.sock"
+BUILDS = ROOT / ".runtime/frontend-builds"
+
+
 def _start(spec: ProcessSpec, environment: dict[str, str]) -> subprocess.Popen[bytes]:
     print(f"[fqp-local-stack] starting {spec.name}", flush=True)
+    command = spec.command
+    if spec.name == "frontend":
+        current = BUILDS / "current"
+        if current.is_symlink():
+            command = (
+                "node",
+                str(ROOT / "apps/frontend/stable.mjs"),
+                os.path.realpath(current),
+                command[-1],
+            )
+        else:
+            command = (*command, "--strictPort")
+        environment = {
+            k: environment[k] for k in ("PATH", "HOME", "VITE_PROXY_TARGET") if k in environment
+        }
     return subprocess.Popen(
-        spec.command,
+        command,
         cwd=spec.cwd,
         env=environment,
         start_new_session=True,
@@ -122,12 +144,31 @@ def main() -> None:
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
 
-    processes = {spec.name: _start(spec, environment) for spec in specs}
+    CONTROL.parent.mkdir(exist_ok=True)
+    # Hold ownership until all four process groups have stopped.
+    owner = CONTROL.with_suffix(".lock").open("a")
+    try:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        owner.close()
+        raise SystemExit("本机监管器已运行") from None
+    CONTROL.unlink(missing_ok=True)
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(CONTROL))
+    CONTROL.chmod(0o600)
+    listener.listen(2)
+    listener.settimeout(1)
+    processes: dict[str, subprocess.Popen[bytes]] = {}
+    for spec in specs:
+        try:
+            processes[spec.name] = _start(spec, environment)
+        except OSError as exc:
+            print(f"[fqp-local-stack] start {spec.name}: {exc}", flush=True)
     try:
         while not stop_requested:
             for spec in specs:
-                process = processes[spec.name]
-                exit_code = process.poll()
+                process = processes.get(spec.name)
+                exit_code = process.poll() if process else -1
                 if exit_code is None:
                     continue
                 print(
@@ -137,11 +178,43 @@ def main() -> None:
                 time.sleep(2)
                 if stop_requested:
                     break
-                processes[spec.name] = _start(spec, environment)
-            time.sleep(1)
+                try:
+                    processes[spec.name] = _start(spec, environment)
+                except OSError as exc:
+                    print(f"[fqp-local-stack] retry {spec.name}: {exc}", flush=True)
+            try:
+                client, _ = listener.accept()
+            except TimeoutError:
+                continue
+            with client:
+                client.settimeout(1)
+                try:
+                    with client.makefile("rb") as stream:
+                        action = stream.readline(32).rstrip(b"\n")
+                    for spec in specs:
+                        if spec.name in ("backend", "frontend") and action == spec.name.encode():
+                            if spec.name in processes:
+                                _stop(processes[spec.name])
+                            if not stop_requested:
+                                processes[spec.name] = _start(spec, environment)
+                    state = {
+                        "ports": {"backend": backend_port, "frontend": frontend_port},
+                        "pids": {
+                            name: proc.pid
+                            for name, proc in processes.items()
+                            if proc.poll() is None
+                        },
+                    }
+                    client.sendall(json.dumps(state).encode() + b"\n")
+                except OSError as exc:
+                    print(f"[fqp-local-stack] component control: {exc}", flush=True)
     finally:
+        listener.close()
+        CONTROL.unlink(missing_ok=True)
         for spec in reversed(specs):
-            _stop(processes[spec.name])
+            if spec.name in processes:
+                _stop(processes[spec.name])
+        owner.close()
 
 
 if __name__ == "__main__":
