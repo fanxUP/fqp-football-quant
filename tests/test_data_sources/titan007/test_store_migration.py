@@ -42,8 +42,9 @@ def test_standings_keep_net_points_and_source_penalty(tmp_path):
     try:
         for _ in range(2):
             store.save_league(db, 37, "2025-2026", data, [], leagues.normalize_standings(data), {})
-        assert [tuple(r) for r in db.execute(
-            "SELECT points,deduction,deduction_reason FROM league_standings"
-        )] == [(0, 18, "扣18分")]
+        assert [
+            tuple(r)
+            for r in db.execute("SELECT points,deduction,deduction_reason FROM league_standings")
+        ] == [(0, 18, "扣18分")]
     finally:
         db.close()

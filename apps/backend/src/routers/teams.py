@@ -1060,8 +1060,11 @@ def list_all_event_matches():
 
 
 @router.get("/api/war-room")
-def war_room_catalog(day: date | None = None, official: int | None = Query(None, gt=0),
-                     fixture: int | None = Query(None, gt=0)):
+def war_room_catalog(
+    day: date | None = None,
+    official: int | None = Query(None, gt=0),
+    fixture: int | None = Query(None, gt=0),
+):
     if official and fixture:
         raise HTTPException(422, "请选择一种比赛编号")
     from apps.backend.src.services.war_room import ZONE, catalog

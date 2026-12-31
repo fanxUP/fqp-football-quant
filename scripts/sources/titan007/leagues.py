@@ -181,7 +181,8 @@ def normalize_standings(data: dict[str, Any]) -> list[dict[str, Any]]:
                     # totalScore already includes the cumulative deduction.
                     "deduction": _int(row[17]) if key == "total" and len(row) > 17 else None,
                     "deduction_reason": (row[18] or None)
-                    if key == "total" and len(row) > 18 else None,
+                    if key == "total" and len(row) > 18
+                    else None,
                 }
             )
     return out

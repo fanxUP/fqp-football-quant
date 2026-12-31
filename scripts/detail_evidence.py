@@ -556,7 +556,9 @@ def live_evidence(cur, target, history, cutoff, links, regulars=None, samples=No
                                     x["name"] + suffix + "（期间有国内杯赛，需核实是否已执行）"
                                 )
                                 continue
-                            groups["s"].append(x["name"] + suffix + "（本场仍按英超停赛提示，处罚场次待核）")
+                            groups["s"].append(
+                                x["name"] + suffix + "（本场仍按英超停赛提示，处罚场次待核）"
+                            )
                             continue
                         if comp in ("eng.fa", "eng.league_cup", "eng.charity"):
                             scope = (

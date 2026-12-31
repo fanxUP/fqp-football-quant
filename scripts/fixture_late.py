@@ -286,7 +286,8 @@ def update(decision, teams, move, early, shift):
     if risks and decision["price_candidate"]:
         decision.update(
             purchase=False,
-            purchase_reason="临场暂停，" + "、".join(risks)
+            purchase_reason="临场暂停，"
+            + "、".join(risks)
             + ("。" + decision.get("purchase_reason", "") if not decision.get("purchase") else ""),
         )
     decision["late"] = dict(

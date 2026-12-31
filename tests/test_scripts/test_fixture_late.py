@@ -18,7 +18,12 @@ def test_starter_overrides_alert_without_changing_earlier_evidence():
     assert checks["availability"]
     d = dict(pick="3", price_candidate=True, reasons=[], scenarios={"3": "", "0": ""})
     update(d, teams, dict(pairs=[], changes_pp={}), dict(pick="0"), {"3": 1})
-    assert not d["purchase"] and d["price_candidate"] and d["late"]["changed"] and "门前保护" in d["scenarios"]["3"]
+    assert (
+        not d["purchase"]
+        and d["price_candidate"]
+        and d["late"]["changed"]
+        and "门前保护" in d["scenarios"]["3"]
+    )
 
 
 def test_no_ambiguous_replacement():

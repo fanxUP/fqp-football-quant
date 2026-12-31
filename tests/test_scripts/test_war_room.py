@@ -7,8 +7,12 @@ from scripts.live_squads import roster_sheet
 
 def sheet():
     players = [
-        dict(athlete=dict(id=str(i), displayName=f"Player {i}"), starter=i <= 11,
-             jersey=str(i + 20), formationPlace=str(i))
+        dict(
+            athlete=dict(id=str(i), displayName=f"Player {i}"),
+            starter=i <= 11,
+            jersey=str(i + 20),
+            formationPlace=str(i),
+        )
         for i in range(1, 14)
     ]
     return dict(team={"id": "1"}, formation="4-4-2", homeAway="home", roster=players)
@@ -46,9 +50,11 @@ def test_mismatched_opponent_never_shown(monkeypatch):
     proof = dict(team_ids=[1, 2], reference_kickoff=start.isoformat(), league_name="eng.1")
     cur.fetchall.side_effect = [[("42", proof)], [], [(1, "A"), (2, "B")], []]
     data = dict(roster_sheet(sheet()), competition="eng.1", side="home", opponent=3)
+
     def capture(_, target, cutoff):
         assert cutoff < start
         return [(1, "espn", data, cutoff)]
+
     monkeypatch.setattr(war_room, "snapshots", capture)
     monkeypatch.setattr(war_room, "post_sheets", lambda *args: {"home": data})
     result = war_room.board(cur, 3)

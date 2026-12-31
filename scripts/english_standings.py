@@ -41,7 +41,9 @@ def reviewed_deductions(batch, fixtures, before):
             continue
         if source not in mapping:
             raise LookupError("缺少扣分球队")
-        applied.setdefault(mapping[source], []).append((points, f"{date or '赛季开始'} {reason}扣{points}分"))
+        applied.setdefault(mapping[source], []).append(
+            (points, f"{date or '赛季开始'} {reason}扣{points}分")
+        )
     return applied
 
 
@@ -83,7 +85,8 @@ def historical_fixtures(batch, fixtures, before):
     details = batch["quality"]["details"]
     return [
         dict(row, status="scheduled", home_goals=None, away_goals=None)
-        if details[str(row["source_match_id"])]["officialResult"] else row
+        if details[str(row["source_match_id"])]["officialResult"]
+        else row
         for row in fixtures
     ]
 

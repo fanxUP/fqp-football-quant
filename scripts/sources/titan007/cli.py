@@ -522,7 +522,9 @@ def cmd_odds(args) -> int:
                             "handicaphalf": "asian_half",
                             "overunderhalf": "overunder_half",
                         }[typ]
-                        snapshot = odds_parser.vip_snapshot(rows, kickoff, mid, cid, company, odds_type)
+                        snapshot = odds_parser.vip_snapshot(
+                            rows, kickoff, mid, cid, company, odds_type
+                        )
                         if not snapshot:
                             missing.append(f"{cid}/{typ}")
                             continue

@@ -1516,6 +1516,7 @@ def test_screening_archive_is_transactional_and_keeps_attempts(ticket_database, 
         for i, play in [(1, "rqspf"), (2, "spf")]
     ]
     monkeypatch.setattr(job, "load_actionable_predictions", lambda *_: rows)
+
     # This transaction fixture supplies both fixtures via the stubbed prediction loader.
     def no_additional_fixtures(_conn, _archive, included):
         assert included == {1, 2}
@@ -1695,7 +1696,8 @@ def test_focus_prefers_actual_decision_even_if_latest_run_is_empty(ticket_databa
     check = client.get("/api/recommendations/candidates?match_id=1").json()["match_check"]
     assert check["historical"] and check["date"] == "2019-12-31"
     assert check["archives"] == [
-        {"day": "2019-12-31", "run": 1}, {"day": "2020-01-01", "run": None}
+        {"day": "2019-12-31", "run": 1},
+        {"day": "2020-01-01", "run": None},
     ]
     history = client.get("/api/recommendations/checks?day=2019-12-31&check_id=1").json()
     assert len(history["runs"]) == 2 and history["check"]["matches"] == [{"matchId": 1}]

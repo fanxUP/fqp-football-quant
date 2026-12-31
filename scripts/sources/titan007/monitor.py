@@ -260,7 +260,9 @@ class OddsMonitor:
                         # Live alerts still use the newest tick. Never overwrite the
                         # shared historical snapshot with a rolling quote.
                         kickoff = odds_parser.odds_kickoff(self.conn, mid, {})
-                        snapshot = odds_parser.vip_snapshot(rows, kickoff, mid, cid, company, odds_type)
+                        snapshot = odds_parser.vip_snapshot(
+                            rows, kickoff, mid, cid, company, odds_type
+                        )
                         if snapshot:
                             store.save_odds(self.conn, [snapshot])
                         store.save_odds_history(self.conn, mid, cid, odds_type, "vip", rows)

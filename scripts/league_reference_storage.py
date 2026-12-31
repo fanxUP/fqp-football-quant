@@ -460,8 +460,11 @@ def league_season(conn, season_id, *, dataset="reference", before=None):
                        WHERE h.batch_id=%s AND h.source_competition_id::text=%s
                          AND h.source_season=%s
                          AND m.kickoff_time AT TIME ZONE 'Asia/Shanghai' > h.kickoff_at""",
-                    (batch["raw_payload"]["history_batch"], batch["source_competition_id"],
-                     batch["source_season"]),
+                    (
+                        batch["raw_payload"]["history_batch"],
+                        batch["source_competition_id"],
+                        batch["source_season"],
+                    ),
                 )
                 later = {r["mid"]: r["kickoff"] for r in cur.fetchall()}
                 fixtures = [
@@ -469,7 +472,9 @@ def league_season(conn, season_id, *, dataset="reference", before=None):
                     for r in fixtures
                 ]
             finished, tables = calculate(
-                teams, historical_fixtures(batch, fixtures, before), before,
+                teams,
+                historical_fixtures(batch, fixtures, before),
+                before,
                 deductions=reviewed_deductions(batch, fixtures, before),
             )
             standings = {

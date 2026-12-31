@@ -177,7 +177,9 @@ def run(db, apply):
                 peer = clubs.get(ALIASES.get(other_name, other_name))
                 candidates = candidates | reciprocal[club, action, window_name(name), peer]
                 if peer and peer != club and action.endswith((" In", " Out")):
-                    candidates = candidates | index[peer, window_name(name), action.endswith(" Out")]
+                    candidates = (
+                        candidates | index[peer, window_name(name), action.endswith(" Out")]
+                    )
                 counts["rows"] += 1
                 try:
                     if apply:

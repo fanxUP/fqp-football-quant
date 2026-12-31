@@ -98,7 +98,10 @@ JOB_DEFINITIONS: dict[str, JobDefinition] = {
         timedelta(hours=2),
     ),
     "fixture_sales_refresh": JobDefinition(
-        "赛前独立预测发布", "11 至 22 时每 5 分钟检查，休市跳过", "model", max_age=timedelta(hours=13)
+        "赛前独立预测发布",
+        "11 至 22 时每 5 分钟检查，休市跳过",
+        "model",
+        max_age=timedelta(hours=13),
     ),
     "recommendation_candidate": JobDefinition(
         "推荐候选生成",

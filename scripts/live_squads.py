@@ -72,16 +72,21 @@ def roster_sheet(r):
             continue
         if p.get("starter") is not True and p.get("starter") is not False:
             continue
-        (xi if p["starter"] else bench).append(dict(
-            source_key="espn:" + key, name=athlete["displayName"],
-            position=(p.get("position") or {}).get("abbreviation"),
-            number=p.get("jersey"), slot=p.get("formationPlace"),
-        ))
+        (xi if p["starter"] else bench).append(
+            dict(
+                source_key="espn:" + key,
+                name=athlete["displayName"],
+                position=(p.get("position") or {}).get("abbreviation"),
+                number=p.get("jersey"),
+                slot=p.get("formationPlace"),
+            )
+        )
     if len(xi) == len({x["source_key"] for x in xi}) == 11:
         if not bench or len({x["source_key"] for x in xi + bench}) != len(xi + bench):
             bench = None
-        return dict(starters=xi, bench=bench, formation=r.get("formation"),
-                    club=str(r["team"]["id"]))
+        return dict(
+            starters=xi, bench=bench, formation=r.get("formation"), club=str(r["team"]["id"])
+        )
 
 
 # Reviewed Transfermarkt club IDs -> ESPN club IDs, independent of league membership.
@@ -312,7 +317,7 @@ def run(domain):
         if path.exists() and 0 <= time.time() - path.stat().st_mtime < 240:
             try:
                 cached = json.loads(path.read_bytes())
-            except (ValueError, OSError):
+            except ValueError, OSError:
                 cached = None
             if (
                 isinstance(cached, dict)

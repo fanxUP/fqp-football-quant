@@ -41,26 +41,43 @@ def test_regular_results_and_history_boundary():
             calculate(teams, invalid)
 
 
-@pytest.mark.parametrize("instant,expected", [
-    ("2025-10-24T22:59:59+00:00", 0),
-    ("2025-10-25T07:00:00+08:00", 12),
-    ("2025-12-01T23:59:59+00:00", 12),
-    ("2025-12-02T00:00:00+00:00", 18),
-])
+@pytest.mark.parametrize(
+    "instant,expected",
+    [
+        ("2025-10-24T22:59:59+00:00", 0),
+        ("2025-10-25T07:00:00+08:00", 12),
+        ("2025-12-01T23:59:59+00:00", 12),
+        ("2025-12-02T00:00:00+00:00", 18),
+    ],
+)
 def test_split_penalties(instant, expected):
     from scripts.english_standings import reviewed_deductions
 
     before = datetime.fromisoformat(instant)
     teams = {i: {"id": i} for i in (1, 2)}
     fixtures = [
-        dict(source_match_id=str(i), home_team_id=i, away_team_id=3-i,
-             round_id="r1", status="finished", home_goals=0, away_goals=0,
-             kickoff=datetime(2025, 8, i, tzinfo=UTC))
+        dict(
+            source_match_id=str(i),
+            home_team_id=i,
+            away_team_id=3 - i,
+            round_id="r1",
+            status="finished",
+            home_goals=0,
+            away_goals=0,
+            kickoff=datetime(2025, 8, i, tzinfo=UTC),
+        )
         for i in teams
     ]
-    batch = dict(source_competition_id="37", source_season="2025-2026",
-                 raw_payload={"fixtures": [dict(source_id="1", home_source_id=336),
-                                           dict(source_id="2", home_source_id=51)]})
+    batch = dict(
+        source_competition_id="37",
+        source_season="2025-2026",
+        raw_payload={
+            "fixtures": [
+                dict(source_id="1", home_source_id=336),
+                dict(source_id="2", home_source_id=51),
+            ]
+        },
+    )
     penalties = reviewed_deductions(batch, fixtures, before)
     _, tables = calculate(teams, fixtures, before, deductions=penalties)
     assert tables["all"][-1]["points"] == 2 - expected
@@ -72,14 +89,30 @@ def test_official_supplement_requires_publication_and_finished_window():
     from scripts.english_standings import historical_fixtures
 
     at = datetime(2026, 12, 27, 9, tzinfo=UTC)
-    batch = {"imported_at": at, "quality": {"details": {
-        "1": {"officialResult": True}, "2": {"officialResult": False},
-    }}}
+    batch = {
+        "imported_at": at,
+        "quality": {
+            "details": {
+                "1": {"officialResult": True},
+                "2": {"officialResult": False},
+            }
+        },
+    }
     teams = {i: {"id": i} for i in (1, 2)}
-    games = [dict(source_match_id=str(i), round_id="r1", kickoff=at-timedelta(hours=6),
-                  home_team_id=i, away_team_id=3-i, status="finished", home_goals=1, away_goals=2)
-             for i in teams]
-    for before, count in [(at-timedelta(seconds=1), 1), (at, 2), (None, 2)]:
+    games = [
+        dict(
+            source_match_id=str(i),
+            round_id="r1",
+            kickoff=at - timedelta(hours=6),
+            home_team_id=i,
+            away_team_id=3 - i,
+            status="finished",
+            home_goals=1,
+            away_goals=2,
+        )
+        for i in teams
+    ]
+    for before, count in [(at - timedelta(seconds=1), 1), (at, 2), (None, 2)]:
         visible = historical_fixtures(batch, games, before)
         assert len(calculate(teams, visible, before)[0]) == count
     assert games[0]["status"] == "finished"

@@ -23,7 +23,13 @@ from scripts.simulator_calculator import payout_cap
 from scripts.sporttery_collection_health import CollectionIssue, get_sporttery_collection_issues
 from scripts.sporttery_sales import SportterySalesWindow, get_sporttery_sales_window
 
-ALL_MODELS = ["fixture_independent", "market_baseline", "elo_rating", "dixon_coles", "maher_poisson"]
+ALL_MODELS = [
+    "fixture_independent",
+    "market_baseline",
+    "elo_rating",
+    "dixon_coles",
+    "maher_poisson",
+]
 MIN_EVIDENCE_QUALITY = 30
 STAKE_UNIT = 2.0
 MAX_DAILY_SELECTIONS = min(5, int(AGENT_DAILY_BUDGET / STAKE_UNIT))
@@ -394,9 +400,21 @@ def load_recommendation_candidates(
             entry["reasonCode"], entry["reason"] = explain(match_id)
         for item in values:
             archive[item["match_id"]]["valuePick"] = {
-                key: item[key] for key in ("play_type", "option_code", "model_probability",
-                                          "sp_value", "ev", "single_allowed", "prediction_id",
-                                          "odds_snapshot_id", "handicap", "model_name", "feature_snapshot_id", "data_quality")
+                key: item[key]
+                for key in (
+                    "play_type",
+                    "option_code",
+                    "model_probability",
+                    "sp_value",
+                    "ev",
+                    "single_allowed",
+                    "prediction_id",
+                    "odds_snapshot_id",
+                    "handicap",
+                    "model_name",
+                    "feature_snapshot_id",
+                    "data_quality",
+                )
             }
         for candidate in candidates:
             archive[candidate["match_id"]]["pick"] = {
@@ -425,7 +443,9 @@ def load_recommendation_candidates(
         note = "首选结果无正期望，且不支持单关"
     else:
         note = f"官方赔率不可用或模型证据完整度未达到 {MIN_EVIDENCE_QUALITY} 分"
-    return CandidatePool("insufficient_conditions", note, match_check=check, value_candidates=values)
+    return CandidatePool(
+        "insufficient_conditions", note, match_check=check, value_candidates=values
+    )
 
 
 def _lock_daily_budget_plan(conn: Any, decision_date: date) -> LockedBudgetPlan:

@@ -106,7 +106,13 @@ def decide(ctx, market, probabilities, note=None):
             )
         )
     manual = note["probabilities"][pick] if note else None
-    if sale and model == pick and probabilities[pick] > threshold and manual is not None and manual <= threshold:
+    if (
+        sale
+        and model == pick
+        and probabilities[pick] > threshold
+        and manual is not None
+        and manual <= threshold
+    ):
         reason = "原人工判断未超过报价盈亏平衡点，模型优势缺乏交叉支持"
     candidate = bool(
         sale
