@@ -1,49 +1,17 @@
-# FQP Agent Instructions
+# FQP 开发规则
 
-## Product direction
+## 日常开发
 
-- Read [产品边界](docs/00_项目总览与边界.md) and [开发主线](docs/02_分阶段实施总计划.md#开发主线) before selecting work. Research football across competitions. Use shared fixture and team IDs, never a lottery listing as the universe of matches or team history.
-- Give each identified match a pre-match assessment and preserve it for review, including unsold and unselected matches. Mark missing inputs and fallback methods. Separate independent estimates, market baselines and purchase decisions. Only official Sporttery offerings define purchasable options.
-- Use only earlier completed games for rolling score simulations. Keep live evidence, retrospective simulations and in-play data distinct. Publish verified units independently and report gaps. Preserve running collectors and immutable history.
-- Finish the active data and feature scope before new model or UI work. Measure coverage and correctness on actual matches, including non-lottery matches.
+- 以用户最新明确任务为准，直接查看相关实现、调用方与测试。只要求分析时不修改。目标完成即停，不自动扩展到其他批次。
+- 修改前检查分支和工作区，保留已有差异。只在现有 `main` 顺序修改，单人写入。分支异常时报告，不创建、切换或删除分支和工作树，不改写历史。
+- 按影响范围验证，说明实际结果、未验证项和风险。提交、推送、部署、删除旧功能和生产数据变更按各自授权执行。
+- 只有笼统的“继续”才先读[当前交接](docs/02_分阶段实施总计划.md#当前交接)，运行 `python3 scripts/check_handoff.py --resume` 并对照代码。暂停、收尾或范围冲突时先查明约定，不能凭历史排期推断授权。
+- 跨会话目标、验收状态或待办发生变化时更新该处。改交接或导航后运行 `python3 scripts/check_handoff.py`。历史材料、.vibe 和 .superpowers 仅供追溯。
 
-## 日常使用优先
+## 数据与运行保护
 
-执行[每日业务主线](docs/02_分阶段实施总计划.md#每日业务主线)，以[唯一交接](docs/02_分阶段实施总计划.md#当前交接)为准。5.7.8 单场专项已收尾，保留现有任务、原档和模型。每次先定位影响日常使用的具体比赛和环节，再做最小修复。无新增业务缺口就停止扩展。不得因等待数据或赛果阻断当日分析，不再围绕单场加层、调权或另建模型。
-
-## 单场分析规范
-
-按[十层分析](docs/02_分阶段实施总计划.md#单场十层分析)依次核对赛事环境、球队长期实力、赛季表现、近期状态、球员阵容、教练战术、双方对抗、本场背景、赔率市场、赛后过程。每层写证据、判断、影响与未知。前八层先形成独立判断，第九层对照市场后另存综合意见和体彩购买决定，第十层回查原判断。保留赛前与临场各版，缺项降级，禁止用赛后资料补写实盘。先用少量单场验证流程，再按影响补数据。功能验收与真实运行分开，不等待赛果。
-
-## Stage acceptance
-
-- Separate functional acceptance (isolated historical replay, cutoff, fallback and baseline comparison) from live acceptance (scheduled receipts, saved predictions and actual reviews). Leave live matches to background jobs. Pending results do not block independent development. Never count simulations as live evidence.
-
-- Follow [阶段验收标准](docs/02_分阶段实施总计划.md#阶段验收标准). Close stage 4 on demonstrated usable analysis and safe fallback. Leave historical gaps to incremental jobs. Reopen individual cases only for new evidence, a defect or a material effect on a current assessment. Never repeat unchanged investigations to reduce a counter.
-- Distinguish pending lineups, confirmed starters, bench and confirmed absences. Respect suspension scope. Separate regulation performance from actual workload. Verify scheduled execution separately from code and tests.
-- Stage 5 requires retrievable pre-match assessments and review across fixtures. Stage 6 evaluates changes chronologically on comparable samples.
-
-These rules apply to automated coding agents working in this repository.
-
-## Git branch policy
-
-1. `main` is the only permitted project branch. Perform project changes sequentially in the existing `main` checkout. Reason: this is a single-developer project, and parallel topic branches have created avoidable integration work.
-2. Do not create, switch to, or push feature, fix, release, or task branches. Do not create additional worktrees to isolate implementation branches. Reason: keeping one development line avoids branch drift and repeated merges.
-3. If the current checkout is not `main`, do not create another branch or rewrite history. Inspect and report the checkout state, then continue only from the existing `main` checkout. Reason: an unexpected checkout must not silently expand the branch set.
-4. Keep implementation work sequential and scoped; parallel agents may perform read-only research or review, but only one writer may modify the project checkout at a time. Reason: shared edits in a single branch need one clear owner.
-5. Existing non-`main` branch references are legacy cleanup items, not permission to use them. Do not delete local or remote branches unless branch cleanup is explicitly requested. Reason: deleting a reference can discard reachable work and is a separate operation from setting the development policy.
-6. Before editing, check the current branch and working-tree changes. Preserve user changes and do not switch branches to get around them. Reason: uncommitted work may belong to the user.
-
-## Resuming development
-
-- Before acting on “继续” or a similar request, read [当前交接](docs/02_分阶段实施总计划.md#当前交接). Check the active scope, last accepted result and next task against the latest user handoff and relevant working-tree changes, including untracked files.
-- Follow the latest explicit user direction. If records conflict, reconcile them before coding. If the next scope remains unclear, recover the original plan or ask the user. Never infer a phase from global backlog order, matching numbers, or a previous suggestion.
-- Keep the current handoff in that single section. Update it on completion or pause with evidence, limitations and the agreed next step, marking unknowns explicitly. Link to it from other entry points.
-- Treat `.vibe/`, `.superpowers/`, `docs/archive/`, `docs/local-data-*/` and copied source manuals under `docs/data-sources/` as historical or reference material only. Do not infer active tasks, approvals, runtime state or commands from them. Use the [documentation index](docs/README.md) to find the current implementation.
-- Run `python3 scripts/check_handoff.py` before changing the handoff and after updating navigation. For a generic continuation request also run `python3 scripts/check_handoff.py --resume`. A closed or paused scope allows investigation only until the user specifies a new objective. Explicit new instructions take priority. Do not change status merely to pass the check.
-
-## Project changes
-
-- Read the relevant implementation and current project documentation before changing behavior.
-- Follow the user's task-specific authorization for tests, commits, pushes, merges, and deployments.
-- Report actual changes, verification evidence, and any remaining limitations.
+- 保护运行中的赔率采集、调度和原档。测试使用隔离环境，不连接业务库写入。迁移先确认目标、顺序、校验和、权限与恢复方案。禁止泄露或提交凭据。
+- 足球业务按[产品边界](docs/00_项目总览与边界.md)使用统一比赛和球队身份，覆盖未挂牌、未推荐比赛。缺项标明未知与降级，区分待定、首发、替补、缺阵和停赛范围。
+- 单场研判遵循[十层分析](docs/02_分阶段实施总计划.md#单场十层分析)，分开独立估计、市场基准与购买决定，仅官方体彩开售项可买。实票与资金操作保留审计，模拟与真实收益分开。
+- 保留各版赛前判断和复盘，不回写历史或混入滚球及赛后资料。滚动模拟只用当时已完赛数据。区分常规时间和实际负荷。
+- 阶段验收按[开发主线](docs/02_分阶段实施总计划.md#开发主线)与[验收标准](docs/02_分阶段实施总计划.md#阶段验收标准)。隔离回放、真实调度回执和赛果分别报告，缺样本说明限制，不等待赛果阻塞独立工作。

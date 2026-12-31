@@ -28,7 +28,7 @@ curl -fsS http://127.0.0.1:8080/health/ready
 
 ## 开发入口
 
-日常开发先核对 [仓库规则](AGENTS.md)、本页、[本机历史核验记录](PROJECT_MANIFEST.md)、[文档索引](docs/README.md) 和 [当前交接](docs/02_分阶段实施总计划.md#当前交接)。`.vibe/`、`.superpowers/`、历史验收和本机取证只供追溯。变更文档后运行 `python3 scripts/check_handoff.py`。
+日常开发按[仓库规则](AGENTS.md)直接核对相关实现。笼统续做时读[当前交接](docs/02_分阶段实施总计划.md#当前交接)，需要背景时查[文档索引](docs/README.md)。历史材料仅供追溯。
 
 | 想弄清什么 | 去哪里 |
 | --- | --- |

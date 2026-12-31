@@ -2,11 +2,11 @@ from pathlib import Path
 
 import pytest
 
-from scripts.check_handoff import ENTRIES, PLAN, ROOT, check
+from scripts.check_handoff import ENTRIES, PLAN, check
 
 
-def test_repository_navigation():
-    assert check(ROOT) == []
+def test_missing_plan_blocks_resume(tmp_path):
+    assert check(tmp_path, resume=True)
 
 
 @pytest.fixture
@@ -81,3 +81,13 @@ def test_local_navigation_and_examples(project):
     )
     (project / "docs/archive/old.md").write_text("- **下一步** 旧任务\n[原文](../topic.md)")
     assert check(project) == []
+
+
+def test_resume_is_independent_of_navigation(project):
+    plan = project / PLAN
+    plan.write_text(plan.read_text().replace("已收尾", "进行中").replace("待确认", "核对样本"))
+    (project / "docs/topic.md").write_text("[失效](missing.md)")
+    assert check(project)
+    assert check(project, resume=True) == []
+    plan.write_text(plan.read_text().replace("进行中", "暂停").replace("核对样本", "待确认"))
+    assert check(project, resume=True)

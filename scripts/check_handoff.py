@@ -70,14 +70,18 @@ def _check_links(root: Path, name: str, text: str, errors: list[str]) -> None:
 def check(root: Path, resume: bool = False) -> list[str]:
     root = root.resolve()
     errors: list[str] = []
-    names = {path.relative_to(root).as_posix() for path in (root / "docs").rglob("*.md")}
-    for name in sorted(names | set(ENTRIES) | {PLAN}):
+    names = {PLAN}
+    if not resume:
+        names.update(ENTRIES)
+        names.update(path.relative_to(root).as_posix() for path in (root / "docs").rglob("*.md"))
+    for name in sorted(names):
         path = root / name
         if not path.is_file():
             errors.append(f"{name} 缺失")
             continue
         text = _markdown(path)
-        _check_links(root, name, text, errors)
+        if not resume:
+            _check_links(root, name, text, errors)
         count = len(re.findall(r"(?m)^#{1,6}[ \t]+当前交接[ \t]*$", text))
         if count != int(name == PLAN):
             errors.append(f"{name} 交接标题重复或缺失")
@@ -102,7 +106,7 @@ def check(root: Path, resume: bool = False) -> list[str]:
             errors.append("交接状态与下一步不一致")
         if resume and status != "进行中":
             errors.append("没有已约定的进行中任务，请核对用户指令，勿自动续做")
-    if (root / "plans").is_dir() and any((root / "plans").rglob("*.md")):
+    if not resume and (root / "plans").is_dir() and any((root / "plans").rglob("*.md")):
         errors.append("根目录 plans 存在平行计划，请归入统一计划或归档")
     return errors
 
@@ -110,7 +114,8 @@ def check(root: Path, resume: bool = False) -> list[str]:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--resume", action="store_true", help="检查是否允许按原交接续做")
-    issues = check(ROOT, parser.parse_args().resume)
+    resume = parser.parse_args().resume
+    issues = check(ROOT, resume)
     if issues:
         sys.exit("\n".join(issues))
-    print("交接结构、文档链接与章节检查通过")
+    print("交接状态允许续做" if resume else "交接结构、文档链接与章节检查通过")
