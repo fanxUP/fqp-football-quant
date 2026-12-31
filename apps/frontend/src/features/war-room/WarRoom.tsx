@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { roomParams, positiveId, remember } from './location';
+import { useEffect, useState } from 'react';
 import { api } from '../../core/apiClient';
 import type { MatchDetailSections, LeagueAnalysis } from '../../core/types';
 import useManualEvidence from '../../pages/useManualEvidence';
@@ -93,15 +94,21 @@ function PriorModels({id,kickoff}:{id:number;kickoff:string}) {
     <small>{resource.loading?'读取赛前预测…':'模型记录暂不可用'}</small>;
 }
 
-function Forecast({m,board}:{m:Game;board?:Board}) {
+type Identity = Pick<Game,'official'|'fixture'>;
+function Forecast({m,board,byFixture}:{m:Identity & {kickoff?:string};board?:Board;byFixture:boolean}) {
   const report=useManualEvidence(async()=>{
-    const r=await api.fixtureReport(m.official?'official':'fixture',(m.official||m.fixture)!);
+    const r=byFixture ? await api.fixtureReport('fixture',m.fixture!) : await api.fixtureReport('official',m.official!);
     if (r.pages.length && ((m.fixture && r.fixture_id!==m.fixture)||(m.official&&r.official_id!==m.official))) throw Error('身份冲突');
     return r;
   });
-  const [index,setIndex]=useState(0);
+  const [version,setVersion]=useState(()=>roomParams().get('version'));
   const replay=report.data?.mode==='历史回放';
-  const pages=report.data?.pages||[], page=pages[index];
+  const pages=report.data?.pages||[];
+  const index=version ? pages.findIndex(p=>p.label===version) : 0;
+  const page=pages[index];
+  useEffect(()=>{
+    if (page && !version) remember({version:page.label});
+  },[page,version]);
   const {row,verdict,value}=highlights(replay?'':page?.markdown||'');
   const form=board?.form;
   const original=!replay&&page?row?.[2]:form&&['3','1','0'].map(k=>(form.probabilities[k]*100).toFixed(1)+'%').join(' / ');
@@ -113,11 +120,13 @@ function Forecast({m,board}:{m:Game;board?:Board}) {
         <small>{row?.[1]||(!page && form?.cutoff?.replace('T',' '))}</small>
       </div>
     </div>
-    {pages.length>1&&<div className="wr-version-strip">
+    {report.data && !pages.length && <p role="status">此编号暂无单场报告</p>}
+    {pages.length>0 && index<0 && <p role="alert">指定版本不存在，请选择已有版本。</p>}
+    {(pages.length>1 || index<0 && pages.length>0)&&<div className="wr-version-strip">
       <span className="wr-version-label">查看版本</span>
       <nav className="wr-version-nav" aria-label="预测版本">
         {pages.map((p,i)=><button type="button" key={p.label} aria-pressed={i===index}
-          onClick={()=>setIndex(i)}>{p.label}</button>)}
+          onClick={()=>{remember({version:p.label});setVersion(p.label);}}>{p.label}</button>)}
       </nav>
       <small className="wr-version-hint">横向浏览</small>
     </div>}
@@ -129,10 +138,10 @@ function Forecast({m,board}:{m:Game;board?:Board}) {
       <div className="wr-metric"><span>综合倾向</span><b>{row?.[5]||'待评估'}</b></div>
       <div className="wr-metric"><span>存档购买决定</span><b>{row?.[6]||'无记录'}</b></div>
     </div>
-    {report.error && <p className="wr-inline-error" role="alert">报告读取失败，当前比赛的其它资料仍可查看。</p>}
+    {report.error && <p className="wr-inline-error" role="alert">报告读取失败或比赛身份冲突，未展示该报告。</p>}
     {verdict && <p className="wr-verdict">{verdict}</p>}{value&&<p className="wr-value">{value}</p>}
     {!page && form?.prior_only && <p className="wr-note">缺少历史样本，仅有先验估计</p>}
-    {!page&&!form&&m.official&&!report.loading&&<PriorModels id={m.official} kickoff={m.kickoff}/>}
+    {!pages.length&&!form&&m.kickoff&&m.official&&!report.loading&&<PriorModels id={m.official} kickoff={m.kickoff}/>}
     {page&&<section className="wr-full-report" key={index} aria-labelledby="wr-full-report-title">
       <div className="wr-full-report-heading">
         <div><span>本场报告</span><h3 id="wr-full-report-title">完整分析与复盘</h3></div>
@@ -143,7 +152,7 @@ function Forecast({m,board}:{m:Game;board?:Board}) {
   </section>;
 }
 
-function Match({m}:{m:Game}) {
+function Match({m,byFixture}:{m:Game;byFixture:boolean}) {
   const [post,setPost]=useState(false);
   const resource=useManualEvidence(async()=>{
     if (!m.fixture) return null;
@@ -179,45 +188,108 @@ function Match({m}:{m:Game}) {
     {post&&<p className="wr-mode-note">正在查看赛后记录。以下预测仍为原始赛前存档。</p>}
     {resource.loading&&<p className="wr-loading">正在读取阵容…</p>}
     <div className="wr-grid">{team('home')}<Pitch key={String(post)+String(!!b)+String(!!roster.data)} sheets={sheets} post={post}/>{team('away')}</div>
-    <Forecast m={m} board={b}/>
+    <Forecast m={m} board={b} byFixture={byFixture}/>
   </>;
 }
 
-function Schedule({day,official,change}:{day?:string;official?:number;change:(day:string)=>void}) {
-  const catalog=useManualEvidence(()=>api.roomGames(day,day?undefined:official));
-  const [id,pick]=useState(official&&!day?'o'+official:'');
-  const [filter,search]=useState('');
+function Schedule({day,initial,change}:{day?:string;initial:Identity;change:(day:string)=>void}) {
+  const catalog=useManualEvidence(()=>api.roomGames(day,initial.official??undefined,initial.fixture??undefined));
+  const [target,setTarget]=useState(initial);
+  const [filter,search]=useState(()=>roomParams().get('q')||'');
   const [revision,reload]=useState(0);
-  const list=(catalog.data?.matches||[]).filter(m=>[m.home,m.away,m.league,m.code].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
   const [opened]=useState(Date.now);
-  const upcoming=list.findIndex(g=>Date.parse(g.kickoff+'+08:00')>opened);
-  const index=id?list.findIndex(m=>keyOf(m)===id):Math.max(0,upcoming);
-  const m=list[index];
+  const games=catalog.data?.matches||[];
+  const filtered=(q:string)=>games.filter(m=>[m.home,m.away,m.league,m.code].join(' ').toLowerCase().includes(q.trim().toLowerCase()));
+  const list=filtered(filter);
+  const requested=target.fixture||target.official;
+  const candidates=requested ? games.filter(g=>target.fixture ? g.fixture===target.fixture : g.official===target.official) : [];
+  const automatic=(rows:Game[])=>rows.find(g=>Date.parse(g.kickoff+'+08:00')>opened)??rows[0];
+  const m=requested ? (candidates.length===1 ? candidates[0] : undefined) : automatic(list);
+  // Pin the actual match even when the search selected it automatically.
+  useEffect(()=>{
+    if (!requested && m) remember({
+      day:null, official:m.official?String(m.official):null,
+      fixture:!m.official && m.fixture?String(m.fixture):null,
+    });
+  },[requested,m,filter]);
+  const index=m?list.indexOf(m):-1;
+  const conflict=catalog.data?.conflict || candidates.length>1;
+  function pick(game?:Game, query=filter) {
+    const next={official:game?.official??null,fixture:game?.official?null:game?.fixture??null};
+    setTarget(next);
+    search(query);
+    const params=new URLSearchParams();
+    if (next.official) params.set('official',String(next.official));
+    else if (next.fixture) params.set('fixture',String(next.fixture));
+    else if (catalog.data?.day) params.set('day',catalog.data.day);
+    if (query) params.set('q',query);
+    if (m && (game ?? automatic(filtered(query)))===m && !(target.fixture && m.official)) {
+      const version=roomParams().get('version');
+      if (version) params.set('version',version);
+    }
+    history.replaceState(history.state,'','#/war-room?'+params);
+  }
   return <>
     <div className="wr-tools wr-choose" role="group" aria-label="比赛选择">
       <input type="date" aria-label="北京时间开球日期" value={catalog.data?.day||day||''} onChange={e=>change(e.target.value)}/>
-      <input type="search" placeholder="球队、联赛或场次" aria-label="查找比赛" value={filter} onChange={e=>{search(e.target.value);pick('');}}/>
-      <button disabled={index<=0} onClick={()=>pick(keyOf(list[index-1]))}>上一场</button>
-      <select aria-label="选择比赛" value={m?keyOf(m):''} onChange={e=>pick(e.target.value)}>
-        {!m&&<option value="">未选中比赛</option>}
+      <input type="search" placeholder="球队、联赛或场次" aria-label="查找比赛" value={filter} onChange={e=>pick(undefined,e.target.value)}/>
+      <button disabled={index<=0} onClick={()=>pick(list[index-1])}>上一场</button>
+      <select aria-label="选择比赛" value={index>=0?keyOf(list[index]):''} onChange={e=>pick(list.find(g=>keyOf(g)===e.target.value))}>
+        {index<0&&<option value="">未选中比赛</option>}
         {list.map(x=><option key={keyOf(x)} value={keyOf(x)}>{x.kickoff.slice(11,16)}　{x.home} vs {x.away}　{x.code||x.league}</option>)}
       </select>
-      <button disabled={index<0||index+1>=list.length} onClick={()=>pick(keyOf(list[index+1]))}>下一场</button>
-      <button onClick={()=>{void catalog.refresh();reload(revision+1);}}>刷新</button>
+      <button disabled={index<0||index+1>=list.length} onClick={()=>pick(list[index+1])}>下一场</button>
+      <button disabled={catalog.loading} onClick={()=>{void catalog.refresh();reload(revision+1);}}>刷新</button>
     </div>
-    {catalog.error?<p role="alert">赛程读取失败，请刷新。</p>:m?<Match key={keyOf(m)+'-'+revision} m={m}/>:<p>{catalog.loading?'正在读取比赛…':'没有对应比赛，请调整日期或搜索条件。'}</p>}
+    {catalog.error&&<p role="alert">赛程读取失败，请刷新。</p>}
+    {m ? <Match key={keyOf(m)+'-'+revision+'-'+Boolean(target.fixture)} m={m} byFixture={!!target.fixture||!m.official}/> :
+      catalog.loading ? <p>正在读取比赛…</p> : requested ? <>
+        <p className="wr-note">{target.fixture?'足球比赛':'官方比赛'} #{requested} · {conflict?'赛程映射冲突':catalog.error?'赛程不可用':'未找到对应赛程'}，仅按原编号查询存档。</p>
+        <Forecast key={revision} m={target} byFixture={!!target.fixture}/>
+      </> : <p>没有对应比赛，请调整日期或搜索条件。</p>}
   </>;
 }
 
-export default function WarRoom({official}:{official?:number}) {
-  const [date,setDate]=useState('');
-
+export default function WarRoom({legacy}:{legacy?:string}) {
+  const [params]=useState(roomParams);
   const [wide,setWide]=useState(false);
+  const [date,setDate]=useState(params.get('day')||'');
+  const [reset,setReset]=useState(false);
+  const ids=[...(legacy===undefined?[]:[legacy]),...params.getAll('official'),...params.getAll('fixture')];
+  const id=positiveId(ids[0]||'');
+  const invalid=!reset && (ids.length>1 || ids.length===1 && !id);
+  const fixture=params.has('fixture');
+  const initial={fixture:!reset&&fixture&&id||null,official:!reset&&!fixture&&id||null};
+  function change(day:string) {
+    history.replaceState(history.state,'','#/war-room'+(day?'?day='+day:''));
+    setReset(true);
+    setDate(day);
+  }
   return <div className={'wr'+(wide?' wr-wide':'')} onKeyDown={e=>{if(e.key==='Escape')setWide(false);}}>
     <header className="wr-title">
       <div><h1>单场作战室</h1><p>按北京时间开球日查看比赛、阵容和赛前判断；缺项以 — 表示</p></div>
       <button onClick={()=>setWide(!wide)}>{wide?'退出全屏':'全屏'}</button>
     </header>
-    <Schedule key={date} day={date||undefined} official={official} change={setDate}/>
+    <form className="wr-tools wr-lookup" onSubmit={e=>{
+      e.preventDefault();
+      const data=new FormData(e.currentTarget);
+      const input=e.currentTarget.elements.namedItem('number') as HTMLInputElement;
+      const number=positiveId(input.value);
+      if (!number) {
+        input.setCustomValidity('请输入有效的正整数编号');
+        input.reportValidity();
+        return;
+      }
+      location.hash='/war-room?'+data.get('kind')+'='+number;
+    }}>
+      <select name="kind" aria-label="编号类型" defaultValue={fixture?'fixture':'official'}>
+        <option value="official">官方比赛编号</option><option value="fixture">足球比赛编号</option>
+      </select>
+      <input name="number" onInput={e=>e.currentTarget.setCustomValidity('')} aria-label="比赛编号" placeholder="输入编号查比赛或存档" inputMode="numeric" pattern="[1-9][0-9]*" required/>
+      <button>按编号查询</button>
+      <a href="#/models">查看各阶段统计</a>
+    </form>
+    {invalid?<p role="alert">请只指定一个有效的正整数比赛编号。<button onClick={()=>change('')}>返回赛程</button></p>:
+      <Schedule key={date+reset} day={date||undefined} initial={initial} change={change}/>}
   </div>;
 }

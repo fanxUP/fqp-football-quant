@@ -1,11 +1,15 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import WarRoom from './WarRoom';
 import { rowsFor } from './Pitch';
 import { api } from '../../core/apiClient';
 import type { Board, Game } from './types';
 
 vi.mock('../../core/apiClient',()=>({api:{roomGames:vi.fn(),roomBoard:vi.fn(),fixtureReport:vi.fn()}}));
+
+beforeEach(() => {
+  window.history.replaceState({}, '', '/');
+});
 
 const starters=['G','LB','CD-L','CD-R','RB','LM','RM','AM-L','AM','AM-R','F'].map((position,i)=>({
   position,slot:String(i+1),source_key:'espn:'+i,name:'Player '+i
@@ -45,7 +49,7 @@ it('blocks mismatched team IDs and retains the independent report',async()=>{
   vi.mocked(api.roomBoard).mockResolvedValueOnce({...data,teams:[20,10]});
   vi.mocked(api.fixtureReport).mockResolvedValueOnce({fixture_id:8,pages:[{label:'提前',markdown:'**综合倾向 主胜**'}]});
   render(<WarRoom/>);
-  await waitFor(()=>expect(screen.getByRole('alert')).toHaveTextContent('身份核验失败'));
+  await waitFor(()=>expect(screen.getByText('本场阵容或身份核验失败。')).toBeInTheDocument());
   expect(screen.queryByLabelText('Player 0 G')).toBeNull();
   expect(screen.getAllByText('综合倾向 主胜').length).toBeGreaterThan(0);
 });
@@ -56,4 +60,36 @@ it('keeps replay text separate from a real unlisted forecast',async()=>{
   render(<WarRoom/>);
   expect(await screen.findByText('55.0% / 30.0% / 15.0%')).toBeInTheDocument();
   expect(screen.getByText('综合倾向 客胜')).toBeInTheDocument();
+});
+
+it('opens an explicit football fixture, restores its requested report version and review section',async()=>{
+  window.history.replaceState({}, '', '/#/war-room?fixture=8&version=临场&section=review');
+  setup();
+  vi.mocked(api.roomBoard).mockResolvedValueOnce(data);
+  vi.mocked(api.fixtureReport).mockResolvedValueOnce({fixture_id:8,pages:[
+    {label:'提前',markdown:'## 10　赛后复盘\n\n提前版本正文'},
+    {label:'临场',markdown:'## 10　赛后复盘\n\n临场版本正文'},
+  ]});
+
+  render(<WarRoom/>);
+
+  expect(await screen.findByText('临场版本正文')).toBeInTheDocument();
+  expect(api.roomGames).toHaveBeenCalledWith(undefined, undefined, 8);
+  expect(api.roomBoard).toHaveBeenCalledWith(8);
+  expect(api.fixtureReport).toHaveBeenCalledWith('fixture', 8);
+  expect(screen.getByRole('button', { name: '临场' })).toHaveAttribute('aria-pressed', 'true');
+  fireEvent.click(screen.getByRole('button', { name: '提前' }));
+  expect(await screen.findByText('提前版本正文')).toBeInTheDocument();
+  expect(window.location.hash).toContain('version=%E6%8F%90%E5%89%8D');
+});
+
+it('loads the report by original number when its match is missing from the catalog',async()=>{
+  window.history.replaceState({}, '', '/#/war-room?official=456');
+  vi.mocked(api.roomGames).mockResolvedValue({day:null,matches:[]});
+  vi.mocked(api.fixtureReport).mockResolvedValue({official_id:456,pages:[]});
+
+  render(<WarRoom/>);
+
+  expect(await screen.findByText('此编号暂无单场报告')).toBeInTheDocument();
+  expect(api.fixtureReport).toHaveBeenCalledWith('official', 456);
 });

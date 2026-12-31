@@ -43,7 +43,7 @@ const routes = [
   { path: '/login', render: () => <LoginPage /> },
   { path: '/', render: () => <DashboardPage /> },
   { path: '/war-room', render: () => <WarRoom /> },
-  { path: '/war-room/:id', render: (p: Record<string, string>) => <WarRoom key={p.id} official={Number(p.id)} /> },
+  { path: '/war-room/:id', render: (p: Record<string, string>) => <WarRoom legacy={p.id} /> },
   { path: '/matches', render: () => <MatchesPage /> },
   { path: '/matches/:id', render: (p: Record<string, string>) => <MatchDetailPage matchId={Number(p.id)} /> },
   { path: '/recommendations', render: () => <RedirectTo path="/analysis?section=pre_match" /> },
@@ -83,14 +83,14 @@ createRouter(routes);
 
 // ---- Page outlet ----
 function PageOutlet() {
-  const { currentPath, params } = useRouter();
+  const { currentPath, params, hash } = useRouter();
   const { translate } = useLanguage();
 
   const route = matchRoute(currentPath, routes)?.route;
   if (route) {
     return (
       <Suspense fallback={<LoadingSpinner text={translate('加载页面...')} size="lg" />}>
-        <div key={currentPath} className="fqp-page-transition">
+        <div key={currentPath.startsWith('/war-room') ? hash : currentPath} className="fqp-page-transition">
           {route.render(params)}
         </div>
       </Suspense>

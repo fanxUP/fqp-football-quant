@@ -35,7 +35,7 @@ function ConfirmedMatches({ date }: { date: string }) {
       const signals = row.modelSignals?.filter(s => s.playType === 'spf') ?? [];
       return <details key={row.matchId}>
         <summary>{row.homeTeamName} {row.result.homeGoals}–{row.result.awayGoals} {row.awayTeamName}</summary>
-        <a href={'#/war-room/'+row.matchId}>进入作战室</a>
+        <a target="_blank" rel="noopener" title="在新标签页打开作战室" href={'#/war-room/'+row.matchId+'?section=review'}>进入作战室</a>
         {row.oddsComparisonStatus === 'cutoff_unknown' && <p>缺精确停售时间，无法严格核对收盘赔率。</p>}
         {!signals.length && <p>没有赛前胜平负记录。</p>}
         {signals.map(signal => <p key={JSON.stringify([signal.modelName, signal.optionCode])}>

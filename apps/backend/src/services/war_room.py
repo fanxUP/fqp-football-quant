@@ -9,7 +9,20 @@ from scripts.live_squads import ALIASES, CLUBS, roster_sheet
 ZONE = ZoneInfo("Asia/Shanghai")
 
 
-def catalog(cur, day, official):
+def catalog(cur, day, official, fixture=None):
+    if fixture:
+        cur.execute("""
+            select distinct ( (evidence->>'reference_kickoff')::timestamptz
+                              at time zone 'Asia/Shanghai')::date
+            from football_fixture_source_links
+            where fixture_id=%s and (source_name,id_system) in
+                  (('sporttery','jc.matchId'),('espn','event'))
+              and evidence->>'reference_kickoff' is not null
+        """, (fixture,))
+        dates = cur.fetchall()
+        if len(dates) != 1:
+            return {"day": None, "matches": [], "conflict": bool(dates)}
+        day = dates[0][0]
     if official:
         cur.execute("select kickoff_time::date from official_matches where id=%s", (official,))
         row = cur.fetchone()
@@ -25,8 +38,11 @@ def catalog(cur, day, official):
           and (j.evidence->>'reference_kickoff')::timestamptz=m.kickoff_time at time zone 'Asia/Shanghai'
         where m.kickoff_time >= %s and m.kickoff_time < %s
         """, (day, day + timedelta(days=1)))
-    rows = [dict(official=o, kickoff=k.isoformat(), league=l, home=h, away=a,
-                 fixture=f, teams=t, code=c) for o,k,l,h,a,f,t,c in cur.fetchall()]
+    rows = [dict(official=official_id, kickoff=kickoff.isoformat(), league=league_name,
+                 home=home_team, away=away_team, fixture=fixture_id,
+                 teams=team_ids, code=code)
+            for official_id, kickoff, league_name, home_team, away_team,
+            fixture_id, team_ids, code in cur.fetchall()]
     linked = {r["fixture"] for r in rows}
     cur.execute("""
         select e.fixture_id,e.evidence,h.team_name_cn,a.team_name_cn

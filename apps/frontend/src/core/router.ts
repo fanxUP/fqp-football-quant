@@ -8,6 +8,7 @@ export interface Route {
 }
 
 export interface RouterState {
+  hash: string;
   currentPath: string;
   params: Record<string, string>;
   navigate: (path: string) => void;
@@ -56,7 +57,7 @@ export function navigate(path: string) {
 }
 
 function notify() {
-  const state: RouterState = { ...parseHash(), navigate };
+  const state: RouterState = { ...parseHash(), hash: window.location.hash, navigate };
   _listeners.forEach((fn) => fn(state));
 }
 
@@ -67,12 +68,13 @@ export function createRouter(routes: Route[]) {
 export function useRouter(): RouterState {
   const [state, setState] = useState<RouterState>(() => ({
     ...parseHash(),
+    hash: window.location.hash,
     navigate,
   }));
 
   useEffect(() => {
     const handler = () => {
-      setState({ ...parseHash(), navigate });
+      setState({ ...parseHash(), hash: window.location.hash, navigate });
     };
     _listeners.push(handler);
     window.addEventListener('hashchange', notify);

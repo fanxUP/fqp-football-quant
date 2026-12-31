@@ -203,7 +203,7 @@ function MatchQuery({ matchId }: MatchDetailPageProps) {
         {match && !schedule.error && (
           <a className="fqp-btn fqp-btn-primary" href={matchAnalysisHref(matchId)}>{finished || (match.kickoff_time && kickoffValue(match.kickoff_time) <= Date.now()) ? '回看赛前记录' : '查看本场推荐'}</a>
         )}
-        <a className="fqp-btn" href={`#/war-room/${matchId}`}>进入作战室</a>
+        <a className="fqp-btn" target="_blank" rel="noopener" title="在新标签页打开作战室" href={`#/war-room/${matchId}`}>进入作战室</a>
         <a className="fqp-btn" href={`#/analysis?section=explanations&factorMatch=${matchId}`}>查看胜平负影响因素</a>
       </div>
       {schedule.data && <MatchForm data={schedule.data.stats} />}

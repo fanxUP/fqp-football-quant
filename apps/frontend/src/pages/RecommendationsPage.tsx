@@ -439,7 +439,7 @@ export default function RecommendationsPage({ embedded = false, focusId, onMatch
     return <div className="be-page">
       <Card title={check?.home && check.away ? `${check.home} VS ${check.away}` : first ? `${first.home_team} VS ${first.away_team}` : `比赛 #${focusId}`}>
         <div className="be-status">
-          <a href={'#/war-room/'+focusId}>进入作战室</a>
+          <a target="_blank" rel="noopener" title="在新标签页打开作战室" href={'#/war-room/'+focusId}>进入作战室</a>
           <a href={`#/matches/${focusId}${matchFilters()}`}>查看比赛详情</a>
           {!check?.historical && <button type="button" onClick={() => { void recResource.refresh(); void candidateResource.refresh(); }}>刷新预测</button>}
         </div>

@@ -11,6 +11,24 @@ from scripts.business_time import business_now
 
 
 class TestPredictionsEndpoint:
+    def test_fixture_evaluation_reads_existing_projection_only(self, client, tmp_path):
+        import json
+
+        projection = {"matches": 3, "stages": {"提前": {"n": 3}}}
+        (tmp_path / "evaluation.json").write_text(json.dumps(projection), encoding="utf-8")
+        with patch("scripts.fixture_archive.ROOT", tmp_path):
+            response = client.get("/api/fixture-reports/evaluation")
+
+        assert response.status_code == 200
+        assert response.json() == projection
+
+    def test_fixture_evaluation_returns_null_when_no_projection_exists(self, client, tmp_path):
+        with patch("scripts.fixture_archive.ROOT", tmp_path):
+            response = client.get("/api/fixture-reports/evaluation")
+
+        assert response.status_code == 200
+        assert response.json() is None
+
     def test_live_recommendations_remain_visible_during_official_rest_time(self, client):
         closed_window = MagicMock(is_open=False)
         closed_window.as_dict.return_value = {

@@ -344,14 +344,15 @@ export interface OfficialOddsSnapshot {
 }
 
 export const api = {
-  roomGames: (day?: string, official?: number) =>
-    request<{ day: string | null; matches: import('../features/war-room/types').Game[] }>(`/api/war-room${qs({day, official})}`),
+  fixtureEvaluation: () => request<FixtureEvaluation | null>('/api/fixture-reports/evaluation'),
+  roomGames: (day?: string, official?: number, fixture?: number) =>
+    request<{ day: string | null; conflict?: boolean; matches: import('../features/war-room/types').Game[] }>(`/api/war-room${qs({day, official, fixture})}`),
   roomBoard: (fixture: number) =>
     request<import('../features/war-room/types').Board | null>(`/api/war-room/${fixture}`),
   fixtureReport: (kind: 'fixture' | 'official', id: number) => request<{
     mode?: string; fixture_id?: number; official_id?: number;
     pages: { label: string; markdown: string }[];
-    evaluation?: { matches: number; paired?: { n: number; corrected: number; lost: number; brier_delta: number | null }; stages: Record<string, { n: number; model_hits: number; decision_hits: number; brier: number; market_n: number; market_hits: number; purchases: number }> };
+    evaluation?: FixtureEvaluation;
   }>(`/api/fixture-reports/${kind}/${id}`),
   // Health
   health: () => request<{ status: string; service?: string }>('/health'),
@@ -833,3 +834,5 @@ export const api = {
 
   },
 };
+
+type FixtureEvaluation = { matches: number; paired?: { n: number; corrected: number; lost: number; brier_delta: number | null }; stages: Record<string, { n: number; model_hits: number; decision_hits: number; brier: number; market_n: number; market_hits: number; purchases: number }> };

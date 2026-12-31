@@ -6,7 +6,7 @@ describe('getModelLineVisual', () => {
     const firstPass = MODEL_ORDER.map((modelName) => getModelLineVisual(modelName).color);
     const secondPass = MODEL_ORDER.map((modelName) => getModelLineVisual(modelName).color);
 
-    expect(MODEL_ORDER).toHaveLength(19);
+    expect(MODEL_ORDER).toHaveLength(20);
     expect(new Set(firstPass).size).toBe(MODEL_ORDER.length);
     expect(secondPass).toEqual(firstPass);
   });

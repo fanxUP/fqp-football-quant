@@ -12,6 +12,7 @@ const apiMocks = vi.hoisted(() => ({
   modelOverview: vi.fn(),
   calibrationProfiles: vi.fn(),
   bindings: vi.fn(),
+  fixtureEvaluation: vi.fn(),
 }));
 
 const freshSummaryMeta = {
@@ -26,6 +27,7 @@ const freshSummaryMeta = {
 
 vi.mock('../core/apiClient', () => ({
   api: {
+    fixtureEvaluation: apiMocks.fixtureEvaluation,
     predictions: apiMocks.predictions,
     researchPredictions: apiMocks.researchPredictions,
     modelProviders: { bindings: apiMocks.bindings },
@@ -46,6 +48,7 @@ vi.mock('./models/ModelDiagnosticsPanel', () => ({ default: () => <div>模型诊
 describe('ModelsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    apiMocks.fixtureEvaluation.mockResolvedValue(null);
     apiMocks.bindings.mockResolvedValue({ bindings: [] });
     apiMocks.predictions.mockResolvedValue({
       predictions: [],

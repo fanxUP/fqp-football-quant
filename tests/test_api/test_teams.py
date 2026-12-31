@@ -35,6 +35,13 @@ def test_match_detail_preserves_zero_and_unknown_numeric_evidence(client, value)
 
 
 class TestTeamsEndpoint:
+    def test_war_room_rejects_two_match_identifier_namespaces(self, client):
+        with patch("apps.backend.src.routers.teams.get_db") as get_db:
+            response = client.get("/api/war-room?official=1&fixture=2")
+
+        assert response.status_code == 422
+        get_db.assert_not_called()
+
     def test_count_only_does_not_read_team_profiles_or_list_payload(self, client, mock_conn):
         conn, cur = mock_conn
         conn.__enter__.return_value = conn

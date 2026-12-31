@@ -1,3 +1,4 @@
+import ArchiveEvaluation from './ArchiveEvaluation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLanguage } from '../app/LanguageContext';
 import { api } from '../core/apiClient';
@@ -140,6 +141,7 @@ export default function ModelsPage() {
       <ModelEvaluationPanel models={evalModels} loading={evalLoading} error={evalError} onRetry={loadEvaluation}
         history={!historyLoading && !historyError && performanceHistory.days === days ? performanceHistory : undefined}
         days={days} historyLoading={historyLoading} />
+      <ArchiveEvaluation />
       <section aria-label={translate('近期命中率')}>
       <h2 className="models-page-section-title">{translate('近期命中率')}</h2>
       <ModelPerformanceToolbar days={days} modelNames={modelNames} selectedModels={selectedModels} onDaysChange={setDays} onSelectedModelsChange={setSelectedModels} />

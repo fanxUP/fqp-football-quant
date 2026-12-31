@@ -1,3 +1,5 @@
+import { useEffect } from 'react';
+import { roomParams, remember, roomHref } from './location';
 import { Body as MarkdownBody } from '../command-center/FixtureReport';
 
 type ReportSection = { id: string; title: string; blocks: string[] };
@@ -35,11 +37,12 @@ function markdownRows(block: string): TableRow[] {
     .map(cells);
 }
 
-function table(headers: string[], rows: TableRow[], className = '', numericColumns: number[] = [], centeredColumns: number[] = []) {
+function table(headers: string[], rows: TableRow[], className = '', numericColumns: number[] = [], centeredColumns: number[] = [], columnWidths?: string[]) {
   const numeric = new Set(numericColumns);
   const centered = new Set(centeredColumns);
   const columnClass = (index: number) => numeric.has(index) ? 'wr-col-number' : centered.has(index) ? 'wr-col-center' : undefined;
   return <div className="wr-report-table-wrap"><table className={'wr-report-table '+className}>
+    {columnWidths && <colgroup>{columnWidths.map((width, index) => <col key={index} style={{ width }}/>)}</colgroup>}
     <thead><tr>{headers.map((header, index) => <th className={columnClass(index)} key={index} scope="col">{header}</th>)}</tr></thead>
     <tbody>{rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((value, index) =>
       index === 0 ? <th key={index} scope="row">{value || '—'}</th> : <td className={columnClass(index)} key={index}>{value || '—'}</td>)}</tr>)}</tbody>
@@ -237,9 +240,10 @@ function reviewBlock(block: string) {
     else other.push(line);
   }
   if (!stageRows.length && !marketRows.length && !statsRows.length && !eventRows.length) return null;
+  const reviewWidths = ['18%', '20%', '22%', '18%', '22%'];
   return <>
-    {stageRows.length > 0 && table(['阶段', '模型方向', '实际结果概率', 'Brier 分数', '综合结果'], stageRows, 'wr-report-review', [2, 3])}
-    {marketRows.length > 0 && table(['市场', '首选方向', '实际赛果概率', '较初始变化'], marketRows, '', [2, 3])}
+    {stageRows.length > 0 && table(['阶段', '模型方向', '实际结果概率', 'Brier 分数', '综合结果'], stageRows, 'wr-report-review', [2, 3], [], reviewWidths)}
+    {marketRows.length > 0 && table(['市场', '首选方向', '实际赛果概率', '较初始变化', ''], marketRows.map(row => [...row, '']), 'wr-report-review', [2, 3], [], reviewWidths)}
     {statsRows.length > 0 && table(['指标', '主队', '客队'], statsRows, '', [], [1, 2])}
     {eventRows.length > 0 && table(['时间', '比赛事件', '比分'], eventRows, 'wr-report-events', [], [2])}
     {other.length > 0 && (bulletBlock(other.join('\n')) ?? <MarkdownBody markdown={other.join('\n')}/>)}</>;
@@ -302,12 +306,21 @@ function introCard(block: string, index: number) {
 
 export default function ReportBody({ markdown }: { markdown: string }) {
   const report = splitReport(markdown);
+  const target = roomParams().get('section');
+  const sectionKey = (s: ReportSection) => /^10[　 ]|^赛后复盘/.test(s.title) ? 'review' : s.id;
+  const active = report.sections.find(s => sectionKey(s) === target)?.id;
+  useEffect(() => {
+    if (active) document.getElementById(active)?.scrollIntoView?.({block:'start'});
+  }, [active, markdown]);
   return <div className="wr-report-body">
+    {target && !active && <p role="status">{target==='review'?'此版本暂无赛后复盘':'此版本没有指定章节'}</p>}
     {report.title && <h3 className="wr-report-match-title">{report.title}</h3>}
     {report.intro.length > 0 && <div className="wr-report-overview">{report.intro.map(introCard)}</div>}
     {report.sections.length > 0 && <nav className="wr-report-nav" aria-label="完整报告章节">
-      {report.sections.map(section => <a key={section.id} href={'#'+section.id} onClick={event => {
+      {report.sections.map(section => <a key={section.id} href={roomHref({section:sectionKey(section)})} onClick={event => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
+        remember({section:sectionKey(section)});
         document.getElementById(section.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }}>{section.title.replace(/^\d+　/, '')}</a>)}
     </nav>}

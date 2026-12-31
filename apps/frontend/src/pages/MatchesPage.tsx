@@ -128,7 +128,7 @@ export default function MatchesPage() {
               {scope === 'history' && match.result_status && <span>{matchResultStatusLabel(match.result_status)}</span>}
             </div>
             <div className="mc-teams"><TeamName name={match.home_team_name} /><span className="fqp-versus">{scope === 'history' && match.ft_home != null && match.ft_away != null ? `${match.ft_home} : ${match.ft_away}` : 'VS'}</span><TeamName name={match.away_team_name} /></div>
-            <div className="mc-row-actions"><button type="button" aria-pressed={selected?.match_id === match.match_id} aria-label={`查看分析 ${match.match_num_str || `#${match.match_id}`} ${match.home_team_name} VS ${match.away_team_name}`} onClick={() => selectMatch(match.match_id)}>{selected?.match_id === match.match_id ? '当前分析' : '查看分析'}</button><a href={`#/war-room/${match.match_id}`}>作战室</a><a href={detailHref(match.match_id)} aria-label={`完整详情 ${match.match_num_str || `#${match.match_id}`}`}>完整详情</a>
+            <div className="mc-row-actions"><button type="button" aria-pressed={selected?.match_id === match.match_id} aria-label={`查看分析 ${match.match_num_str || `#${match.match_id}`} ${match.home_team_name} VS ${match.away_team_name}`} onClick={() => selectMatch(match.match_id)}>{selected?.match_id === match.match_id ? '当前分析' : '查看分析'}</button><a target="_blank" rel="noopener" title="在新标签页打开作战室" href={`#/war-room/${match.match_id}`}>作战室</a><a href={detailHref(match.match_id)} aria-label={`完整详情 ${match.match_num_str || `#${match.match_id}`}`}>完整详情</a>
               <a href={matchAnalysisHref(match.match_id, state)}>{scope === 'history' || kickoffValue(match.kickoff_time) <= Date.now() ? '回看赛前记录' : '查本场推荐'}</a>
             </div>
           </li>)}</ul>

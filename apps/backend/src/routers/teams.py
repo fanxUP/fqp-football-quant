@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
@@ -1060,12 +1060,14 @@ def list_all_event_matches():
 
 
 @router.get("/api/war-room")
-def war_room_catalog(day: date | None = None, official: int | None = Query(None, gt=0)):
+def war_room_catalog(day: date | None = None, official: int | None = Query(None, gt=0),
+                     fixture: int | None = Query(None, gt=0)):
+    if official and fixture:
+        raise HTTPException(422, "请选择一种比赛编号")
     from apps.backend.src.services.war_room import ZONE, catalog
-    from datetime import datetime
 
     with get_db() as conn, conn.cursor() as cur:
-        return catalog(cur, day or datetime.now(ZONE).date(), official)
+        return catalog(cur, day or datetime.now(ZONE).date(), official, fixture)
 
 
 @router.get("/api/war-room/{fixture_id}")

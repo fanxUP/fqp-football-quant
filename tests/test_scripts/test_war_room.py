@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from unittest.mock import Mock
 
 from apps.backend.src.services import war_room
@@ -53,3 +53,30 @@ def test_mismatched_opponent_never_shown(monkeypatch):
     monkeypatch.setattr(war_room, "post_sheets", lambda *args: {"home": data})
     result = war_room.board(cur, 3)
     assert not result["live"]
+
+
+def test_catalog_uses_beijing_date_for_a_fixture_crossing_utc_midnight():
+    cur = Mock()
+    cur.fetchall.side_effect = [
+        [(date(2026, 12, 31),)],
+        [],
+        [],
+    ]
+
+    result = war_room.catalog(cur, None, None, fixture=6898)
+
+    assert result == {"day": date(2026, 12, 31), "matches": []}
+    assert cur.execute.call_args_list[1].args[1] == (
+        date(2026, 12, 31),
+        date(2027, 1, 1),
+    )
+
+
+def test_catalog_refuses_ambiguous_fixture_source_dates():
+    cur = Mock()
+    cur.fetchall.return_value = [(date(2026, 12, 30),), (date(2026, 12, 31),)]
+
+    result = war_room.catalog(cur, None, None, fixture=6898)
+
+    assert result == {"day": None, "matches": [], "conflict": True}
+    cur.execute.assert_called_once()

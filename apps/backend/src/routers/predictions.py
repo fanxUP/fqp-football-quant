@@ -1308,6 +1308,14 @@ def _read_ticket_page(
     }
 
 
+@router.get("/api/fixture-reports/evaluation")
+def fixture_evaluation():
+    from scripts.fixture_archive import ROOT, read
+
+    metrics = ROOT / "evaluation.json"
+    return read(metrics) if metrics.is_file() else None
+
+
 @router.get("/api/fixture-reports/{kind}/{record_id}")
 def fixture_report(kind: str, record_id: int):
     """Read only generated public projections, never raw evidence."""

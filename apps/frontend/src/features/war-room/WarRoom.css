@@ -205,7 +205,8 @@
 .wr-report-table tbody th { color: var(--fqp-text); font-weight: 650; }
 .wr-report-table tbody tr:last-child > * { border-bottom: 0; }
 .wr-report-timeline { min-width: 1040px; }
-.wr-report-review { min-width: 640px; }
+.wr-report-review { width: 100%; min-width: 640px; table-layout: fixed; }
+.wr-report-review th, .wr-report-review td { overflow: hidden; text-overflow: ellipsis; }
 .wr-report-odds { width: 100%; min-width: 0; table-layout: fixed; }
 .wr-report-odds th, .wr-report-odds td { padding: 7px 8px; }
 .wr-report-odds-official th:first-child, .wr-report-odds-official td:first-child { width: 34%; white-space: normal; }
@@ -317,3 +318,7 @@
   .wr-full-report-heading > small { max-width: 100%; text-align: left; }
   .wr-metric b { font-size: 15px; }
 }
+
+.wr-lookup { flex-wrap: wrap; margin: 12px 0; }
+.wr-lookup a { color: var(--fqp-accent); margin-inline-start: auto; }
+.wr .wr-report-section { scroll-margin-top: 128px; }
