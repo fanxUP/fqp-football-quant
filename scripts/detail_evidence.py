@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from scripts.english_other_competitions import DIR
+from scripts.incremental import enabled
 from scripts.reviewed_appearances import reviewed_appearances
 
 
@@ -377,7 +378,22 @@ def live_cover(xi, games, links, core):
     return result
 
 
-def live_evidence(cur, target, history, cutoff, links, regulars=None, samples=None):
+def add_player_links(cur, links, keys):
+    if not keys:
+        return
+    cur.execute(
+        """select s.source_key,s.player_id::text,exists(
+        select from football_player_sources a where a.player_id=s.player_id and a.source_key like 'pl:%%')
+        from football_player_sources s where s.source_key=any(%s)""",
+        (list(keys),),
+    )
+    for key, uid, verified in cur.fetchall():
+        links[key] = ("player:" if verified else "local:") + uid
+
+
+def live_evidence(
+    cur, target, history, cutoff, links, regulars=None, samples=None, *, scoped=False
+):
     from zoneinfo import ZoneInfo
 
     from scripts.scoreboard_details import COMP
@@ -417,7 +433,19 @@ def live_evidence(cur, target, history, cutoff, links, regulars=None, samples=No
     seen = {}
     conflicts = defaultdict(list)
     covers = {}
-    for team, provider, payload, at in sorted(cur.fetchall(), key=lambda r: r[1] != "espn"):
+    snapshots = cur.fetchall()
+    if scoped:
+        add_player_links(
+            cur,
+            links,
+            {
+                x["source_key"]
+                for _, _, payload, _ in snapshots
+                for x in (payload.get("starters", []) if isinstance(payload, dict) else payload)
+                if isinstance(x, dict) and "source_key" in x
+            },
+        )
+    for team, provider, payload, at in sorted(snapshots, key=lambda r: r[1] != "espn"):
         side = "home" if target["home"] == team else "away"
         stamp = at.astimezone(zone).strftime("%m-%d %H:%M")
         if provider == "espn":
@@ -612,6 +640,43 @@ def live_evidence(cur, target, history, cutoff, links, regulars=None, samples=No
     return result
 
 
+ALL_MOVES = """select m.to_team,t.team_name_cn,m.first_at_new_club,min(g.player_name)
+        from football_player_moves m join teams t on t.id=m.from_team
+        join football_player_sources s on s.player_id=m.player_id
+        join football_player_games g on g.source_key=s.source_key and g.team_id=m.to_team
+        and g.kickoff=m.first_at_new_club
+        where m.to_team=any(%s) and g.fixture_id=any(%s) and (g.started or g.minutes>0)
+        group by m.player_id,m.to_team,t.team_name_cn,m.first_at_new_club
+        order by m.first_at_new_club desc,min(g.player_name)"""
+
+# Restrict whole player partitions before calculating spells, never individual
+# appearances. Earlier clubs outside the selected fixtures must remain visible.
+SCOPED_MOVES = """
+    with selected as (
+        select distinct s.player_id
+        from football_player_games g join football_player_sources s using(source_key)
+        where g.team_id=any(%s) and g.fixture_id=any(%s) and (g.started or g.minutes>0)
+    ), played as (
+        select distinct s.player_id,g.fixture_id,g.team_id,g.kickoff
+        from selected join football_player_sources s using(player_id)
+        join football_player_games g using(source_key)
+        where g.started or g.minutes>0
+    ), moves as (
+        select player_id, team_id as to_team, kickoff as first_at_new_club,
+            lag(team_id) over(partition by player_id order by kickoff,fixture_id) as from_team
+        from played
+    )
+    select m.to_team,t.team_name_cn,m.first_at_new_club,min(g.player_name)
+    from moves m join teams t on t.id=m.from_team
+    join football_player_sources s on s.player_id=m.player_id
+    join football_player_games g on g.source_key=s.source_key and g.team_id=m.to_team
+        and g.kickoff=m.first_at_new_club
+    where m.from_team<>m.to_team and m.to_team=any(%s) and g.fixture_id=any(%s)
+        and (g.started or g.minutes>0)
+    group by m.player_id,m.to_team,t.team_name_cn,m.first_at_new_club
+    order by m.first_at_new_club desc,min(g.player_name)"""
+
+
 def enrich(cur, analysis, history, target):
     if not analysis["verified"]:
         return
@@ -693,22 +758,30 @@ def enrich(cur, analysis, history, target):
     links = identities()
     moves = defaultdict(list)
     cur.execute("select to_regclass('football_player_sources')")
-    if cur.fetchone()[0]:
+    has_sources = bool(cur.fetchone()[0])
+    scoped = enabled() and has_sources
+    if has_sources:
+        if scoped:
+            keys = set()
+            for detail in details.values():
+                for player in [
+                    *detail.get("lineups", []),
+                    *detail.get("appearances", {}).get("players", []),
+                ]:
+                    keys.add(identity(player["player_id"], {}))
+                for items in detail.get("performance", {}).values():
+                    keys.update(row[0] for row in items)
+            add_player_links(cur, links, keys)
+        else:
+            cur.execute(
+                """select source_key,player_id::text,bool_or(source_key like 'pl:%') over (partition by player_id) from football_player_sources"""
+            )
+            for key, uid, verified in cur.fetchall():
+                links[key] = ("player:" if verified else "local:") + uid
+        teams = [target["home"], target["away"]]
         cur.execute(
-            """select source_key,player_id::text,bool_or(source_key like 'pl:%') over (partition by player_id) from football_player_sources"""
-        )
-        for key, uid, verified in cur.fetchall():
-            links[key] = ("player:" if verified else "local:") + uid
-        cur.execute(
-            """select m.to_team,t.team_name_cn,m.first_at_new_club,min(g.player_name)
-        from football_player_moves m join teams t on t.id=m.from_team
-        join football_player_sources s on s.player_id=m.player_id
-        join football_player_games g on g.source_key=s.source_key and g.team_id=m.to_team
-        and g.kickoff=m.first_at_new_club
-        where m.to_team=any(%s) and g.fixture_id=any(%s) and (g.started or g.minutes>0)
-        group by m.player_id,m.to_team,t.team_name_cn,m.first_at_new_club
-        order by m.first_at_new_club desc,min(g.player_name)""",
-            ([target["home"], target["away"]], ids),
+            SCOPED_MOVES if scoped else ALL_MOVES,
+            (teams, ids, teams, ids) if scoped else (teams, ids),
         )
         for team, old, day, name in cur.fetchall():
             moves[team].append(f"{name}（此前效力{old}，{day:%Y-%m-%d}起有本队出场记录）")
@@ -768,7 +841,10 @@ def enrich(cur, analysis, history, target):
                 (ids,),
             )
         epl = {r["fixture_id"] for r in history if str(r.get("source_competition_id")) == "36"}
-        for fid, side, code, reason in cur.fetchall():
+        absences = cur.fetchall()
+        if scoped:
+            add_player_links(cur, links, {"pl:" + r[2] for r in absences})
+        for fid, side, code, reason in absences:
             if reason == "suspension" and fid not in epl:
                 continue
             kind = "injuryLinks" if reason == "injury" else "banLinks"
@@ -798,6 +874,7 @@ def enrich(cur, analysis, history, target):
             team: [(side, details[fid]) for side, _, fid in games[:5]]
             for team, games in prior.items()
         },
+        scoped=scoped,
     )
     cur.execute("select to_regclass('football_player_events')")
     if cur.fetchone()[0]:

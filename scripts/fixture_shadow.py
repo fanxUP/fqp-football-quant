@@ -56,7 +56,7 @@ def recent(cur, results):
     return dict(sorted(results.items(), key=lambda x: (x[1]["start"], -x[0]), reverse=True))
 
 
-def inputs(cur, results, data):
+def read_inputs(cur):
     clubs = json.loads(Path("configs/titan007/english_tm_clubs.json").read_text())
     cur.execute("select id,team_name_cn from teams")
     teams = {i: clubs.get(name) for i, name in cur}
@@ -65,6 +65,18 @@ def inputs(cur, results, data):
     join football_player_sources s using(source_key) where t.moved_on is not null""")
     for pid, club, day in cur:
         moves["player:" + str(pid), str(club)].add(day)
+
+    return teams, moves
+
+
+def inputs(cur, results, data):
+    raw = read_inputs(cur)
+    cur.execute("select fixture_id,payload from football_match_details where section='stats'")
+    return prepare(results, data, raw, cur)
+
+
+def prepare(results, data, raw, rows):
+    teams, moves = raw
 
     def arrivals(f, sheets):
         return [
@@ -75,9 +87,8 @@ def inputs(cur, results, data):
             for s in ("home", "away")
         ]
 
-    cur.execute("select fixture_id,payload from football_match_details where section='stats'")
     stats = {}
-    for fid, p in cur:
+    for fid, p in rows:
         try:
             stats[fid] = [(float(p["射门"][s]), float(p["射正"][s])) for s in ("home", "away")]
         except TypeError, ValueError, KeyError:

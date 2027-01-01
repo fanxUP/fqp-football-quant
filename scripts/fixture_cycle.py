@@ -16,11 +16,12 @@ from psycopg2.extras import Json
 from scripts import fixture_shadow
 from scripts.detail_evidence import identity, unit
 from scripts.fixture_challenger import VERSIONS
-from scripts.fixture_context import enhanced
-from scripts.fixture_daily import VERSION, lookup
+from scripts.fixture_context import enhanced, player_links
+from scripts.fixture_daily import VERSION, batch_inputs, lookup, reviewed
 from scripts.fixture_forecast import ZONE, forecast, history
 from scripts.fixture_metrics import MODELS, lean, report, tier
 from scripts.fixture_squad import load, predict
+from scripts.incremental import claim, enabled
 from scripts.season_update import SEASON
 
 PREFIX = "paired-01/"
@@ -148,6 +149,21 @@ def snapshots(cur, t, now):
     return cur.fetchall()
 
 
+def calculate(t, stage, now, records, cache, shadow, model_data):
+    results, data, links = cache
+    inputs = live_inputs(t, stage, records, links, data)
+    if not inputs:
+        return []
+    preds = bundle(t, stage, now, results, inputs)
+    if shadow:
+        base, _, v3, slim = preds
+        others = fixture_shadow.project(model_data, base, v3, inputs[0][0])
+        preds = [dict(base, **x) for x in [slim, *others]]
+        for pred, key in zip(preds, VERSIONS, strict=True):
+            pred["version"] = SHADOW + stage + "/" + key
+    return preds
+
+
 def collect(db, *, shadow=False):
     prefix = SHADOW if shadow else PREFIX
     with db, db.cursor() as cur:
@@ -176,6 +192,7 @@ def collect(db, *, shadow=False):
             for stage in STAGES:
                 if prefix + stage + "/lean1" not in versions:
                     jobs.append((t, stage))
+    model_data = None
     cache = None
     errors = []
     for t, stage in jobs:
@@ -194,25 +211,47 @@ def collect(db, *, shadow=False):
                         continue
                 if cache is None:
                     results = history(cur)
-                    data = load(cur)
+                    if enabled():
+                        links = player_links(cur)
+                        stats = {}
+                        data = load(cur, links=links, stats=stats)
+                    else:
+                        data = load(cur)
                     if shadow:
                         results = fixture_shadow.recent(cur, results)
-                        model_data = fixture_shadow.inputs(cur, results, data)
-                    cur.execute("select source_key,player_id from football_player_sources")
-                    cache = results, data, {k: f"player:{v}" for k, v in cur}
+                        if enabled():
+                            raw = fixture_shadow.read_inputs(cur)
+                        else:
+                            model_data = fixture_shadow.inputs(cur, results, data)
+                    if not enabled():
+                        links = player_links(cur)
+                    cache = results, data, links
                     cur.execute("select clock_timestamp()")
                     now = cur.fetchone()[0]
-                results, data, links = cache
-                inputs = live_inputs(t, stage, records, links, data)
-                if inputs:
-                    preds = bundle(t, stage, now, results, inputs)
-                    if shadow:
-                        base, _, v3, slim = preds
-                        others = fixture_shadow.project(model_data, base, v3, inputs[0][0])
-                        preds = [dict(base, **x) for x in [slim, *others]]
-                        for pred, key in zip(preds, VERSIONS, strict=True):
-                            pred["version"] = SHADOW + stage + "/" + key
-                    save_group(cur, t, preds)
+                if not enabled():
+                    if preds := calculate(t, stage, now, records, cache, shadow, model_data):
+                        save_group(cur, t, preds)
+                    continue
+            if shadow and model_data is None:
+                model_data = fixture_shadow.prepare(results, data, raw, stats.items())
+            preds = calculate(t, stage, now, records, cache, shadow, model_data)
+            if preds:
+                with db, db.cursor() as cur:
+                    cur.execute(
+                        """select clock_timestamp() < %s and not exists(
+                        select from football_fixture_model_result_facts where fixture_id=%s)
+                        and not exists(select from football_fixture_forecasts
+                        where fixture_id=%s and kickoff=%s and version=any(%s))""",
+                        (
+                            t["kickoff"],
+                            t["fixture_id"],
+                            t["fixture_id"],
+                            t["kickoff"],
+                            [p["version"] for p in preds],
+                        ),
+                    )
+                    if cur.fetchone()[0]:
+                        save_group(cur, t, preds)
         except Exception as exc:
             errors.append([t["fixture_id"], stage, type(exc).__name__])
     return errors
@@ -297,6 +336,74 @@ def evaluate(entries, prefix=PREFIX, models=MODELS):
     )
 
 
+def incremental_reviews(db, directory):
+    """Both cohorts share a repeatable read snapshot. The source tables are append-only."""
+    cache = directory / "paired-inputs-v1.json"
+    previous = {}
+    try:
+        previous = json.loads(cache.read_text())
+        old = previous["fixtures"]
+        if not isinstance(old, dict):
+            old = {}
+    except FileNotFoundError, ValueError, TypeError, KeyError:
+        old = {}
+    with db, db.cursor() as cur:
+        cur.execute(
+            """
+            with p as (
+                select fixture_id,jsonb_agg(jsonb_build_array(version,kickoff,saved_at)
+                    order by version,kickoff) versions
+                from football_fixture_forecasts where version like any(%s) group by fixture_id
+            ), r as (
+                select fixture_id,array_agg(id order by id) facts
+                from football_fixture_model_result_facts join p using(fixture_id) group by fixture_id
+            )
+            select fixture_id,jsonb_build_array(versions,facts)::text
+            from p left join r using(fixture_id) order by fixture_id""",
+            ([PREFIX + "%", SHADOW + "%"],),
+        )
+        stamps = dict(cur.fetchall())
+        changed = [
+            fid
+            for fid, stamp in stamps.items()
+            if not isinstance(old.get(str(fid)), dict)
+            or old[str(fid)].get("stamp") != stamp
+            or not isinstance(old[str(fid)].get("entries"), list)
+        ]
+        forecasts, facts = batch_inputs(cur, changed, (PREFIX, SHADOW))
+    # Scoring, report generation and disk I/O must not hold a database snapshot.
+    if not changed and old.keys() == {str(fid) for fid in stamps} and old:
+        cached = previous.get("summary")
+        if isinstance(cached, dict) and "challenger" in cached:
+            for report_data in (cached, cached["challenger"]):
+                report_data["early_only"] = [tuple(row) for row in report_data["early_only"]]
+            return cached
+    fresh = {}
+    for fid, stamp in stamps.items():
+        key = str(fid)
+        if fid in forecasts:
+            entries = reviewed(fid, forecasts[fid], facts[fid])
+            for entry in entries:
+                del entry["saved_at"], entry["result_ids"]
+                pred = entry["prediction"]
+                entry["prediction"] = {
+                    k: pred[k]
+                    for k in ("kickoff", "stage", "cutoff", "league", "tier", "probabilities")
+                    if k in pred
+                }
+            fresh[key] = dict(stamp=stamp, entries=entries)
+        else:
+            fresh[key] = old[key]
+    entries = [r for item in fresh.values() for r in item["entries"]]
+    summary = evaluate(entries)
+    summary["challenger"] = evaluate(entries, SHADOW, VERSIONS)
+    if changed or old.keys() != fresh.keys():
+        tmp = cache.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(dict(fixtures=fresh, summary=summary), allow_nan=False))
+        tmp.replace(cache)
+    return summary
+
+
 def review_all(db, prefix=PREFIX, models=MODELS):
     with db, db.cursor() as cur:
         cur.execute(
@@ -312,6 +419,11 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     args.directory.mkdir(exist_ok=True, parents=True)
+    if enabled() and args.save:
+        job_lock = claim("fixture_cycle")
+        if job_lock is None:
+            print("fixture_cycle already running")
+            sys.exit(0)
     with closing(
         psycopg2.connect(
             os.getenv("DATABASE_URL") or "dbname=fqp",
@@ -320,10 +432,15 @@ if __name__ == "__main__":
     ) as db:
         db.set_session(isolation_level="REPEATABLE READ", readonly=not args.save)
         errors = collect(db) if args.save else []
-        summary = review_all(db)
-        if args.save:
-            errors.extend(collect(db, shadow=True))
-        summary["challenger"] = review_all(db, SHADOW, VERSIONS)
+        if enabled():
+            if args.save:
+                errors.extend(collect(db, shadow=True))
+            summary = incremental_reviews(db, args.directory)
+        else:
+            summary = review_all(db)
+            if args.save:
+                errors.extend(collect(db, shadow=True))
+            summary["challenger"] = review_all(db, SHADOW, VERSIONS)
     path = args.directory / "latest.json"
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
     with tmp.open("x") as out:

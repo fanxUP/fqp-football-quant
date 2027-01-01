@@ -66,3 +66,19 @@ def test_parse_finland_ignores_non_standings_tables():
     assert rows[0]["rank"] == 1
     assert rows[0]["points"] == 25
     assert rows[0]["played"] == 10
+
+
+def test_offseason_never_writes_previous_season(monkeypatch, mock_conn):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from scripts.jobs import collect_official_standings as job
+
+    conn, cur = mock_conn
+    monkeypatch.setattr(job, "get_db", lambda: nullcontext(conn))
+    monkeypatch.setattr(job, "_fetch", lambda url: None)
+    monkeypatch.setattr(job, "parse_finland", lambda soup: [{"rank": 1, "played": 0}])
+    monkeypatch.setattr(job, "store_season_standings_snapshot", Mock())
+    assert job.run("finland_veikkausliiga", dry_run=False)["status"] == "skipped"
+    assert "AND %s BETWEEN" in cur.execute.call_args.args[0]
+    job.store_season_standings_snapshot.assert_not_called()

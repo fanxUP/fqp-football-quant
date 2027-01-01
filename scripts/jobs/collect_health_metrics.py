@@ -18,7 +18,7 @@ from scripts.ops_storage import (
     get_contamination_stats,
     get_evidence_chain_stats,
     get_latest_backup_log,
-    is_latest_backup_healthy,
+    is_archive_healthy,
     store_health_snapshot,
 )
 
@@ -154,7 +154,7 @@ def run(dry_run: bool = False) -> dict[str, Any]:
         # Determine overall health status
         official_ok = official["rate"] >= 0.98
         odds_ok = odds_missing["rate"] <= 0.02
-        backup_ok = is_latest_backup_healthy(latest_backup)
+        backup_ok = is_archive_healthy(latest_backup)
         evidence_ok = bool(
             evidence["has_data"]
             and evidence["completeness_rate"] is not None
@@ -208,7 +208,7 @@ def run(dry_run: bool = False) -> dict[str, Any]:
             if not odds_ok:
                 notes_parts.append(f"赔率缺失率 {odds_missing['rate']:.1%} > 2%")
             if not backup_ok:
-                notes_parts.append("最近备份超时或未通过恢复校验")
+                notes_parts.append("最近备份超时或未通过归档校验")
             if not evidence_ok:
                 if evidence["has_data"] and evidence["completeness_rate"] is not None:
                     notes_parts.append(f"证据链完整率 {evidence['completeness_rate']:.1%} < 100%")

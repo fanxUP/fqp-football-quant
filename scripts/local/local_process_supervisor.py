@@ -80,6 +80,11 @@ BUILDS = ROOT / ".runtime/frontend-builds"
 
 def _start(spec: ProcessSpec, environment: dict[str, str]) -> subprocess.Popen[bytes]:
     print(f"[fqp-local-stack] starting {spec.name}", flush=True)
+    if environment.get("FQP_PINNED_HOST") == "1":
+        from scripts.local.releases import prepare
+
+        tag = json.loads((ROOT / "pins.json").read_text())[spec.name][0]
+        return subprocess.Popen(**prepare(ROOT, spec, environment, tag))
     command = spec.command
     if spec.name == "frontend":
         current = BUILDS / "current"
@@ -135,6 +140,14 @@ def main() -> None:
         }
     )
 
+    managed = environment.get("FQP_PINNED_HOST") == "1"
+    if managed:
+        from scripts.local.releases import prepare, switch
+
+        pins = json.loads((ROOT / "pins.json").read_text())
+        for spec in specs:
+            prepare(ROOT, spec, environment, pins[spec.name][0])
+
     stop_requested = False
 
     def request_stop(_signum: int, _frame: object) -> None:
@@ -162,7 +175,7 @@ def main() -> None:
     for spec in specs:
         try:
             processes[spec.name] = _start(spec, environment)
-        except OSError as exc:
+        except (OSError, ValueError, KeyError) as exc:
             print(f"[fqp-local-stack] start {spec.name}: {exc}", flush=True)
     try:
         while not stop_requested:
@@ -180,7 +193,7 @@ def main() -> None:
                     break
                 try:
                     processes[spec.name] = _start(spec, environment)
-                except OSError as exc:
+                except (OSError, ValueError, KeyError) as exc:
                     print(f"[fqp-local-stack] retry {spec.name}: {exc}", flush=True)
             try:
                 client, _ = listener.accept()
@@ -190,14 +203,36 @@ def main() -> None:
                 client.settimeout(1)
                 try:
                     with client.makefile("rb") as stream:
-                        action = stream.readline(32).rstrip(b"\n")
+                        action = stream.readline(1024).rstrip(b"\n")
+                    extra = {}
+                    if managed:
+                        try:
+                            request = json.loads(action)
+                            if not isinstance(request, dict):
+                                raise ValueError("非法请求")
+                            if request["action"] in ("publish", "rollback"):
+                                selected = {spec.name: spec for spec in specs}[request["component"]]
+                                switch(ROOT, selected, environment, processes, request, _stop)
+                            elif request["action"] != "status":
+                                raise ValueError("非法操作")
+                        except Exception as exc:
+                            extra["error"] = str(exc)
+                        try:
+                            extra["pins"] = json.loads((ROOT / "pins.json").read_text())
+                        except ValueError, OSError:
+                            extra["error"] = "版本记录不可读"
                     for spec in specs:
-                        if spec.name in ("backend", "frontend") and action == spec.name.encode():
+                        if (
+                            not managed
+                            and spec.name in ("backend", "frontend")
+                            and action == spec.name.encode()
+                        ):
                             if spec.name in processes:
                                 _stop(processes[spec.name])
                             if not stop_requested:
                                 processes[spec.name] = _start(spec, environment)
                     state = {
+                        **extra,
                         "ports": {"backend": backend_port, "frontend": frontend_port},
                         "pids": {
                             name: proc.pid
@@ -206,7 +241,7 @@ def main() -> None:
                         },
                     }
                     client.sendall(json.dumps(state).encode() + b"\n")
-                except OSError as exc:
+                except (OSError, ValueError, KeyError) as exc:
                     print(f"[fqp-local-stack] component control: {exc}", flush=True)
     finally:
         listener.close()

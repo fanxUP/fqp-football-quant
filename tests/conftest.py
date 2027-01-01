@@ -2,12 +2,39 @@
 
 from __future__ import annotations
 
+import os
 from unittest.mock import MagicMock
 
+import psycopg2
 import pytest
 from fastapi.testclient import TestClient
 
-from apps.backend.src.app import create_app
+from scripts.local.sandbox import environment, require_test_database
+
+
+def _protect_test_connections():
+    # Guard the final libpq DSN, including direct connections outside the API pool.
+    connect = psycopg2._connect
+
+    def guarded(dsn, *args, **kwargs):
+        require_test_database(dsn)
+        return connect(dsn, *args, **kwargs)
+
+    psycopg2._connect = guarded
+    test = environment("test")
+    for key in ("PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE"):
+        os.environ.pop(key, None)
+    if not os.environ.get("DATABASE_URL"):
+        for key in ("PGHOST", "PGPORT", "PGUSER", "PGDATABASE"):
+            os.environ[key] = test[key]
+    for key in ("FQP_ADMIN_PASSWORD_FILE", "REDIS_URL"):
+        os.environ[key] = test[key]
+    if os.environ.get("DATABASE_URL"):
+        require_test_database(os.environ["DATABASE_URL"])
+
+
+_protect_test_connections()
+from apps.backend.src.app import create_app  # noqa: E402
 
 
 @pytest.fixture

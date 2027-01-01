@@ -159,6 +159,10 @@ def _run_scheduled_prediction() -> dict[str, Any]:
     from scripts.jobs.run_model_prediction import run_due
 
     result = run_due()
+    if result.get("status") == "ok" and result.get("due") == 0:
+        from scripts.local.scheduler_heartbeat import record_prediction_idle
+
+        record_prediction_idle()
     has_new_forecast = (
         result.get("predictions", 0) > 0 or result.get("output_groups_completed", 0) > 0
     )
@@ -349,6 +353,11 @@ def _audited_job(
                 error = None
                 if status in ("ok", "completed", "success"):
                     terminal = "completed"
+                elif status == "waiting" and job_code in (
+                    "generate_weekly_review",
+                    "generate_monthly_review",
+                ):
+                    terminal = "skipped"
                 elif status in ("skipped", "no_data", "dry_run"):
                     terminal = "skipped"
                 elif (
@@ -420,7 +429,9 @@ def main() -> None:
         from apscheduler.schedulers.background import BackgroundScheduler
 
         timezone_name = _scheduler_timezone_name()
-        scheduler = BackgroundScheduler(timezone=timezone_name)
+        scheduler = BackgroundScheduler(
+            timezone=timezone_name, job_defaults={"misfire_grace_time": 45, "coalesce": True}
+        )
         print(f"FQP scheduler timezone: {timezone_name}")
 
         # ----- health heartbeat (always on) -----
@@ -431,6 +442,11 @@ def main() -> None:
 
         scheduler.add_job(test_heartbeat, "interval", minutes=1, id="test_heartbeat")
         test_heartbeat()
+
+        if os.getenv("FQP_SANDBOX") in {"test", "dev"} and os.getenv("FQP_PINNED_HOST") == "1":
+            scheduler.start()
+            while True:
+                time.sleep(3600)
 
         _register_feature_explanation_job(scheduler)
 
@@ -830,8 +846,8 @@ def main() -> None:
                     "周报生成",
                     "review_agent",
                     lambda: __import__(
-                        "scripts.jobs.generate_periodic_reviews", fromlist=["run_weekly"]
-                    ).run_weekly(),
+                        "scripts.jobs.generate_periodic_reviews", fromlist=["scheduled_weekly"]
+                    ).scheduled_weekly(),
                 ),
                 "cron",
                 **WEEKLY_REPORT_CHECK_CRON,

@@ -55,7 +55,7 @@ def test_health_is_degraded_when_audit_samples_are_missing():
             return_value={"success_rate": 1.0},
         ),
         patch("scripts.jobs.collect_health_metrics.get_latest_backup_log", return_value={}),
-        patch("scripts.jobs.collect_health_metrics.is_latest_backup_healthy", return_value=True),
+        patch("scripts.jobs.collect_health_metrics.is_archive_healthy", return_value=True),
         patch(
             "scripts.jobs.collect_health_metrics.get_evidence_chain_stats",
             return_value={
@@ -138,7 +138,7 @@ def test_health_notes_report_noncritical_unresolved_contamination(finding_count,
             return_value={"success_rate": 1.0},
         ),
         patch("scripts.jobs.collect_health_metrics.get_latest_backup_log", return_value={}),
-        patch("scripts.jobs.collect_health_metrics.is_latest_backup_healthy", return_value=True),
+        patch("scripts.jobs.collect_health_metrics.is_archive_healthy", return_value=True),
         patch(
             "scripts.jobs.collect_health_metrics.get_evidence_chain_stats",
             return_value={

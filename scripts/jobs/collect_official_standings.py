@@ -26,7 +26,7 @@ SOURCES = {
     },
     "finland_veikkausliiga": {
         "competition_name": "芬兰超级联赛",
-        "url": "https://www.veikkausliiga.com/",
+        "url": "https://jalkapalloliiga.fi/",
     },
     "korea_kleague1": {
         "competition_name": "韩国职业联赛",
@@ -47,8 +47,8 @@ def _resolve_current_competition_season_id(
             JOIN competitions c ON c.id = cs.competition_id
             JOIN seasons s ON s.id = cs.season_id
             WHERE c.competition_name_cn = %s
-            ORDER BY (%s BETWEEN s.start_date AND s.end_date) DESC,
-                     s.is_current DESC,
+              AND %s BETWEEN s.start_date AND s.end_date
+            ORDER BY s.is_current DESC,
                      s.end_date DESC,
                      cs.id DESC
             LIMIT 1
@@ -186,6 +186,8 @@ def run(source_code: str | None = None, dry_run: bool = True) -> dict[str, Any]:
             rows = parse_norway(soup) if code == "norway_eliteserien" else parse_finland(soup)
         written = 0
         unresolved = []
+        if not rows:
+            raise RuntimeError(f"missing official standings: {code}")
         if not dry_run:
             with get_db() as conn:
                 collection_time = datetime.now()
@@ -193,9 +195,20 @@ def run(source_code: str | None = None, dry_run: bool = True) -> dict[str, Any]:
                     conn, source["competition_name"], collection_time.date()
                 )
                 if competition_season_id is None:
-                    raise RuntimeError(
-                        f"missing current competition season: {source['competition_name']}"
+                    reports.append(
+                        {
+                            "source": code,
+                            "status": "skipped",
+                            "rows": len(rows),
+                            "written": 0,
+                            "reason": "no_active_season",
+                        }
                     )
+                    continue
+                if len({r["rank"] for r in rows}) != len(rows) or not any(
+                    r["played"] for r in rows
+                ):
+                    raise RuntimeError(f"unverified grouped or preseason standings: {code}")
                 with conn.cursor() as cur:
                     snapshot_time = collection_time.isoformat(timespec="seconds")
                     for item in rows:
@@ -237,7 +250,7 @@ def run(source_code: str | None = None, dry_run: bool = True) -> dict[str, Any]:
             }
         )
     return {
-        "status": "ok",
+        "status": "skipped" if all(r["status"] == "skipped" for r in reports) else "ok",
         "reports": reports,
         "snapshot_time": datetime.now().isoformat(timespec="seconds"),
     }

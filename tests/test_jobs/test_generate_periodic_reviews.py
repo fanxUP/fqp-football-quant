@@ -172,3 +172,20 @@ def test_periodic_stake_requires_complete_matching_frozen_dates():
     assert _settled_stake(rows, [day]) == 10
     assert _settled_stake(rows, [day, day]) is None
     assert _settled_stake(rows, [dict(day, periodKey="2026-10-02")]) is None
+
+
+def test_scheduled_weekly_retries_only_missing_days(monkeypatch):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from scripts.jobs import generate_daily_review as daily
+    from scripts.jobs import generate_periodic_reviews as weekly
+
+    monkeypatch.setattr(weekly, "get_db", nullcontext)
+    monkeypatch.setattr(weekly, "has_completed_report_generation_run", lambda *a, **kw: False)
+    missing = {"pendingDailyReportDates": ["2026-12-21"]}
+    monkeypatch.setattr(weekly, "assess_periodic_report_readiness", lambda *a, **kw: missing)
+    monkeypatch.setattr(daily, "run", Mock())
+    monkeypatch.setattr(weekly, "run_weekly", lambda *a: {"status": "waiting"})
+    assert weekly.scheduled_weekly()["status"] == "waiting"
+    daily.run.assert_called_once_with(review_date="2026-12-21")

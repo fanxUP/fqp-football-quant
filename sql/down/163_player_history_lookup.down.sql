@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS football_player_games_source_history;

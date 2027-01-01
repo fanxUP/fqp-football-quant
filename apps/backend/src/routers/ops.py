@@ -19,6 +19,7 @@ from scripts.ops_storage import (
     get_latest_backup_log,
     get_latest_health_snapshot,
     get_recent_contamination_issues,
+    is_archive_healthy,
     is_latest_backup_healthy,
 )
 from scripts.sporttery_collection_health import get_sporttery_collection_issues
@@ -161,6 +162,7 @@ def get_backup_status(days: int = Query(30)):
         "period_days": days,
         "success_rate": success_rate,
         "latest_backup": latest,
+        "archive_healthy": is_archive_healthy(latest),
         "passes_stage8": is_latest_backup_healthy(latest),
     }
 

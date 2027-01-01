@@ -105,3 +105,28 @@ def get_scheduler_status(max_age_minutes: int = 5) -> dict[str, object | None]:
         "pid_alive": pid_alive,
         "heartbeat_mode": "shared" if shared_heartbeat else "local",
     }
+
+
+IDLE_PATH = ROOT / ".runtime" / "prediction_idle.json"
+
+
+def record_prediction_idle() -> None:
+    """Only the actual scheduler may attest to a successful empty poll."""
+    if not PID_PATH.is_file() or PID_PATH.read_text().strip() != str(os.getpid()):
+        return
+    temp = IDLE_PATH.with_suffix(".tmp")
+    temp.write_text(json.dumps({"pid": os.getpid(), "at": _business_now().isoformat()}))
+    temp.replace(IDLE_PATH)
+
+
+def prediction_idle() -> bool:
+    if not is_scheduler_alive():
+        return False
+    try:
+        item = json.loads(IDLE_PATH.read_text())
+        age = _business_now() - datetime.fromisoformat(item["at"])
+        return item["pid"] == int(PID_PATH.read_text()) and timedelta(0) <= age < timedelta(
+            minutes=3
+        )
+    except OSError, ValueError, TypeError, KeyError:
+        return False

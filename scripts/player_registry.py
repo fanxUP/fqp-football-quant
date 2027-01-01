@@ -152,18 +152,22 @@ def reconcile_reviewed(c):
     return changed
 
 
-def register(conn):
-    fixtures = {g["fixture_id"]: g for g in games(conn).values() if g["timing_verified"]}
+def register(conn, fixtures=None):
+    scoped = fixtures is not None
+    if not scoped:
+        fixtures = {g["fixture_id"]: g for g in games(conn).values() if g["timing_verified"]}
     groups = defaultdict(set)
     for key, code in identities().items():
         groups["pl:" + code].update((key, "pl:" + code))
     rows = []
     with conn.cursor() as c:
-        c.execute("select source_key,player_id::text from football_player_sources")
-        known = dict(c.fetchall())
-        c.execute("""select fixture_id,l.payload,a.payload from
+        c.execute(
+            """select fixture_id,l.payload,a.payload from
         (select fixture_id,payload from football_match_details where section='lineups') l
-        full join (select fixture_id,payload from football_match_details where section='appearances') a using(fixture_id)""")
+        full join (select fixture_id,payload from football_match_details where section='appearances') a using(fixture_id)"""
+            + (" where fixture_id=any(%s)" if scoped else ""),
+            (list(fixtures),) if scoped else None,
+        )
         for fid, xi, apps in c.fetchall():
             if fid not in fixtures:
                 continue
@@ -185,17 +189,41 @@ def register(conn):
                         loads.get(pid),
                     )
                 )
+        touched = {row[2] for row in rows}
+        if scoped and not touched:
+            return
         with (
             Path(__file__).resolve().parents[1] / "configs/titan007/english_opta_links.csv"
         ).open() as stream:
             anchors = {k: a for a, keys in groups.items() for k in keys}
-            for r in csv.DictReader(stream):
+            records = list(csv.DictReader(stream))
+            if scoped:
+                anchors_needed = {anchors.get(k, k) for k in touched}
+                anchors_needed.update(
+                    anchors.get(r["anchor"], r["anchor"])
+                    for r in records
+                    if r["source_key"] in touched
+                )
+                groups = defaultdict(set, {a: g for a, g in groups.items() if a in anchors_needed})
+                records = [
+                    r for r in records if anchors.get(r["anchor"], r["anchor"]) in anchors_needed
+                ]
+                keys = touched | anchors_needed | {r["source_key"] for r in records}
+                keys.update(k for keys_in_group in groups.values() for k in keys_in_group)
+                c.execute(
+                    "select source_key,player_id::text from football_player_sources where source_key=any(%s)",
+                    (list(keys),),
+                )
+            else:
+                c.execute("select source_key,player_id::text from football_player_sources")
+            known = dict(c.fetchall())
+            for r in records:
                 key = r["anchor"]
                 if key not in known and key not in anchors:
                     continue
                 groups[anchors.get(key, key)].update((r["source_key"], key))
         c.execute("select to_regclass('football_player_performance')")
-        if c.fetchone()[0]:
+        if c.fetchone()[0] and not scoped:
             c.execute("select distinct source_key from football_player_performance")
             mapped = set().union(*groups.values())
             for (source,) in c.fetchall():
@@ -269,7 +297,7 @@ def register(conn):
         )
 
 
-def sync(conn):
+def sync(conn, fixtures=None):
     conn.autocommit = False
     try:
         with conn:
@@ -277,6 +305,7 @@ def sync(conn):
                 c.execute("select pg_try_advisory_xact_lock(1513549)")
                 if not c.fetchone()[0]:
                     return
-            register(conn)
+            register(conn, fixtures)
+        return True
     finally:
         conn.autocommit = True

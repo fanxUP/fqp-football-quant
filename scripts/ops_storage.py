@@ -148,12 +148,17 @@ def get_latest_backup_log(conn: Any) -> dict | None:
 
 def is_latest_backup_healthy(latest: dict | None, *, max_age_hours: int = 36) -> bool:
     """Judge current recoverability separately from the rolling success KPI."""
+    return (
+        latest is not None
+        and is_archive_healthy(latest, max_age_hours=max_age_hours)
+        and latest.get("restore_test_passed") is True
+    )
+
+
+def is_archive_healthy(latest: dict | None, *, max_age_hours: int = 36) -> bool:
     if not latest:
         return False
-    if not all(
-        latest.get(field) is True
-        for field in ("success", "integrity_check_passed", "restore_test_passed")
-    ):
+    if not all(latest.get(field) is True for field in ("success", "integrity_check_passed")):
         return False
 
     started_at = latest.get("started_at")
@@ -166,7 +171,11 @@ def is_latest_backup_healthy(latest: dict | None, *, max_age_hours: int = 36) ->
         return False
     if started_at.tzinfo is None:
         started_at = started_at.replace(tzinfo=UTC)
-    return datetime.now(UTC) - started_at.astimezone(UTC) <= timedelta(hours=max_age_hours)
+    return (
+        timedelta(0)
+        <= datetime.now(UTC) - started_at.astimezone(UTC)
+        <= timedelta(hours=max_age_hours)
+    )
 
 
 def get_backup_success_rate(conn: Any, days: int = 30) -> dict:

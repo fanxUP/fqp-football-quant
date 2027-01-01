@@ -13,6 +13,7 @@ from psycopg2.extras import Json
 
 from scripts.fixture_forecast import ZONE, forecast, history
 from scripts.football_fixture_result_facts import EVIDENCE_CONTRACT, store_result_fact
+from scripts.incremental import claim, enabled
 from scripts.live_squads import ALIASES, API, CLUBS
 
 VERSION = "form5-poisson/v1"
@@ -98,7 +99,12 @@ def assess(pred, scores):
 
 def save(cur, t, results):
     cur.execute("select clock_timestamp()")
-    now = cur.fetchone()[0]
+    pred = build_prediction(t, results, cur.fetchone()[0])
+    if pred:
+        insert_prediction(cur, t, pred)
+
+
+def build_prediction(t, results, now):
     if now >= t["kickoff"]:
         return
     pred = forecast(
@@ -107,6 +113,10 @@ def save(cur, t, results):
         now.astimezone(ZONE).replace(tzinfo=None),
     )
     pred.update(mode="prematch", version=VERSION, calibrated=False, prior="two 1-1 games per team")
+    return pred
+
+
+def insert_prediction(cur, t, pred):
     cur.execute(
         """insert into football_fixture_forecasts(fixture_id,kickoff,version,prediction)
     values(%s,%s,%s,%s) on conflict do nothing""",
@@ -114,10 +124,35 @@ def save(cur, t, results):
     )
 
 
+def save_due(db, t, results):
+    with db, db.cursor() as cur:
+        cur.execute(
+            """select clock_timestamp() where not exists (
+            select from football_fixture_forecasts where fixture_id=%s and kickoff=%s and version=%s)""",
+            (t["fixture_id"], t["kickoff"], VERSION),
+        )
+        row = cur.fetchone()
+        if not row or row[0] >= t["kickoff"]:
+            return results
+        if results is None:
+            results = history(cur)
+    pred = build_prediction(t, results, row[0])
+    with db, db.cursor() as cur:
+        cur.execute(
+            """select clock_timestamp()<%s and not exists(
+                select from football_fixture_model_result_facts where fixture_id=%s)""",
+            (t["kickoff"], t["fixture_id"]),
+        )
+        if cur.fetchone()[0]:
+            insert_prediction(cur, t, pred)
+    return results
+
+
 def lookup(cur, fid):
     cur.execute(
         """select kickoff,version,saved_at,prediction from football_fixture_forecasts
-    where fixture_id=%s order by saved_at""",
+    where fixture_id=%s order by saved_at"""
+        + (",kickoff,version" if enabled() else ""),
         (fid,),
     )
     rows = cur.fetchall()
@@ -129,6 +164,10 @@ def lookup(cur, fid):
         (fid,),
     )
     facts = cur.fetchall()
+    return reviewed(fid, rows, facts)
+
+
+def reviewed(fid, rows, facts):
     scores = {(h, a) for _, _, h, a, _ in facts}
     out = []
     for start, version, saved, pred in rows or [(None, None, None, None)]:
@@ -151,6 +190,31 @@ def lookup(cur, fid):
     return out
 
 
+def batch_inputs(cur, ids, prefixes=()):
+    forecasts = {fid: [] for fid in ids}
+    facts = {fid: [] for fid in ids}
+    if ids:
+        cur.execute(
+            """select fixture_id,kickoff,version,saved_at,prediction
+            from football_fixture_forecasts where fixture_id=any(%s)"""
+            + (" and version like any(%s)" if prefixes else "")
+            + " order by fixture_id,saved_at,kickoff,version",
+            (ids, [p + "%" for p in prefixes]) if prefixes else (ids,),
+        )
+        for fid, *row in cur:
+            forecasts[fid].append(row)
+        cur.execute(
+            """select r.fixture_id,r.id,r.actual_kickoff_at,r.full_home_goals,r.full_away_goals,
+            case when r.source_name='espn' then f.evidence->'source_reference' end
+            from football_fixture_model_result_facts r join football_fixture_result_facts f on f.id=r.id
+            where r.fixture_id=any(%s) order by r.fixture_id,r.id""",
+            (ids,),
+        )
+        for fid, *row in cur:
+            facts[fid].append(row)
+    return forecasts, facts
+
+
 def due(db):
     """Revisit linked dates while any game needs a baseline or final score."""
     from scripts.fixture_discovery import discover
@@ -161,34 +225,44 @@ def due(db):
     except Exception as exc:
         db.rollback()
         print("discovery failure", type(exc).__name__, file=sys.stderr)
+    incremental = enabled()
+    selection = (
+        "(start at time zone 'UTC')::date,array_agg(distinct fixture_id)"
+        if incremental
+        else "distinct (start at time zone 'UTC')::date"
+    )
     with db, db.cursor() as cur:
         cur.execute(
-            """with targets as (
+            f"""with targets as (
           select fixture_id,source_match_id,(evidence->>'reference_kickoff')::timestamptz as start
           from football_fixture_source_links where source_name='espn' and id_system='event'
           and evidence->>'league_name' in ('eng.1','eng.2','eng.3','eng.4'))
-        select distinct (start at time zone 'UTC')::date from targets t
+        select {selection} from targets t
         where start between now()-interval '72 hours' and now()+interval '24 hours'
         and not exists(select from football_fixture_model_result_facts r where r.fixture_id=t.fixture_id
           and r.source_name='espn' and r.source_match_id=t.source_match_id)
         and (start<=now()-interval '90 minutes' or (start>now() and not exists(
           select from football_fixture_forecasts p where p.fixture_id=t.fixture_id
-          and p.kickoff=t.start and p.version=%s))) order by 1""",
+          and p.kickoff=t.start and p.version=%s))) {"group by 1" if incremental else ""} order by 1""",
             (VERSION,),
         )
         dates = cur.fetchall()
-    print(datetime.now(UTC).isoformat(), "due", dates, file=sys.stderr)
-    return max((run(db, d, True) for (d,) in dates), default=0)
+    print(datetime.now(UTC).isoformat(), "due", [row[:1] for row in dates], file=sys.stderr)
+    if not incremental:
+        return max((run(db, d, True) for (d,) in dates), default=0)
+    return max((run(db, d, True, ids) for d, ids in dates), default=0)
 
 
-def run(db, day, sync):
+def run(db, day, sync, fixture_ids=None):
     with db, db.cursor() as cur:
         cur.execute(
             """select e.fixture_id,e.source_match_id,e.evidence,
         exists(select from football_fixture_source_links j where j.fixture_id=e.fixture_id and j.source_name='sporttery' and j.id_system='jc.matchId')
         from football_fixture_source_links e where e.source_name='espn' and e.id_system='event'
-        and ((e.evidence->>'reference_kickoff')::timestamptz at time zone 'UTC')::date=%s order by 1""",
-            (day,),
+        and ((e.evidence->>'reference_kickoff')::timestamptz at time zone 'UTC')::date=%s"""
+            + (" and e.fixture_id=any(%s)" if fixture_ids is not None else "")
+            + " order by 1",
+            (day, fixture_ids) if fixture_ids is not None else (day,),
         )
         rows = cur.fetchall()
         if not rows:
@@ -197,6 +271,7 @@ def run(db, day, sync):
             cur.execute("select team_name_cn,min(id) from teams group by 1 having count(*)=1")
             teams = dict(cur.fetchall())
             results = None
+    outputs = []
     boards = {}
     errors = 0
     for fid, event, proof, jc in rows:
@@ -225,13 +300,17 @@ def run(db, day, sync):
                 )
                 result = fact(t, e, teams, datetime.now(UTC))
                 state = e["status"]["type"]["name"]
-                with db, db.cursor() as cur:
-                    if result:
+                if result:
+                    with db:
                         store_result_fact(db, result)
-                    elif e["status"]["type"]["state"] == "pre" and state == "STATUS_SCHEDULED":
-                        if results is None:
-                            results = history(cur)
-                        save(cur, t, results)
+                elif e["status"]["type"]["state"] == "pre" and state == "STATUS_SCHEDULED":
+                    if enabled():
+                        results = save_due(db, t, results)
+                    else:
+                        with db, db.cursor() as cur:
+                            if results is None:
+                                results = history(cur)
+                            save(cur, t, results)
             except Exception as exc:
                 errors += 1
                 state = "error:" + type(exc).__name__
@@ -241,8 +320,22 @@ def run(db, day, sync):
                     str(exc) if isinstance(exc, (ValueError, KeyError)) else "",
                     file=sys.stderr,
                 )
+        if enabled():
+            outputs.append((fid, league, event, jc, state))
+        else:
+            with db, db.cursor() as cur:
+                data = lookup(cur, fid)
+            for row in data:
+                print(
+                    json.dumps(
+                        dict(row, league=league, event=event, jc=jc, state=state), default=str
+                    )
+                )
+    if outputs:
         with db, db.cursor() as cur:
-            for row in lookup(cur, fid):
+            forecasts, facts = batch_inputs(cur, [item[0] for item in outputs])
+        for fid, league, event, jc, state in outputs:
+            for row in reviewed(fid, forecasts[fid], facts[fid]):
                 print(
                     json.dumps(
                         dict(row, league=league, event=event, jc=jc, state=state), default=str
@@ -259,6 +352,11 @@ if __name__ == "__main__":
     group.add_argument("--fixture", type=int)
     p.add_argument("--sync", action="store_true")
     args = p.parse_args()
+    if enabled() and args.due:
+        job_lock = claim("fixture_daily")
+        if job_lock is None:
+            print("fixture_daily already running")
+            sys.exit(0)
     with closing(
         psycopg2.connect(
             os.getenv("DATABASE_URL") or "dbname=fqp",

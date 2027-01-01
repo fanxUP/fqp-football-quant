@@ -78,3 +78,19 @@ def test_return_to_dev_restarts_only_frontend(builds, monkeypatch):
     components.main()
     assert not components.CURRENT.is_symlink()
     assert calls == [("frontend", {"frontend": 42}, None)]
+
+
+def test_dev_drops_live_backend(monkeypatch):
+    monkeypatch.setenv("VITE_PROXY_TARGET", "http://127.0.0.1:8080")
+    monkeypatch.setenv("FQP_BACKEND_PORT", "8080")
+    monkeypatch.setattr(sys, "argv", ["components", "dev"])
+
+    def check(cmd, args, env):
+        assert cmd == "npm" and args[-2:] == ["run", "dev"]
+        assert set(env) == {"PATH", "HOME"}
+        raise SystemExit(0)
+
+    monkeypatch.setattr(components.os, "execvpe", check)
+    with pytest.raises(SystemExit) as exc:
+        components.main()
+    assert exc.value.code == 0

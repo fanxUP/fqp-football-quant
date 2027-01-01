@@ -12,6 +12,10 @@ _RELEASE_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 
 def _load_release_id() -> str:
+    if os.getenv("FQP_PINNED_HOST") == "1":
+        return os.environ["FQP_RELEASE_ID"]
+    if os.getenv("FQP_SANDBOX") == "dev":
+        return "sandbox-" + os.environ["FQP_SANDBOX"]
     try:
         deployed = (_PROJECT_ROOT / ".runtime" / "release-id").read_text(encoding="utf-8").strip()
     except OSError:

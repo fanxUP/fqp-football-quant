@@ -84,23 +84,10 @@ def main():
     parser.add_argument("release", nargs="?")
     args = parser.parse_args()
     if args.action == "dev":
-        target = "http://127.0.0.1:" + os.getenv("FQP_BACKEND_PORT", "8080")
-        os.environ["VITE_PROXY_TARGET"] = target
-        os.execvp(
+        os.execvpe(
             "npm",
-            [
-                "npm",
-                "--prefix",
-                str(WEB),
-                "run",
-                "dev",
-                "--",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "8067",
-                "--strictPort",
-            ],
+            ["npm", "--prefix", str(WEB), "run", "dev"],
+            {key: os.environ[key] for key in ("PATH", "HOME")},
         )
     if args.action == "status":
         print("当前前端", CURRENT.resolve().name if CURRENT.is_symlink() else "dev")

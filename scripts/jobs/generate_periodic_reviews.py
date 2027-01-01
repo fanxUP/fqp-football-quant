@@ -119,6 +119,20 @@ def _settled_stake(rows: list[tuple], daily: list[dict[str, Any]]) -> float | No
     return round(total, 2)
 
 
+def scheduled_weekly() -> dict[str, Any]:
+    """Retry missing daily reports through their normal readiness checks."""
+    from scripts.jobs.generate_daily_review import run as daily
+
+    start, end = _previous_week()
+    with get_db() as conn:
+        if has_completed_report_generation_run(conn, report_type="weekly", period_key=start):
+            return {"status": "skipped", "reason": "already_completed"}
+        readiness = assess_periodic_report_readiness(conn, start=start, end=end)
+    for day in readiness["pendingDailyReportDates"]:
+        daily(review_date=day)
+    return run_weekly(start, end)
+
+
 def run_weekly(
     week_start: str | None = None, week_end: str | None = None, dry_run: bool = False
 ) -> dict[str, Any]:

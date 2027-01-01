@@ -29,9 +29,14 @@ WEIGHTS = dict(
 )
 
 
-def evidence(cur):
+def player_links(cur):
     cur.execute("select source_key,player_id from football_player_sources")
-    links = {k: f"player:{v}" for k, v in cur}
+    return {k: f"player:{v}" for k, v in cur}
+
+
+def evidence(cur, *, links=None, stats=None):
+    if links is None:
+        links = player_links(cur)
     cur.execute("select fixture_id from football_cross_results where neutral")
     neutral = {r[0] for r in cur}
     sheets = {}
@@ -39,6 +44,12 @@ def evidence(cur):
     cur.execute("""select fixture_id,section,payload from football_match_details
                    where section in ('lineups','stats')""")
     for fid, section, data in cur:
+        if stats is not None and section == "stats":
+            stats[fid] = (
+                {key: data[key] for key in ("射门", "射正") if key in data}
+                if isinstance(data, dict)
+                else {}
+            )
         for side, other in zip(SIDES, reversed(SIDES), strict=True):
             key = fid, side
             if section == "stats":

@@ -28,17 +28,33 @@ WEIGHTS = dict(
 )
 
 
-def load(cur):
-    data = evidence(cur)
-    cur.execute("select source_key,player_id from football_player_sources")
-    links = {k: f"player:{v}" for k, v in cur}
+def load(cur, *, links=None, stats=None):
+    if links is None and stats is None:
+        data = evidence(cur)
+        cur.execute("select source_key,player_id from football_player_sources")
+        links = {k: f"player:{v}" for k, v in cur}
+    else:
+        if links is None:
+            from scripts.fixture_context import player_links
+
+            links = player_links(cur)
+        data = evidence(cur, links=links, stats=stats)
     cur.execute("select fixture_id,side,source_key,minutes from football_reported_minutes")
     overrides = {(f, s, k): m for f, s, k, m in cur}
     minutes = {}
     attempts = {}
-    cur.execute("""select fixture_id,section,payload from football_match_details
-                 where section in ('appearances','stats')""")
-    for f, section, d in cur:
+    if stats is None:
+        cur.execute("""select fixture_id,section,payload from football_match_details
+                     where section in ('appearances','stats')""")
+        rows = cur
+    else:
+        from itertools import chain
+
+        cur.execute(
+            "select fixture_id,section,payload from football_match_details where section='appearances'"
+        )
+        rows = chain(cur, ((fid, "stats", payload) for fid, payload in stats.items()))
+    for f, section, d in rows:
         if section == "stats":
             try:
                 h, a = (float(d["射门"][s]) for s in SIDES)

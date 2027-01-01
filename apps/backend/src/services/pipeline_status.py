@@ -387,6 +387,18 @@ def get_pipeline_snapshot(conn: Any) -> dict[str, list[dict[str, Any]]]:
         if status == "success" and _is_stale(latest[3], definition.max_age, now):
             status = "stale"
         quality_status, quality_note = _job_quality(latest[5])
+        if canonical == "model_prediction" and status == "stale":
+            from scripts.local.scheduler_heartbeat import prediction_idle
+
+            if prediction_idle():
+                with conn.cursor() as cur:
+                    cur.execute("""SELECT EXISTS (
+                        SELECT 1 FROM prematch_prediction_tasks
+                        WHERE completed_at IS NULL AND target_at <= now() AND kickoff_at > now()
+                    )""")
+                    if not cur.fetchone()[0]:
+                        status = "skipped"
+                        quality_note = "最近检查无到期任务，显示上次预测完成时间"
         error_message = latest[4] or _job_result_message(latest[5])
         if status == "success" and quality_status == "degraded":
             status = "degraded"

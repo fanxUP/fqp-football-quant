@@ -1,0 +1,55 @@
+import os
+from contextlib import closing
+
+import psycopg2
+import pytest
+
+from scripts.local.sandbox import environment, require_test_database
+
+
+def test_no_inherited_runtime(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "dbname=fqp")
+    monkeypatch.setenv("FQP_RESTORE_TEST_DATABASE_URL", "unwanted")
+    dev, test = environment("dev"), environment("test")
+    for key in ("PGHOST", "PGPORT", "PGUSER", "PGDATABASE", "REDIS_URL", "FQP_ADMIN_PASSWORD_FILE"):
+        assert dev[key] != test[key]
+    assert "FQP_RESTORE_TEST_DATABASE_URL" not in dev
+    require_test_database(test["DATABASE_URL"])
+    with pytest.raises(RuntimeError):
+        require_test_database(dev["DATABASE_URL"])
+
+
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "host=localhost dbname=fqp",
+        "dbname=fqp_test",
+        "host=localhost dbname=fqp_test hostaddr=192.0.2.1",
+        "host=example.invalid dbname=fqp_test",
+    ],
+)
+def test_reject_unsafe_dsn_without_network(dsn):
+    with pytest.raises(RuntimeError):
+        require_test_database(dsn)
+
+
+def test_ci_database_names():
+    require_test_database("host=unavailable.invalid dbname=disabled")
+    for db in ("fqp_test", "fqp_prematch_test_ci", "fqp_feature_contract_test"):
+        require_test_database(f"host=127.0.0.1 dbname={db}")
+
+
+def test_sample_in_private_instance():
+    if os.getenv("FQP_SANDBOX") != "test":
+        pytest.skip("Local sandbox only")
+    with (
+        closing(psycopg2.connect(environment("test")["DATABASE_URL"])) as conn,
+        conn.cursor() as cur,
+    ):
+        cur.execute("""SELECT current_database(),inet_server_addr(),
+          (SELECT count(*) FROM football_fixtures WHERE id BETWEEN -32 AND -1),
+          (SELECT count(*) FROM football_cross_results WHERE source_file='synthetic'),
+          (SELECT count(*) FROM official_matches WHERE source_match_id LIKE 'demo-%'),
+          (SELECT count(*) FROM official_odds_snapshots WHERE raw_json->>'synthetic'='true'),
+          (SELECT count(*) FROM pg_database WHERE datname IN ('fqp','fqp_dev'))""")
+        assert cur.fetchone() == ("fqp_test", None, 32, 24, 16, 84, 0)

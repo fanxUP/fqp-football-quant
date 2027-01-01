@@ -142,14 +142,30 @@ def sections(g, kind, html):
     )
 
 
-def games(conn):
+def games(conn, *, focus=None, fixture_ids=None, missing=False):
+    filters = []
+    params = []
+    for column, values in (("f.titan", focus), ("f.fixture_id", fixture_ids)):
+        if values is not None:
+            if not values:
+                return {}
+            filters.append(column + "=any(%s)")
+            params.append(list(values))
+    if missing:
+        filters.append("""not exists(select from football_match_details d
+            where d.fixture_id=f.fixture_id and section in ('lineups','appearances')
+            group by d.fixture_id having count(*)=2)""")
+    extra = "".join(" and " + clause for clause in filters)
     with conn.cursor() as cur:
-        cur.execute(f"""select f.*,array[h.source_team_id::int,a.source_team_id::int] ids
+        cur.execute(
+            f"""select f.*,array[h.source_team_id::int,a.source_team_id::int] ids
         from ({FORM_FIXTURES}) f
         join football_team_source_links h on h.team_id=f.home and h.source_name='titan007' and h.id_system='league_team'
         join football_team_source_links a on a.team_id=f.away and a.source_name='titan007' and a.id_system='league_team'
-        where hg>=0 and ag>=0
-        order by row_number() over(partition by source_competition_id,source_season order by start desc,titan),start desc,titan""")
+        where hg>=0 and ag>=0 {extra}
+        order by row_number() over(partition by source_competition_id,source_season order by start desc,titan),start desc,titan""",
+            params or None,
+        )
         keys = [x[0] for x in cur.description]
         return {r[1]: dict(zip(keys, r, strict=True)) for r in cur.fetchall()}
 

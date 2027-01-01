@@ -123,11 +123,18 @@ class TestAuthEndpoints:
     async def test_password_login_with_stale_cookie_uses_acl_scoped_session_keys(
         self, prefix, monkeypatch
     ):
-        redis_url = os.getenv("FQP_QUOTA_TEST_REDIS_URL", "")
+        from scripts.local.sandbox import environment
+
+        private = os.getenv("FQP_SANDBOX") == "test"
+        redis_url = (
+            environment("test")["REDIS_URL"]
+            if private
+            else os.getenv("FQP_QUOTA_TEST_REDIS_URL", "")
+        )
         if not redis_url:
             pytest.skip("requires the isolated FQP_QUOTA_TEST_REDIS_URL Redis service")
         parsed_url = urlparse(redis_url)
-        if parsed_url.hostname not in {"127.0.0.1", "localhost", "::1"}:
+        if not private and parsed_url.hostname not in {"127.0.0.1", "localhost", "::1"}:
             pytest.fail("auth ACL regression must use a loopback Redis service")
 
         username = f"fqp_auth_test_{uuid.uuid4().hex}"

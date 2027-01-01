@@ -10,6 +10,8 @@ from datetime import UTC, datetime
 import httpx
 import psycopg2
 
+from scripts.english_fixture_history import FORM_FIXTURES
+from scripts.incremental import enabled, foreground_busy
 from scripts.scoreboard_details import (
     API,
     CLUBS,
@@ -24,13 +26,35 @@ from scripts.scoreboard_details import (
 )
 
 
-def fetch(conn, budget, state, progress=None, focus=None):
+def fetch(conn, budget, state, progress=None, focus=None, *, targets=None):
     root = DIR / "bulk"
-    with conn.cursor() as cur:
-        cur.execute(
-            "select fixture_id from football_match_details where section in ('lineups','appearances') group by 1 having count(*)=2"
-        )
-        done = {r[0] for r in cur}
+    if targets is not None:
+        candidates = games(conn, focus=focus or None, missing=True)
+        # Another importer may have completed an entry while it was waiting to retry.
+        tracked = set(state["issues"]).difference(candidates)
+        if focus:
+            tracked.intersection_update(focus)
+        if tracked:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """select f.titan from ("""
+                    + FORM_FIXTURES
+                    + """) f
+                    join football_match_details d using(fixture_id)
+                    where f.titan=any(%s) and d.section in ('lineups','appearances')
+                    group by f.titan having count(distinct d.section)=2""",
+                    (list(tracked),),
+                )
+                for (mid,) in cur:
+                    state["issues"].pop(str(mid), None)
+        done = set()
+    else:
+        candidates = games(conn)
+        with conn.cursor() as cur:
+            cur.execute(
+                "select fixture_id from football_match_details where section in ('lineups','appearances') group by 1 having count(*)=2"
+            )
+            done = {r[0] for r in cur}
     groups = {}
     issues = state["issues"]
     now = time.time()
@@ -38,7 +62,7 @@ def fetch(conn, budget, state, progress=None, focus=None):
     def fail(mid, reason, delay=86400):
         issues[str(mid)] = dict(reason=reason, retry=now + delay)
 
-    for g in sorted(games(conn).values(), key=lambda x: x["kickoff"], reverse=True):
+    for g in sorted(candidates.values(), key=lambda x: x["kickoff"], reverse=True):
         comp = COMP.get(g["source_competition_id"])
         mid = str(g["titan"])
         if focus and mid not in focus:
@@ -90,10 +114,15 @@ def fetch(conn, budget, state, progress=None, focus=None):
 
         while groups and budget > 0:
             for comp in list(groups):
+                if foreground_busy():
+                    state["deferred"] = True
+                    return
                 g = groups[comp].pop(0)
                 if not groups[comp]:
                     del groups[comp]
                 mid = str(g["titan"])
+                if targets is not None:
+                    targets[mid] = g
                 g = provider_fixture(g)
                 day = board_day(g)
                 try:
@@ -113,6 +142,43 @@ def fetch(conn, budget, state, progress=None, focus=None):
                     fail(mid, type(exc).__name__, 21600)
 
 
+def apply_targets(conn, state, targets, save):
+    """Journal pending fixtures before the first autocommitted section insert."""
+    from scripts.player_registry import sync
+
+    retry = set(state.get("pending_players", []))
+    if retry:
+        targets.update(games(conn, fixture_ids=retry))
+    if not targets:
+        return
+    by_id = {g["fixture_id"]: g for g in targets.values() if g["timing_verified"]}
+    state["pending_players"] = sorted(retry | set(by_id))
+    save()
+    changed = set(retry)
+    run(conn, True, targets=targets, changed=changed)
+    with conn.cursor() as cur:
+        cur.execute(
+            """select fixture_id from football_match_details where fixture_id=any(%s)
+            and section in ('lineups','appearances') group by fixture_id having count(*)=2""",
+            (list(by_id),),
+        )
+        for (fid,) in cur:
+            state["issues"].pop(str(by_id[fid]["titan"]), None)
+    state["pending_players"] = sorted(changed)
+    save()
+    ids = sorted(changed.intersection(by_id))
+    for start in range(0, len(ids), 16):
+        if foreground_busy():
+            state["deferred"] = True
+            break
+        batch = {fid: by_id[fid] for fid in ids[start : start + 16]}
+        if not sync(conn, batch):
+            break
+        changed.difference_update(batch)
+        state["pending_players"] = sorted(changed)
+        save()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--requests", type=int, default=30)
@@ -120,6 +186,10 @@ if __name__ == "__main__":
     parser.add_argument("--focus", nargs="+", help="Restrict downloads to these Titan match IDs")
     args = parser.parse_args()
     from contextlib import closing
+
+    if foreground_busy():
+        print("赛前任务运行中，下一轮继续补录")
+        raise SystemExit(0)
 
     with closing(
         psycopg2.connect(
@@ -136,6 +206,10 @@ if __name__ == "__main__":
             previous = json.loads(path.read_bytes()) if path.exists() else {}
             state = dict(issues=previous.get("issues", {}), requests=0, status="运行中")
 
+            targets = {} if enabled() else None
+            if targets is not None:
+                state["pending_players"] = previous.get("pending_players", [])
+
             def save():
                 if args.apply:
                     state["at"] = datetime.now(UTC).isoformat()
@@ -146,9 +220,13 @@ if __name__ == "__main__":
             save()
             try:
                 try:
-                    fetch(conn, args.requests, state, save, set(args.focus or []))
+                    fetch(conn, args.requests, state, save, set(args.focus or []), targets=targets)
                 finally:
-                    if args.apply:
+                    if args.apply and foreground_busy():
+                        state["deferred"] = True
+                    elif args.apply and targets is not None:
+                        apply_targets(conn, state, targets, save)
+                    elif args.apply:
                         run(conn, True)
                         with conn.cursor() as cur:
                             cur.execute(
@@ -161,7 +239,10 @@ if __name__ == "__main__":
                         from scripts.player_registry import sync
 
                         sync(conn)
-                state["status"] = "完成"
+                if state.get("deferred"):
+                    state["status"] = "赛前任务运行中，下一轮继续补录"
+                else:
+                    state["status"] = "球员同步待重试" if state.get("pending_players") else "完成"
             except Exception as exc:
                 state["status"] = type(exc).__name__
                 raise

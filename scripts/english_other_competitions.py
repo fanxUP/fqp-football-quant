@@ -6,9 +6,11 @@ import os
 from collections import Counter, defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from scripts.english_analysis import ROOT, analyze, fixtures, record
+from scripts.incremental import enabled
 from scripts.sources.titan007.leagues import (
     _iter_cup_match_rows,
     normalize_cup_results,
@@ -17,7 +19,7 @@ from scripts.sources.titan007.leagues import (
     parse_league_js,
 )
 
-DIR = ROOT / "data/analysis/stage4"
+DIR = (Path.home() if enabled() else ROOT) / "data/analysis/stage4"
 CUPS = (90, 84, 103, 113, 2187, 144, 385, 109, 2595, 41)
 ANNUAL = (385, 109, 304, 2595, 41)
 

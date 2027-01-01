@@ -71,6 +71,11 @@ def _build_pool() -> BlockingThreadedConnectionPool:
         "DATABASE_URL",
         "postgresql://fqp:fqp_local_password@127.0.0.1:5432/fqp",
     )
+    if profile := os.getenv("FQP_SANDBOX"):
+        from scripts.local.sandbox import environment
+
+        if dsn != environment(profile)["DATABASE_URL"]:
+            raise RuntimeError("Sandbox database mismatch")
     min_connections = int(os.getenv("FQP_DB_POOL_MIN", "2"))
     max_connections = int(os.getenv("FQP_DB_POOL_MAX", "16"))
     acquire_timeout = float(os.getenv("FQP_DB_POOL_ACQUIRE_TIMEOUT", "15"))

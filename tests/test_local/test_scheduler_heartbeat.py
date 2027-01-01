@@ -96,3 +96,35 @@ def test_scheduler_pid_is_owned_and_only_cleared_by_its_owner(tmp_path):
         assert pid_path.exists()
         assert scheduler_heartbeat.clear_scheduler_pid(12345) is True
         assert not pid_path.exists()
+
+
+def test_prediction_idle_requires_recent_matching_scheduler(tmp_path, monkeypatch):
+    h = scheduler_heartbeat
+    for name in ("IDLE_PATH", "PID_PATH", "HEARTBEAT_PATH"):
+        monkeypatch.setattr(h, name, tmp_path / (name + ".json"))
+    h.write_scheduler_pid()
+    h.write_heartbeat()
+    assert not h.prediction_idle()
+    h.record_prediction_idle()
+    assert h.prediction_idle()
+    now = h._business_now()
+    monkeypatch.setattr(h, "_business_now", lambda: now + timedelta(minutes=4))
+    assert not h.prediction_idle()
+    h.write_scheduler_pid(1)
+    monkeypatch.setattr(h, "_business_now", lambda: now)
+    assert not h.prediction_idle()
+
+
+def test_idle_prediction_does_not_hide_unfinished_work(monkeypatch, mock_conn):
+    from datetime import UTC
+
+    from apps.backend.src.services.pipeline_status import get_pipeline_snapshot
+
+    monkeypatch.setattr(scheduler_heartbeat, "prediction_idle", lambda: True)
+    conn, cur = mock_conn
+    for pending, state in [(True, "stale"), (False, "skipped")]:
+        old = datetime.now(UTC) - timedelta(days=1)
+        cur.fetchall.side_effect = [[], [(1, "model_prediction", "ok", old, None, {})]]
+        cur.fetchone.return_value = (pending,)
+        jobs = get_pipeline_snapshot(conn)["jobs"]
+        assert next(job for job in jobs if job["code"] == "model_prediction")["status"] == state

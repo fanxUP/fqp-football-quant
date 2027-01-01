@@ -396,15 +396,18 @@ def sections(d, g):
     yield "appearances", estimate(d, roster)
 
 
-def run(conn, apply):
+def run(conn, apply, *, targets=None, changed=None):
     counts = Counter()
     root = DIR / "bulk"
     with conn.cursor() as cur:
-        cur.execute(
-            "select fixture_id from football_match_details where section in ('stats','appearances','lineups') group by fixture_id having count(*)=3"
-        )
-        done = {r[0] for r in cur.fetchall()}
-        for mid, g in games(conn).items():
+        done = set()
+        if targets is None:
+            cur.execute(
+                "select fixture_id from football_match_details where section in ('stats','appearances','lineups') group by fixture_id having count(*)=3"
+            )
+            done = {r[0] for r in cur.fetchall()}
+            targets = games(conn)
+        for mid, g in targets.items():
             comp = COMP.get(g["source_competition_id"])
             if not g["timing_verified"] or not comp or g["fixture_id"] in done:
                 continue
@@ -438,6 +441,8 @@ def run(conn, apply):
                             ),
                         )
                         counts["added_" + k] += cur.rowcount
+                        if changed is not None and cur.rowcount and k in ("lineups", "appearances"):
+                            changed.add(g["fixture_id"])
                     except psycopg2.Error as exc:
                         if not conn.autocommit:
                             raise
