@@ -304,8 +304,13 @@ def test_host_ports_use_the_canonical_local_endpoints() -> None:
     assert 'BACKEND_PORT="${FQP_BACKEND_PORT:-8080}"' in manager
     assert 'FRONTEND_PORT="${FQP_FRONTEND_PORT:-8066}"' in dev_script
     assert 'BACKEND_PORT="${FQP_BACKEND_PORT:-8080}"' in dev_script
-    assert "port: 8066" in vite_config
-    assert "http://127.0.0.1:8080" in vite_config
+    assert (
+        'VITE_PROXY_TARGET="${VITE_PROXY_TARGET:-http://127.0.0.1:${BACKEND_PORT}}"' in dev_script
+    )
+    assert '--port "$FRONTEND_PORT"' in dev_script
+    assert "port: 5173" in vite_config
+    assert "process.env.VITE_PROXY_TARGET || 'http://127.0.0.1:8081'" in vite_config
+    assert "strictPort: true" in vite_config
 
 
 def test_incremental_migrations_track_applied_files() -> None:

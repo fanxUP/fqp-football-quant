@@ -206,7 +206,7 @@ if __name__ == "__main__":
             previous = json.loads(path.read_bytes()) if path.exists() else {}
             state = dict(issues=previous.get("issues", {}), requests=0, status="运行中")
 
-            targets = {} if enabled() else None
+            targets: dict[str, dict[str, object]] | None = {} if enabled() else None
             if targets is not None:
                 state["pending_players"] = previous.get("pending_players", [])
 
