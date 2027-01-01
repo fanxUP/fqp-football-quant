@@ -21,6 +21,22 @@ def test_default_off(monkeypatch):
     assert not enabled()
 
 
+def test_pinned_opt_in(tmp_path, monkeypatch):
+    from scripts import incremental
+
+    monkeypatch.delenv("FQP_SANDBOX", raising=False)
+    monkeypatch.setattr(incremental, "__file__", str(tmp_path / "scripts/incremental.py"))
+    monkeypatch.setenv("FQP_PINNED_HOST", "1")
+    monkeypatch.setenv("FQP_RELEASE_ID", tmp_path.name)
+    monkeypatch.setenv("FQP_INCREMENTAL", "1")
+    assert not enabled()
+    (tmp_path / "manifest.json").write_text("{}")
+    assert enabled()
+    assert incremental.state_dir() == tmp_path / ".runtime"
+    monkeypatch.setenv("FQP_RELEASE_ID", "other")
+    assert not enabled()
+
+
 @pytest.fixture
 def db():
     if os.getenv("FQP_SANDBOX") != "test":

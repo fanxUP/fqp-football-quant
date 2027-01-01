@@ -19,7 +19,7 @@ from scripts.sources.titan007.leagues import (
     parse_league_js,
 )
 
-DIR = (Path.home() if enabled() else ROOT) / "data/analysis/stage4"
+DIR = (Path.home() if enabled() and os.getenv("FQP_SANDBOX") else ROOT) / "data/analysis/stage4"
 CUPS = (90, 84, 103, 113, 2187, 144, 385, 109, 2595, 41)
 ANNUAL = (385, 109, 304, 2595, 41)
 
