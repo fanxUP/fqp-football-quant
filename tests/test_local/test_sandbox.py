@@ -25,12 +25,20 @@ def test_no_inherited_runtime(monkeypatch):
         "host=localhost dbname=fqp",
         "dbname=fqp_test",
         "host=localhost dbname=fqp_test hostaddr=192.0.2.1",
+        "host=127.0.0.1 hostaddr=::1 dbname=fqp_test",
+        "host=127.0.0.1 hostaddr=127.0.0.1 dbname=fqp",
+        "host=127.0.0.1 hostaddr=127.0.0.1 dbname=fqp_test service=other",
         "host=example.invalid dbname=fqp_test",
     ],
 )
 def test_reject_unsafe_dsn_without_network(dsn):
     with pytest.raises(RuntimeError):
         require_test_database(dsn)
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
+def test_pinned_league_database(host):
+    require_test_database(f"host={host} hostaddr={host} dbname=fqp_league_test_ci")
 
 
 def test_ci_database_names():

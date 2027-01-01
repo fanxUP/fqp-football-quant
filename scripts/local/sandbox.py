@@ -48,9 +48,12 @@ def require_test_database(dsn):
         and not ({"hostaddr", "service"} & params.keys())
     ):
         return
+    # The league importer pins its numeric loopback address to prevent redirection.
+    host = params.get("host")
+    pinned = host in {"127.0.0.1", "::1"} and params.get("hostaddr") == host
     if "test" not in name.split("_") or (
-        params.get("host") not in {"localhost", "127.0.0.1", "::1", environment("test")["PGHOST"]}
-        or "hostaddr" in params
+        host not in {"localhost", "127.0.0.1", "::1", environment("test")["PGHOST"]}
+        or ("hostaddr" in params and not pinned)
         or "service" in params
     ):
         raise RuntimeError("Tests require an explicit local test database")
