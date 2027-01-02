@@ -335,3 +335,22 @@
 #room-archive { min-width: 0; scroll-margin-top: 10rem; }
 #room-archive > div:not([hidden]) { min-width: 0; overflow-x: auto; }
 #room-archive .wr-version-strip { margin: 12px 0; }
+
+.wr-odds-panel { min-width: 0; padding: 14px; border: 1px solid var(--edge); border-radius: 9px; background: var(--card); }
+.wr-odds-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 9px; }
+.wr-odds-heading h2 { margin: 0; font-size: 17px; line-height: 1.4; }
+.wr-odds-heading p { margin: 3px 0 0; color: var(--muted); font-size: 12px; }
+.wr-odds-capture { flex: 0 0 auto; padding: 4px 8px; border: 1px solid var(--edge); border-radius: 999px; background: var(--inset); color: var(--muted); font-size: 12px; }
+.wr-odds-tabs { display: flex; gap: 5px; min-width: 0; margin: 10px 0; padding: 4px; overflow-x: auto; border: 1px solid var(--edge); border-radius: 7px; background: var(--inset); scrollbar-color: var(--edge) transparent; scrollbar-width: thin; }
+.wr-odds-tabs button { flex: 0 0 auto; min-height: 34px; padding: 5px 10px; border-color: transparent; background: transparent; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.wr-odds-tabs button[aria-selected='true'] { border-color: color-mix(in srgb, var(--fqp-accent) 68%, var(--edge)); background: color-mix(in srgb, var(--fqp-accent) 14%, var(--card)); color: var(--fqp-text); font-weight: 680; }
+.wr-odds-explainer { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0; color: var(--muted); font-size: 12px; }
+.wr-odds-coverage { margin: 9px 0; padding: 8px 10px; border-left: 3px solid var(--fqp-info); border-radius: 4px; background: var(--inset); font-size: 12px; font-weight: 600; }
+.wr-odds-chart { margin-top: 12px; }
+.wr-odds-note, .wr-odds-empty { margin: 9px 0 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.wr-odds-panel .be-status { margin: 8px 0; padding: 8px 0; border-bottom: 1px solid var(--edge); }
+
+@media (max-width: 640px) {
+  .wr-odds-heading { align-items: flex-start; flex-direction: column; }
+  .wr-odds-explainer { display: grid; gap: 3px; }
+}

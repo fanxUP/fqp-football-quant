@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Query
 
 from apps.backend.src.db import get_db
+from apps.backend.src.services.odds_match_overview import get_match_odds_overview
 from apps.backend.src.services.odds_movement import current_odds_match_filter
 from scripts.play_type_registry import CANONICAL_CODES
 from scripts.sporttery_sales import get_sporttery_sales_window
@@ -223,6 +224,12 @@ def list_official_odds_snapshots(match_id: int, limit: int = Query(200)):
         ],
         "total": len(rows),
     }
+
+
+@router.get("/api/official/matches/{match_id}/odds-overview")
+def get_official_match_odds_overview(match_id: int):
+    """Return bounded first/latest odds and sampled movement for one match."""
+    return get_match_odds_overview(match_id)
 
 
 @router.get("/api/official/collection-status")

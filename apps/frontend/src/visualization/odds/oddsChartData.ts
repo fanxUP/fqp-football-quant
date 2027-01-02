@@ -30,12 +30,18 @@ export function buildOddsLineSeries(points: OddsMovementPoint[]): OddsLineSeries
   points.forEach((point) => {
     const timestamp = Date.parse(point.snapshot_time);
     if (!Number.isFinite(timestamp) || !Number.isFinite(point.sp_value)) return;
-    const option = grouped.get(point.option_code) || {
-      name: point.option_name,
+    const lineKey = point.play_type === 'rqspf'
+      ? `${point.option_code}@${point.handicap == null ? 'unknown' : point.handicap}`
+      : point.option_code;
+    const lineName = point.play_type === 'rqspf' && point.handicap != null
+      ? `${point.option_name}（主队 ${point.handicap > 0 ? '+' : ''}${point.handicap} 球）`
+      : point.option_name;
+    const option = grouped.get(lineKey) || {
+      name: lineName,
       values: new Map<number, number>(),
     };
     option.values.set(Math.floor(timestamp / 1000), point.sp_value);
-    grouped.set(point.option_code, option);
+    grouped.set(lineKey, option);
   });
 
   return Array.from(grouped, ([id, option]) => ({

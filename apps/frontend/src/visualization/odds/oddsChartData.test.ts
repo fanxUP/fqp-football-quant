@@ -68,4 +68,17 @@ describe('oddsChartData', () => {
     expect(isDenseOddsPlay('zjq')).toBe(false);
     expect(isDenseOddsPlay('spf')).toBe(false);
   });
+
+  it('让球胜平负按盘口拆分走势，避免把不同盘口连成一条线', () => {
+    const series = buildOddsLineSeries([
+      { ...POINTS[0], play_type: 'rqspf', option_code: 'h', option_name: '让胜', handicap: -1, sp_value: 1.8 },
+      { ...POINTS[1], play_type: 'rqspf', option_code: 'h', option_name: '让胜', handicap: -1, sp_value: 1.9 },
+      { ...POINTS[0], play_type: 'rqspf', option_code: 'h', option_name: '让胜', handicap: -2, sp_value: 2.2 },
+    ]);
+
+    expect(series).toHaveLength(2);
+    expect(series.map(item => item.name)).toEqual(['让胜（主队 -1 球）', '让胜（主队 -2 球）']);
+    expect(series[0].data).toHaveLength(2);
+    expect(series[1].data).toHaveLength(1);
+  });
 });

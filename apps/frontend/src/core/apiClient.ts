@@ -482,6 +482,10 @@ export const api = {
 
   // Official Sporttery source tracking. Third-party sources are not returned here.
   official: {
+    matchOddsOverview: (matchId: number) =>
+      request<import('./types').OfficialMatchOddsOverview>(
+        `/api/official/matches/${matchId}/odds-overview`,
+      ),
     oddsSnapshots: (matchId: number) =>
       request<{ snapshots: OfficialOddsSnapshot[]; total: number }>(
         `/api/official/matches/${matchId}/odds-snapshots?limit=200`,

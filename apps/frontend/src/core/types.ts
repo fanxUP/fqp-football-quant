@@ -209,6 +209,15 @@ export interface OddsMarketReference {
   latest: [number | null, number | null, number | null];
 }
 
+export interface OfficialMatchOddsOverview {
+  status: 'ok' | 'not_found';
+  match_id: number;
+  capture_status?: OddsCaptureStatus | null;
+  plays?: Record<'spf' | 'rqspf' | 'bf' | 'zjq' | 'bqc', OddsMovementPoint[]>;
+  reference_1x2?: Record<string, OddsMarketReference>;
+  reference_unavailable?: boolean;
+}
+
 export interface OddsMovementMatch {
   id: number;
   official_match_code: string;
