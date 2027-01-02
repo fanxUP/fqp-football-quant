@@ -38,3 +38,11 @@ export function findTeamCrest(...names: Array<string | null | undefined>): TeamC
 export function findTeamCrestUrl(...names: Array<string | null | undefined>): string | null {
   return findTeamCrest(...names)?.logoUrl ?? null;
 }
+
+export function findTitanTeamCrestUrl(teamId?: number | string | null): string | null {
+  if (teamId == null || !/^\d+$/.test(String(teamId))) return null;
+  const logoUrl = `/team-crests/titan007-${teamId}.png`;
+  return TEAM_CREST_REGISTRY.some(entry => entry.source === 'titan007' && entry.logoUrl === logoUrl)
+    ? logoUrl
+    : null;
+}

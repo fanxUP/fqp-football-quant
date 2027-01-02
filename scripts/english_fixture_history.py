@@ -57,3 +57,63 @@ SELECT fixture_id,titan,jc,official_id,source_competition_id,source_season,batch
        home,away,home_name,away_name,kickoff,start,hg,ag,ref,timing_verified
 FROM ({CROSS_FIXTURES}) supplemental
 """
+
+# Target-team ESPN results are admitted only as append-only match facts already
+# bound to a shared fixture. They never become league standings or sales rows.
+TEAM_FORM_FIXTURES = f"""
+WITH base AS ({FORM_FIXTURES}), espn AS (
+    SELECT DISTINCT ON (r.fixture_id)
+           r.fixture_id,
+           'espn:' || r.source_match_id AS titan,
+           j.source_match_id AS jc,
+           m.id AS official_id,
+           l.evidence->>'league_name' AS source_competition_id,
+           l.evidence->>'season' AS source_season,
+           NULL::bigint AS batch_id,
+           (l.evidence->'team_ids'->>0)::bigint AS home,
+           (l.evidence->'team_ids'->>1)::bigint AS away,
+           ht.team_name_cn AS home_name,
+           at.team_name_cn AS away_name,
+           r.actual_kickoff_at AT TIME ZONE 'Asia/Shanghai' AS kickoff,
+           r.actual_kickoff_at AT TIME ZONE 'Asia/Shanghai' AS start,
+           r.full_home_goals AS hg,
+           r.full_away_goals AS ag,
+           'espn:' || r.source_match_id AS ref,
+           true AS timing_verified
+    FROM football_fixture_model_result_facts r
+    JOIN football_fixture_source_links l
+      ON l.source_name=r.source_name AND l.id_system=r.id_system
+     AND l.source_match_id=r.source_match_id AND l.fixture_id=r.fixture_id
+    JOIN teams ht ON ht.id=CASE
+        WHEN l.evidence->'team_ids'->>0 ~ '^[1-9][0-9]*$'
+        THEN (l.evidence->'team_ids'->>0)::bigint END
+    JOIN teams at ON at.id=CASE
+        WHEN l.evidence->'team_ids'->>1 ~ '^[1-9][0-9]*$'
+        THEN (l.evidence->'team_ids'->>1)::bigint END
+    LEFT JOIN football_fixture_source_links j
+      ON j.fixture_id=r.fixture_id AND j.source_name='sporttery' AND j.id_system='jc.matchId'
+    LEFT JOIN official_matches m ON m.source_match_id=j.source_match_id AND m.sport_type='football'
+    WHERE r.source_name='espn' AND r.id_system='event'
+      AND l.evidence->>'league_name'='eng.4'
+    ORDER BY r.fixture_id,r.recorded_at DESC,r.id DESC
+), conflicts AS (
+    SELECT DISTINCT b.fixture_id
+    FROM base b JOIN espn e USING (fixture_id)
+    WHERE b.home<>e.home OR b.away<>e.away
+       OR abs(extract(epoch FROM (b.start-e.start)))>1800
+       OR (b.hg IS NOT NULL AND b.hg<>e.hg)
+       OR (b.ag IS NOT NULL AND b.ag<>e.ag)
+)
+SELECT b.* FROM base b
+WHERE NOT EXISTS (SELECT 1 FROM conflicts c WHERE c.fixture_id=b.fixture_id)
+  AND NOT EXISTS (
+      SELECT 1 FROM espn e WHERE e.fixture_id=b.fixture_id
+        AND (b.hg IS NULL OR b.ag IS NULL)
+  )
+UNION ALL
+SELECT e.* FROM espn e
+WHERE NOT EXISTS (
+    SELECT 1 FROM base b WHERE b.fixture_id=e.fixture_id
+      AND b.hg IS NOT NULL AND b.ag IS NOT NULL
+)
+"""

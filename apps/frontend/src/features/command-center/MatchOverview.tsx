@@ -3,12 +3,12 @@ import type { TodayMatch } from '../../core/types';
 import { assessMatch } from '../analysis/assessMatch';
 import { matchSaleStatusLabel } from '../../shared/constants';
 import TeamName from '../../shared/components/TeamName';
-import { kickoffValue, loadActiveMatches } from './activeMatches';
+import { kickoffValue, useCatalogReader } from './activeMatches';
 import { ResourceNotice } from './MatchEvidence';
 import { formatTime } from './presentation';
 import useReadOnlyResource from './useReadOnlyResource';
 
-const loadUpcoming = () => loadActiveMatches({ limit: 5, upcoming_only: true, sort: 'asc' });
+
 
 function checkNote(match: TodayMatch, records: TodayMatch[]) {
   const record = records.find(row => row.match_id === match.match_id
@@ -21,7 +21,8 @@ function checkNote(match: TodayMatch, records: TodayMatch[]) {
 }
 
 export default function MatchOverview() {
-  const list = useReadOnlyResource(loadUpcoming);
+  const read = useCatalogReader();
+  const list = useReadOnlyResource(manual => read({ limit: 5, upcoming_only: true, sort: 'asc' }, manual));
   const coverage = useReadOnlyResource(() => api.matches.today(), 60_000);
   const records = list.error || coverage.error || !Array.isArray(coverage.data?.matches) ? [] : coverage.data.matches;
   const matches = list.data?.matches ?? [];

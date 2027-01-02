@@ -12,7 +12,7 @@ import logging
 import os
 import time
 from collections.abc import Callable
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from datetime import time as clock_time
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -104,9 +104,26 @@ def _refresh_fixture_sales():
     if get_sporttery_sales_window(now).is_open:
         with get_db() as db:
             states = refresh_sales(db, now)
-    gaps = {k: v for k, v in states.items() if v not in ("published", "unchanged")}
+    waiting = {
+        k: v
+        for k, v in states.items()
+        if v
+        in (
+            "waiting_identity",
+            "waiting_features",
+            "waiting_forecast",
+            "no_context",
+            "no_forecast",
+            "prior_only",
+            "no_quote",
+        )
+    }
+    gaps = {
+        k: v for k, v in states.items() if k not in waiting and v not in ("published", "unchanged")
+    }
     return {
-        "status": "failed" if gaps else "ok" if states else "skipped",
+        "status": "failed" if gaps else "ok" if len(states) > len(waiting) else "skipped",
+        "waiting": waiting,
         "models": _recommendation_models(),
         "total": len(states),
         "gaps": gaps,
@@ -339,7 +356,7 @@ def _audited_job(
                         "job_name": job_name,
                         "owner_agent": owner_agent,
                         "schedule_type": schedule_type,
-                        "environment": "prod",
+                        "environment": "local",
                     },
                 )
             if run_id is None:
@@ -394,29 +411,14 @@ def _audited_job(
                         finish_job_run(conn, run_id, "failed", error=str(e)[:1000])
                 except Exception:
                     pass
+            if schedule_type == "manual":
+                raise
             print(f"[scheduler] {job_code} error: {e}")
+        else:
+            if schedule_type == "manual" and terminal == "failed":
+                raise RuntimeError(error)
 
     return wrapper
-
-
-def _register_feature_explanation_job(scheduler: Any) -> None:
-    # Local settled data only: this remains useful with external collection disabled.
-    # Shared .runtime artifacts survive API restarts; GET never starts a trainer.
-    scheduler.add_job(
-        _audited_job(
-            "train_feature_explanation",
-            "特征解释模型训练",
-            "model_agent",
-            lambda: __import__("scripts.jobs.train_feature_explanation", fromlist=["run"]).run(),
-        ),
-        "cron",
-        hour=23,
-        minute=44,
-        next_run_time=datetime.now(UTC) + timedelta(minutes=3),
-        id="train_feature_explanation",
-        max_instances=1,
-        coalesce=True,
-    )
 
 
 def main() -> None:
@@ -426,11 +428,19 @@ def main() -> None:
     scheduler_pid = write_scheduler_pid()
 
     try:
+        from apscheduler.executors.pool import ThreadPoolExecutor
         from apscheduler.schedulers.background import BackgroundScheduler
 
         timezone_name = _scheduler_timezone_name()
         scheduler = BackgroundScheduler(
-            timezone=timezone_name, job_defaults={"misfire_grace_time": 45, "coalesce": True}
+            timezone=timezone_name,
+            executors={
+                "default": ThreadPoolExecutor(3),
+                "maintenance": ThreadPoolExecutor(1),
+                "monitor": ThreadPoolExecutor(1),
+                "prematch": ThreadPoolExecutor(2),
+            },
+            job_defaults={"misfire_grace_time": 45, "coalesce": True},
         )
         print(f"FQP scheduler timezone: {timezone_name}")
 
@@ -440,15 +450,15 @@ def main() -> None:
 
             print(f"scheduler heartbeat: {write_heartbeat()}")
 
-        scheduler.add_job(test_heartbeat, "interval", minutes=1, id="test_heartbeat")
+        scheduler.add_job(
+            test_heartbeat, "interval", minutes=1, id="test_heartbeat", executor="monitor"
+        )
         test_heartbeat()
 
-        if os.getenv("FQP_SANDBOX") in {"test", "dev"} and os.getenv("FQP_PINNED_HOST") == "1":
+        if os.getenv("FQP_SANDBOX") in {"test", "dev"}:
             scheduler.start()
             while True:
                 time.sleep(3600)
-
-        _register_feature_explanation_job(scheduler)
 
         # ----- Startup recovery: retry critical idempotent jobs until ready -----
         from scripts.jobs.startup_recovery import StartupRecovery
@@ -504,8 +514,9 @@ def main() -> None:
             ),
             "interval",
             minutes=30,
-            next_run_time=_business_now(timezone_name),
             id="refresh_model_performance_history",
+            executor="maintenance",
+            misfire_grace_time=300,
         )
 
         # Count history off the request path after the prediction window and
@@ -520,6 +531,8 @@ def main() -> None:
             max_instances=1,
             coalesce=True,
             id="refresh_prediction_count",
+            executor="maintenance",
+            misfire_grace_time=300,
         )
 
         # ----- Stage 2: official data jobs -----
@@ -568,6 +581,7 @@ def main() -> None:
                     "interval",
                     minutes=1,
                     id="crawl_official_odds",
+                    executor="monitor",
                 )
 
             scheduler.add_job(
@@ -575,6 +589,7 @@ def main() -> None:
                 "interval",
                 minutes=1,
                 id="monitor_sporttery_collection",
+                executor="monitor",
                 max_instances=1,
                 coalesce=True,
             )
@@ -656,6 +671,8 @@ def main() -> None:
                 hour=0,
                 minute=30,
                 id="populate_teams_leagues",
+                executor="maintenance",
+                misfire_grace_time=300,
             )
 
             # Daily after team population: refresh provider aliases used by
@@ -673,6 +690,8 @@ def main() -> None:
                 hour=2,
                 minute=3,
                 id="seed_api_football_registry_daily",
+                executor="maintenance",
+                misfire_grace_time=300,
             )
 
             # ----- Stage 3b: enrichment data collection jobs -----
@@ -688,6 +707,8 @@ def main() -> None:
                 hour=3,
                 minute=7,
                 id="collect_standings",
+                executor="maintenance",
+                misfire_grace_time=300,
             )
 
             # Shortly after midnight: collect current fixture injuries before
@@ -717,6 +738,7 @@ def main() -> None:
                 "cron",
                 minute="12,42",
                 id="collect_lineup_data",
+                executor="prematch",
             )
 
             # Rebuild enriched feature snapshots after the lineup window.
@@ -732,24 +754,10 @@ def main() -> None:
                 "cron",
                 minute="14,44",
                 id="build_feature_snapshots",
+                executor="prematch",
             )
 
             # ----- Stage 4: model & recommendation jobs -----
-            # Weekly on Monday at 02:00: MLE train model parameters from historical data
-            scheduler.add_job(
-                _audited_job(
-                    "mle_train_models",
-                    "MLE模型训练",
-                    "model_agent",
-                    lambda: __import__("scripts.mle_trainer", fromlist=["run"]).run(),
-                ),
-                "cron",
-                day_of_week="mon",
-                hour=2,
-                minute=0,
-                id="mle_train_models",
-            )
-
             # Daily at 01:00: update Elo ratings from settled matches
             scheduler.add_job(
                 _audited_job(
@@ -762,6 +770,8 @@ def main() -> None:
                 hour=1,
                 minute=0,
                 id="update_elo_ratings",
+                executor="maintenance",
+                misfire_grace_time=300,
             )
 
             # Check due fixtures only, including the 20:30 batch and late additions.
@@ -775,6 +785,7 @@ def main() -> None:
                 "cron",
                 **MODEL_PREDICTION_CRON,
                 id="run_model_prediction",
+                executor="prematch",
                 max_instances=1,
                 coalesce=True,
             )
@@ -791,6 +802,7 @@ def main() -> None:
                 hour="11-22",
                 minute="2-59/5",
                 id="fixture_sales_refresh",
+                executor="prematch",
                 max_instances=1,
                 coalesce=True,
             )
@@ -806,6 +818,7 @@ def main() -> None:
                 "cron",
                 **RECOMMENDATION_DECISION_CRON,
                 id="run_recommendation_candidate",
+                executor="prematch",
                 max_instances=1,
                 coalesce=True,
             )
@@ -852,6 +865,8 @@ def main() -> None:
                 "cron",
                 **WEEKLY_REPORT_CHECK_CRON,
                 id="generate_weekly_review",
+                executor="maintenance",
+                misfire_grace_time=300,
             )
 
             # Start the previous-month report after its daily reports are ready.
@@ -867,85 +882,8 @@ def main() -> None:
                 "cron",
                 **MONTHLY_REPORT_CHECK_CRON,
                 id="generate_monthly_review",
-            )
-
-            # Daily at 23:40: compute model evaluation metrics (Brier/LogLoss/CLV)
-            scheduler.add_job(
-                _audited_job(
-                    "compute_evaluation_metrics",
-                    "模型评估指标计算",
-                    "review_agent",
-                    lambda: __import__("scripts.evaluation_metrics", fromlist=["run"]).run(),
-                ),
-                "cron",
-                hour=23,
-                minute=40,
-                id="compute_evaluation_metrics",
-            )
-
-            # Daily after settled-metric aggregation: fit shadow-only 1x2
-            # calibration profiles. This never changes prediction or decision data.
-            scheduler.add_job(
-                _audited_job(
-                    "train_probability_calibration",
-                    "概率校准影子评估",
-                    "model_agent",
-                    lambda: __import__(
-                        "scripts.jobs.train_probability_calibration", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour=23,
-                minute=42,
-                id="train_probability_calibration",
-            )
-
-            # Weekly on Sunday at 04:00: run full backtest
-            scheduler.add_job(
-                _audited_job(
-                    "run_backtest",
-                    "全量回测执行",
-                    "backtest_agent",
-                    lambda: __import__("scripts.jobs.run_backtest", fromlist=["run"]).run(),
-                ),
-                "cron",
-                day_of_week="sun",
-                hour=4,
-                minute=7,
-                id="run_backtest",
-            )
-
-            # ----- Stage 8: operational health & monitoring jobs -----
-            # Daily at 23:30: validate evidence chains
-            scheduler.add_job(
-                _audited_job(
-                    "validate_evidence_chain",
-                    "证据链校验",
-                    "ops_agent",
-                    lambda: __import__(
-                        "scripts.jobs.validate_evidence_chain", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour=23,
-                minute=30,
-                id="validate_evidence_chain",
-            )
-
-            # Daily at 23:45: audit data contamination
-            scheduler.add_job(
-                _audited_job(
-                    "audit_data_contamination",
-                    "数据污染审计",
-                    "ops_agent",
-                    lambda: __import__(
-                        "scripts.jobs.audit_data_contamination", fromlist=["run"]
-                    ).run(),
-                ),
-                "cron",
-                hour=23,
-                minute=45,
-                id="audit_data_contamination",
+                executor="maintenance",
+                misfire_grace_time=300,
             )
 
             # Daily at 23:55: collect health metrics (runs last to aggregate all daily results)
@@ -962,31 +900,12 @@ def main() -> None:
                 hour=23,
                 minute=55,
                 id="collect_health_metrics",
+                executor="maintenance",
+                misfire_grace_time=300,
             )
 
-            # Weekly on Sunday at 00:00: snapshot runtime environment
-            scheduler.add_job(
-                _audited_job(
-                    "snapshot_runtime",
-                    "运行时环境快照",
-                    "ops_agent",
-                    lambda: __import__("scripts.local.snapshot_runtime", fromlist=["run"]).run(),
-                ),
-                "cron",
-                day_of_week="sun",
-                hour=0,
-                minute=0,
-                id="snapshot_runtime",
-            )
-
-            job_ids = ", ".join(job.id for job in scheduler.get_jobs())
-            print(f"APScheduler started with {len(scheduler.get_jobs())} jobs: {job_ids}")
-        else:
-            print(
-                "APScheduler started with 3 jobs: test_heartbeat, startup_recovery, train_feature_explanation. "
-                "Official data jobs disabled (OFFICIAL_SOURCE_ENABLED != true)."
-            )
-
+        job_ids = ", ".join(job.id for job in scheduler.get_jobs())
+        print(f"APScheduler started with {len(scheduler.get_jobs())} jobs: {job_ids}")
         scheduler.start()
 
         while True:

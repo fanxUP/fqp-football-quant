@@ -14,7 +14,7 @@ from psycopg2.extras import Json
 from scripts.fixture_forecast import ZONE, forecast, history
 from scripts.football_fixture_result_facts import EVIDENCE_CONTRACT, store_result_fact
 from scripts.incremental import claim, enabled
-from scripts.live_squads import ALIASES, API, CLUBS
+from scripts.live_squads import club_registry, event_pair, scoreboard
 
 VERSION = "form5-poisson/v1"
 
@@ -29,10 +29,8 @@ def fact(target, event, teams, now):
     sides = {t["homeAway"]: t for t in c["competitors"]}
     if len(c["competitors"]) != 2 or target["home"] == target["away"]:
         raise ValueError("invalid sides")
-    for side in ("home", "away"):
-        name = CLUBS[sides[side]["team"]["id"]]
-        if teams[ALIASES.get(name, name)] != target[side]:
-            raise ValueError("team mismatch")
+    if event_pair(event, teams) != [target["home"], target["away"]]:
+        raise ValueError("team mismatch")
     states = [x["status"] for x in (event, c)]
     if states[0]["type"] != states[1]["type"]:
         raise ValueError("status mismatch")
@@ -259,6 +257,7 @@ def run(db, day, sync, fixture_ids=None):
             """select e.fixture_id,e.source_match_id,e.evidence,
         exists(select from football_fixture_source_links j where j.fixture_id=e.fixture_id and j.source_name='sporttery' and j.id_system='jc.matchId')
         from football_fixture_source_links e where e.source_name='espn' and e.id_system='event'
+        and e.evidence->>'league_name' in ('eng.1','eng.2','eng.3','eng.4')
         and ((e.evidence->>'reference_kickoff')::timestamptz at time zone 'UTC')::date=%s"""
             + (" and e.fixture_id=any(%s)" if fixture_ids is not None else "")
             + " order by 1",
@@ -268,9 +267,20 @@ def run(db, day, sync, fixture_ids=None):
         if not rows:
             raise ValueError("empty matchday")
         if sync:
-            cur.execute("select team_name_cn,min(id) from teams group by 1 having count(*)=1")
-            teams = dict(cur.fetchall())
-            results = None
+            teams = club_registry(cur)
+            results = history(cur)
+    if sync:
+        from scripts.espn_team_history import refresh_missing_team_history
+
+        try:
+            counts = refresh_missing_team_history(db, rows, teams, results)
+            if counts["teams_requested"]:
+                print("team history", counts, file=sys.stderr)
+            with db, db.cursor() as cur:
+                results = history(cur)
+        except Exception as exc:
+            db.rollback()
+            print("team history failure", type(exc).__name__, file=sys.stderr)
     outputs = []
     boards = {}
     errors = 0
@@ -283,11 +293,8 @@ def run(db, day, sync, fixture_ids=None):
                     raise ValueError("unsupported competition")
                 if league not in boards:
                     boards[league] = {}
-                    response = httpx.get(
-                        API + league + "/scoreboard?dates=" + day.strftime("%Y%m%d"), timeout=12
-                    )
-                    response.raise_for_status()
-                    boards[league] = {str(e["id"]): e for e in response.json()["events"]}
+                    board = scoreboard(league, day, lambda url: httpx.get(url, timeout=12), ttl=120)
+                    boards[league] = {str(e["id"]): e for e in board["events"]}
                 e = boards[league][event]
                 home, away = proof["team_ids"]
                 t = dict(

@@ -17,6 +17,8 @@ BASE = Path(__file__).resolve().parents[1] / "data/analysis/stage4"
 
 
 def acquire(folder, forecast, target):
+    from scripts.features import event_report
+    from scripts.live_squads import ROOT as bulk
     from scripts.sources.titan007.client import TitanClient, acquisition_session
 
     issues = {}
@@ -54,12 +56,15 @@ def acquire(folder, forecast, target):
         with httpx.Client(timeout=4) as client:
 
             def summary(event):
-                resp = client.get(
-                    f"https://site.api.espn.com/apis/site/v2/sports/soccer/{league}/summary",
-                    params={"event": int(event)},
+                return event_report.summary(
+                    bulk,
+                    int(event),
+                    lambda: client.get(
+                        f"https://site.api.espn.com/apis/site/v2/sports/soccer/{league}/summary",
+                        params={"event": int(event)},
+                    ),
+                    pre=int(event) == int(forecast["event"]),
                 )
-                resp.raise_for_status()
-                return resp.json()
 
             try:
                 raw = summary(forecast["event"])

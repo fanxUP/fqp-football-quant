@@ -44,11 +44,11 @@ it('区分完整、部分入库和有效组数', async () => {
 it('独立展示跨赛事已入库数据和页面缺项', async () => {
   load.mockResolvedValue({available:false,groups:[group],details:{
     target:10,counts:{stats:6,lineups:3,appearances:2,injuries:0,events:1},
-    pages:3,used:100,budget:100,reported:1,bulk:4,
+    pages:3,reported:1,bulk:4,
     issues:[{mid:'123',title:'甲 vs 乙',errors:['未取得有效出场分钟']}]}});
   render(<EnglishBackfill/>);
   expect(await screen.findByRole('progressbar',{name:'技术统计'})).toHaveAttribute('value','6');
-  expect(screen.getByText(/额度已用完/)).toBeVisible();
+  expect(screen.queryByText(/每日请求|额度已用完/)).toBeNull();
   fireEvent.click(screen.getByText(/球探页面异常/));
   expect(screen.getByText('未取得有效出场分钟')).toBeVisible();
 });
@@ -56,7 +56,7 @@ it('独立展示跨赛事已入库数据和页面缺项', async () => {
 it('当季伤停快照与历史覆盖分列，显示轮次异常和补充统计', async () => {
   load.mockResolvedValue({available:false,groups:[group],details:{
     target:10,counts:{stats:6,lineups:3,appearances:2,injuries:0,events:1},
-    pages:3,used:1,budget:100,reported:1,bulk:4,espn:2,reconstructed:1,
+    pages:3,reported:1,bulk:4,espn:2,reconstructed:1,
     report:{at:"2026-12-28T12:00:00Z",status:"完成",requests:8,pending:8,issues:[{mid:"999",title:"甲 vs 乙",reason:"球队尚未映射"}]},
     seasonUpdate:{at:'2026-12-28T13:00:00Z',weeks:[1,2],errors:[[2,'Timeout']],status:{i:9,d:2,s:1}},
     issues:[],gaps:[]}});

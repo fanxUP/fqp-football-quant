@@ -1,6 +1,11 @@
 import { fireEvent, act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import DataHealthPage from './DataHealthPage';
+import HealthPage from './DataHealthPage';
+import { LiveStatusProvider } from '../features/command-center/LiveStatus';
+
+function DataHealthPage() {
+  return <LiveStatusProvider><HealthPage /></LiveStatusProvider>;
+}
 
 const { mockToday, mockHealth, mockOpsHealth, mockPipeline, mockCollectionStatus } = vi.hoisted(() => ({
   mockToday: vi.fn(),
@@ -12,6 +17,7 @@ const { mockToday, mockHealth, mockOpsHealth, mockPipeline, mockCollectionStatus
 
 vi.mock('../core/apiClient', () => ({
   api: {
+    dashboard: { today: async () => ({ data: { kpis: [] } }) },
     matches: { today: mockToday },
     health: mockHealth,
     ops: {
@@ -61,6 +67,25 @@ describe('DataHealthPage', () => {
         },
       ],
     });
+  });
+
+  it('切页复用公共状态，手动检测校验同版响应，拒绝错误版本', async () => {
+    mockPipeline.mockResolvedValueOnce({ sources: [], jobs: [], revision: 'a' })
+      .mockResolvedValueOnce({ unchanged: true, revision: 'a' })
+      .mockResolvedValueOnce({ unchanged: true, revision: 'b' });
+    const view = render(<LiveStatusProvider><div /></LiveStatusProvider>);
+    await act(async () => { await Promise.resolve(); });
+    view.rerender(<LiveStatusProvider><HealthPage /></LiveStatusProvider>);
+    await screen.findByText('官方历史数据采集');
+    expect(mockPipeline).toHaveBeenCalledTimes(1);
+    expect(mockHealth).toHaveBeenCalledTimes(1);
+    const refresh = () => fireEvent.click(screen.getByRole('button', { name: '重新检测' }));
+    refresh();
+    await screen.findByText('官方历史数据采集');
+    expect(mockPipeline).toHaveBeenLastCalledWith('a', true);
+    expect(screen.queryByText(/暂时无法读取数据源和任务/)).toBeNull();
+    refresh();
+    expect(await screen.findByText(/暂时无法读取数据源和任务/)).toBeVisible();
   });
 
   it('shows blocked official result collection as an actionable local import notice', async () => {
@@ -190,7 +215,8 @@ describe('DataHealthPage', () => {
       await Promise.resolve();
     });
 
-    expect(mockPipeline).toHaveBeenCalledTimes(2);
+    expect(mockPipeline).toHaveBeenCalledTimes(1);
+    expect(mockHealth).toHaveBeenCalledTimes(2);
     expect(mockCollectionStatus).toHaveBeenCalledTimes(2);
   });
 
@@ -202,8 +228,10 @@ describe('DataHealthPage', () => {
     expect(await screen.findByText('已导入')).toBeVisible();
     expect(screen.getByText(/暂时无法读取数据源和任务/)).toBeVisible();
     await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(mockCollectionStatus).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '重新检测' }));
+    expect(await screen.findByText(/历史采集记录读取失败/)).toBeVisible();
     expect(screen.queryByText('已导入')).toBeNull();
-    expect(screen.getByText(/历史采集记录读取失败/)).toBeVisible();
   });
 
   it('counts overlapping gaps once and separates them from job failures', async () => {

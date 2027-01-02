@@ -1,7 +1,7 @@
 """Official-day adapter for the existing independent forecast and report."""
 
 from datetime import datetime, timedelta
-from functools import cached_property, lru_cache
+from functools import lru_cache
 
 from psycopg2.extras import Json
 
@@ -19,25 +19,18 @@ class LeagueFeed:
         self.games = lru_cache(maxsize=32)(self.games)
         self.client = SportteryClient(timeout=5, max_retries=1)
 
-    @cached_property
-    def catalog(self):
-        from scripts.jobs.reconcile_event_seasons import flatten_leagues
+    def games(self, i, season, day, first=None, covered=frozenset()):
+        from scripts.features.listed_context import season_rows
 
-        return flatten_leagues(self.client.get_uniform_league_list())
-
-    def games(self, name, day):
-        ids = [i for i, x in self.catalog.items() if x["leagueAbbCnName"] == name]
-        if len(ids) != 1:
-            return []
-        i = ids[0]
-        season = self.catalog[i]["seasonList"][0]["seasonId"]
-        data = self.client.get_uniform_league_matches(
-            uniform_league_id=i,
-            season_id=season,
-            start_date=str(day - timedelta(days=70)),
-            end_date=str(day),
-        )["value"]
-        return [x for d in data["matchList"] for x in d["subMatchList"]]
+        return season_rows(
+            self.client,
+            i,
+            season,
+            max(first or day - timedelta(days=70), day - timedelta(days=70)),
+            day,
+            local_time(),
+            covered=covered,
+        )
 
 
 def start(x):
@@ -76,13 +69,46 @@ def league_history(rows, raw, end, teams):
     return target, dict(sorted(history.items(), key=lambda r: r[1]["start"], reverse=True))
 
 
-def prepare(c, mid, raw, end, league, rows):
+def season_window(records, name, day):
+    """JC leagueId and uniformLeagueId are separate namespaces."""
+    hits = {
+        (
+            int(ref["uniform_league_id"]),
+            int(candidate["season_id"]),
+            datetime.fromisoformat(candidate["start_date"]).date(),
+        )
+        for record in records
+        for ref in record.get("evidence", [])
+        if ref.get("official_name") == name and ref.get("uniform_league_id")
+        for candidate in ref.get("candidates", [])
+        if candidate.get("season_id")
+        and candidate["start_date"] <= day.isoformat() <= candidate["end_date"]
+    }
+    return next(iter(hits)) if len(hits) == 1 else None
+
+
+def season_ids(records, name, day):
+    window = season_window(records, name, day)
+    return window[:2] if window else None
+
+
+def bind_official(c, mid, raw, end, league, rows):
+    from scripts.features.populate_teams_leagues import LEAGUES
+
+    if league in LEAGUES and str(raw.get("leagueId") or "") != LEAGUES[league][0]:
+        raise ValueError("league identity conflict")
+
     c.execute(
         """select source_match_id,home_team_name,away_team_name,match_status from official_matches
-    where id=%s and kickoff_time=%s and source_match_id=%s""",
-        (mid, end, str(raw["matchId"])),
+    where id=%s and kickoff_time=%s and source_match_id=%s and league_name=%s
+    and raw_json->>'homeTeamId'=%s and raw_json->>'awayTeamId'=%s
+    and lower(match_status)<>'schedule_conflict'""",
+        (mid, end, str(raw["matchId"]), league, str(raw["homeTeamId"]), str(raw["awayTeamId"])),
     )
-    jc, hn, an, status = c.fetchone()
+    match = c.fetchone()
+    if not match:
+        raise ValueError("stale official identity")
+    jc, hn, an, status = match
     teams = []
     for s, n in [("home", hn), ("away", an)]:
         c.execute(
@@ -90,8 +116,10 @@ def prepare(c, mid, raw, end, league, rows):
         where a.source_name='sporttery_id' and a.alias_name=%s and t.team_name_cn=%s""",
             (str(raw[s + "TeamId"]), n),
         )
-        ((team,),) = c.fetchall()
-        teams.append(team)
+        candidates = c.fetchall()
+        if len(candidates) != 1:
+            raise ValueError(f"unresolved {s} team")
+        teams.append(candidates[0][0])
     if teams[0] == teams[1]:
         raise ValueError("same team")
     target, games = league_history(rows, raw, end, teams)
@@ -141,12 +169,22 @@ def prepare(c, mid, raw, end, league, rows):
                 """insert into football_fixture_source_links(source_name,id_system,source_match_id,fixture_id,evidence) values('sporttery',%s,%s,%s,%s)""",
                 (kind, key, fid, Json(proof)),
             )
+    return fid, teams, status, games
+
+
+def prepare(c, mid, raw, end, league, rows, *, local=None):
+    fid, teams, status, games = bind_official(c, mid, raw, end, league, rows)
     c.execute(
         "select 1 from football_fixture_forecasts where fixture_id=%s and kickoff=%s",
         (fid, end.replace(tzinfo=ZONE)),
     )
     if c.fetchone():
         return fid, None
+    if local:
+        from scripts.features.season_prefix import related
+
+        games.update(related(local, teams))
+        games = dict(sorted(games.items(), key=lambda item: item[1]["start"], reverse=True))
     if not games:
         from scripts.fixture_forecast import history
 
@@ -281,14 +319,18 @@ def baseline(c, mid, end):
 
 def day_cycle(db, root, day):
     """Commit one fixture at a time. Never hold a transaction across HTTP."""
+    from scripts.features import season_prefix
     from scripts.fixture_archive import header, publish, run, save
     from scripts.fixture_publication import publish as project
     from scripts.fixture_report import OUTCOME, prob
 
-    feed = LeagueFeed()
+    feed = None
+    batches = {}
     with db, db.cursor() as c:
         c.execute(
-            """select m.id,m.raw_json,m.kickoff_time,m.league_name,l.fixture_id,
+            """select m.id,m.raw_json,m.kickoff_time,m.league_name,l.fixture_id,l.evidence->'team_ids',
+        ARRAY(SELECT r.raw_json FROM official_event_season_retention r WHERE r.league_name=m.league_name
+              AND m.kickoff_time::date BETWEEN r.season_start_date AND r.season_end_date),
         exists(select from football_fixture_forecasts f where f.fixture_id=l.fixture_id and f.kickoff=(m.kickoff_time at time zone 'Asia/Shanghai'))
         from official_matches m left join football_fixture_source_links l on l.source_name='sporttery'
         and l.id_system='jc.matchId' and l.source_match_id=m.source_match_id
@@ -300,7 +342,7 @@ def day_cycle(db, root, day):
         scheduled = c.fetchall()
     ids = set()
     states = {}
-    for mid, raw, end, league, fid, stored in scheduled:
+    for mid, raw, end, league, fid, teams, records, stored in scheduled:
         phase = "identity"
         try:
             if not stored:
@@ -311,14 +353,43 @@ def day_cycle(db, root, day):
                 ):
                     states[mid] = "replay"
                     continue
+                local = {}
+                covered = set()
                 try:
-                    rows = feed.games(raw["leagueAbbName"], end.date())
-                    issue = ""
+                    ids_for_day = season_window(records, raw["leagueAbbName"], end.date())
+                    if ids_for_day and teams and end > local_time():
+                        key = (league, ids_for_day)
+                        if key not in batches:
+                            batches[key] = season_prefix.published(
+                                db, league, ids_for_day[2], end.date()
+                            )
+                        first, local = season_prefix.prefix(
+                            batches[key],
+                            ids_for_day[2],
+                            local_time(),
+                            [(end, teams)],
+                            covered=covered,
+                        )
+                        local = {
+                            k: g
+                            for k, g in local.items()
+                            if g["start"].date() >= end.date() - timedelta(days=70)
+                        }
+                    else:
+                        first = ids_for_day[2] if ids_for_day else None
+                    if ids_for_day and feed is None:
+                        feed = LeagueFeed()
+                    rows = (
+                        feed.games(*ids_for_day[:2], end.date(), first, frozenset(covered))
+                        if ids_for_day
+                        else []
+                    )
+                    issue = "" if ids_for_day else "unresolved_season"
                 except Exception as exc:
                     issue = type(exc).__name__
                     rows = []
                 with db, db.cursor() as c:
-                    fid, replay = prepare(c, mid, raw, end, league, rows)
+                    fid, replay = prepare(c, mid, raw, end, league, rows, local=local)
                     c.execute(
                         "select exists(select from football_fixture_forecasts where fixture_id=%s and kickoff=%s)",
                         (fid, end.replace(tzinfo=ZONE)),
@@ -366,4 +437,6 @@ def day_cycle(db, root, day):
                 states[mid] = "archived"
         except Exception as exc:
             states[mid] = phase + ":" + type(exc).__name__
+    if feed is not None:
+        feed.client.close()
     return ids, states

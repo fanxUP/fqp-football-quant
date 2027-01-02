@@ -99,10 +99,9 @@ class TestPredictionsEndpoint:
         assert "st.ticket_type = 'training_observation'" not in sql
         assert "LEFT(COALESCE(st.strategy_pool, ''), 15)" not in sql
         normalized = " ".join(sql.split())
-        assert (
-            "(st.created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Shanghai')::date "
-            "= timezone('Asia/Shanghai', statement_timestamp())::date"
-        ) in normalized
+        assert "st.created_at >= timezone('UTC'," in normalized
+        assert "st.created_at < timezone('UTC'," in normalized
+        assert "timezone('Asia/Shanghai', statement_timestamp())::date + 1" in normalized
         assert "st.ticket_status IN ('generated', 'activated', 'purchased')" in normalized
         assert "CASE WHEN sti.play_type IN ('spf', 'rqspf') THEN CASE sti.option_code" in normalized
 

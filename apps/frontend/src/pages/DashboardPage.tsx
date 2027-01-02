@@ -17,7 +17,7 @@ export default function DashboardPage() {
       {live.today.error && <p role="alert">今日统计读取失败，暂时无法确认最新数量。
         <button className="fqp-btn fqp-btn-secondary" onClick={() => void live.today.refresh()}>重试</button>
       </p>}
-      {today?.businessDate ? <BusinessDay today={today.businessDate} /> : <DailyGuide />}
+      {today?.businessDate ? <BusinessDay today={today.businessDate} windowData={today.sales} /> : <DailyGuide />}
       <div className="cc-panel">
         <strong>今日模拟投入 ¥{stake ?? '—'}</strong>
         <p>本机每日预算 ¥{budget ?? '—'}</p>

@@ -13,6 +13,7 @@ from scripts.cross_details import DIR, games
 
 API = "https://site.api.espn.com/apis/site/v2/sports/soccer/"
 COMP = {"36": "eng.1", "37": "eng.2", "英甲": "eng.3", "英锦赛": "eng.trophy"}
+COMP.update({league: league for league in ("eng.1", "eng.2", "eng.3", "eng.4")})
 COMP.update(
     {
         "世俱杯": "fifa.cwc",
@@ -127,7 +128,10 @@ def provider_fixture(g):
 
 
 def club_name(name):
-    return "谢菲尔德联" if name == "谢菲尔德联队" else name
+    # Resolve the provider and canonical labels through the same reviewed aliases.
+    from scripts.live_squads import ALIASES
+
+    return ALIASES.get(name, name)
 
 
 def verified_report(d, g):
@@ -166,7 +170,7 @@ def match(c, g, regulation=False):
         return False
     teams = {r["homeAway"]: r for r in c["competitors"]}
     return all(
-        CLUBS.get(teams[s]["team"]["id"]) == club_name(g[s + "_name"])
+        club_name(CLUBS.get(teams[s]["team"]["id"])) == club_name(g[s + "_name"])
         and (extra or int(teams[s]["score"]) == g[s[0] + "g"])
         for s in ("home", "away")
     )
@@ -406,7 +410,7 @@ def run(conn, apply, *, targets=None, changed=None):
                 "select fixture_id from football_match_details where section in ('stats','appearances','lineups') group by fixture_id having count(*)=3"
             )
             done = {r[0] for r in cur.fetchall()}
-            targets = games(conn)
+            targets = games(conn, include_schedules=True)
         for mid, g in targets.items():
             comp = COMP.get(g["source_competition_id"])
             if not g["timing_verified"] or not comp or g["fixture_id"] in done:
@@ -414,6 +418,9 @@ def run(conn, apply, *, targets=None, changed=None):
             g = provider_fixture(g)
             day = board_day(g)
             path = root / f"{comp}-{day}.json"
+            if not path.exists():
+                iso_day = datetime.strptime(day, "%Y%m%d").date().isoformat()
+                path = root / f"live-{comp}-{iso_day}.json"
             if not path.exists():
                 continue
 
@@ -459,7 +466,10 @@ def run(conn, apply, *, targets=None, changed=None):
                     continue
                 e = found[0]
                 if e["competitions"][0]["status"]["type"]["name"] == "STATUS_FULL_TIME":
-                    put("stats", stats(e["competitions"][0]), "scoreboard?dates=" + day, raw)
+                    values = stats(e["competitions"][0])
+                    put("stats", values, "scoreboard?dates=" + day, raw)
+                    if values and g.get("stats_only"):
+                        continue
                 report = root / f"summary-{e['id']}.json"
                 if report.exists():
                     raw = report.read_bytes()

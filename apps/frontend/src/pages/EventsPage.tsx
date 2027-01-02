@@ -285,7 +285,7 @@ function OfficialEvents() {
         </div>
       </div>
 
-      <MatchDetailDrawer
+      <MatchDetailDrawer compact
         matchId={selectedMatchId}
         onClose={() => setSelectedMatchId(null)}
       />

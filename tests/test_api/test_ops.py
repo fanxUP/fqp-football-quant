@@ -305,6 +305,30 @@ class TestOpsPipeline:
             "apps.backend.src.routers.ops.get_sporttery_sales_window", lambda: window
         )
 
+    def test_pipeline_delta_reuses_queries_and_manual_refresh_rechecks(self, client, monkeypatch):
+        from apps.backend.src.routers import ops
+        from apps.backend.src.services.read_performance import ReadSnapshotCache
+
+        monkeypatch.setattr(ops, "_pipeline_cache", ReadSnapshotCache())
+        conn, cur = _mock_db_conn()
+        cur.fetchall.side_effect = [[], [], [], []]
+        url = "/api/ops/pipeline"
+        with (
+            patch.object(ops, "get_db", return_value=conn),
+            patch.object(ops, "get_sporttery_collection_issues") as issues,
+        ):
+            issues.side_effect = [[], [{"alert": True, "code": "odds"}]]
+            first = client.get(url, params={"revision": "initial"}).json()
+            params = {"revision": first["revision"]}
+            again = client.get(url, params=params).json()
+            assert again == {**params, "unchanged": True}
+            assert cur.execute.call_count == 2
+            assert issues.call_count == 1
+            changed = client.get(url, params={**params, "fresh": 1}).json()
+            assert changed["revision"] != first["revision"]
+            assert changed["collection_alerts"][0]["code"] == "odds"
+            assert cur.execute.call_count == 4
+
     def test_pipeline_excludes_dry_runs_and_surfaces_result_error_message(self, client):
         mock_conn, mock_cur = _mock_db_conn()
         mock_cur.fetchall.side_effect = [

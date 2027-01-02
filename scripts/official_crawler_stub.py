@@ -7,7 +7,9 @@ opening, 30-minute, retry, or exact-kickoff snapshot is actually due.
 from __future__ import annotations
 
 import os
+import signal
 import time
+from threading import Event
 
 from scripts.local.worker_heartbeat import write_worker_heartbeat
 
@@ -33,18 +35,27 @@ def run_once() -> dict:
     return result
 
 
-def main() -> None:
-    print("FQP worker started.")
-    print("Worker owns minute-level odds dispatch.")
-
-    while True:
+def serve(stop: Event) -> None:
+    """Check immediately on restart, then on minute boundaries without replaying downtime."""
+    while not stop.is_set():
         try:
             result = run_once()
             print(f"[worker] odds dispatch result: {result}")
         except Exception as e:
             print(f"[worker] odds dispatch error: {e}")
 
-        time.sleep(POLL_INTERVAL_SECONDS)
+        stop.wait(POLL_INTERVAL_SECONDS - time.time() % POLL_INTERVAL_SECONDS)
+
+
+def main() -> None:
+    stop = Event()
+
+    def request_stop(_signum: int, _frame: object) -> None:
+        stop.set()
+
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
+    serve(stop)
 
 
 if __name__ == "__main__":

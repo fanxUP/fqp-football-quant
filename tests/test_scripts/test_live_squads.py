@@ -571,7 +571,7 @@ def test_scoreboard_failures_are_independent_and_redacted(monkeypatch, tmp_path)
     from scripts import live_squads as live
 
     class Cursor:
-        def execute(self, sql):
+        def execute(self, sql, params=None):
             pass
 
         def fetchall(self):
@@ -627,3 +627,66 @@ def test_retry_failed_or_broken_receipt(tmp_path, monkeypatch):
     path.write_text('{"status":"completed","domain":"lineup"}')
     assert live.run("lineup")["status"] == "completed"
     assert len(attempts) == 3
+
+
+def test_scoreboard_shared_across_restart_and_revalidated(tmp_path, monkeypatch):
+    import os
+    from datetime import date
+
+    import httpx
+
+    from scripts import fixture_daily as daily
+    from scripts import live_squads as live
+
+    monkeypatch.setattr(live, "ROOT", tmp_path)
+    calls = []
+
+    def get(url):
+        calls.append(url)
+        return httpx.Response(
+            200,
+            request=httpx.Request("GET", url),
+            json={"events": [{"id": "1"}], "leagues": [{"slug": "eng.1"}]},
+        )
+
+    day = date(2026, 12, 1)
+    first = live.scoreboard("eng.1", day, get, ttl=1800)
+    assert daily.scoreboard("eng.1", day, get, ttl=120) == first
+    assert len(calls) == 1
+    path = tmp_path / "live-eng.1-2026-12-01.json"
+    os.utime(path, (1, 1))
+    for _ in range(2):
+        assert daily.scoreboard("eng.1", day, get, ttl=120) == first
+    assert len(calls) == 2
+    path.write_text("{")
+    assert live.scoreboard("eng.1", day, get, ttl=1800) == first
+    assert len(calls) == 3
+
+
+def test_scoreboard_throttle_shared_between_consumers(monkeypatch, tmp_path):
+    from datetime import date
+    from unittest.mock import Mock
+
+    import httpx
+    import pytest
+
+    from scripts import live_squads as live
+
+    monkeypatch.setattr(live, "ROOT", tmp_path)
+    day = date(2027, 1, 1)
+    req = httpx.Request("GET", "https://example.test")
+    get = Mock(
+        side_effect=[
+            httpx.Response(429, request=req),
+            httpx.Response(200, request=req, json={"events": []}),
+        ]
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        live.scoreboard("eng.1", day, get, ttl=120)
+    with pytest.raises(live.Deferred):
+        live.scoreboard("eng.1", day, get, ttl=1800)
+    get.assert_called_once()
+    retry = next(tmp_path.glob("*.retry"))
+    retry.write_text("0")
+    assert live.scoreboard("eng.1", day, get, ttl=120) == {"events": []}
+    assert not retry.exists()

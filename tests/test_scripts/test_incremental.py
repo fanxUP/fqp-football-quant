@@ -12,6 +12,7 @@ from scripts import fixture_daily as daily
 from scripts import player_registry, report_batch
 from scripts.cross_details import games
 from scripts.detail_evidence import add_player_links
+from scripts.fixture_archive import read, signature
 from scripts.incremental import enabled
 
 
@@ -57,7 +58,11 @@ def db():
             c.execute("""
             create temp table football_fixture_forecasts (like public.football_fixture_forecasts including all);
             create temp table football_fixture_model_result_facts as select * from public.football_fixture_model_result_facts limit 0;
-            create temp table football_fixture_result_facts(id bigint, evidence jsonb);
+            create temp table football_fixture_result_facts(
+                id bigint, evidence jsonb, fixture_id bigint, source_name text, id_system text,
+                source_match_id text, full_home_goals int, full_away_goals int,
+                model_eligible boolean, match_status text, score_basis text, score_period text
+            );
             create temp table football_team_source_links as select 'titan007' source_name,
                 'league_team' id_system,i::text source_team_id,-i team_id from generate_series(1,8)i;
             create temp table football_match_details(like public.football_match_details including all);
@@ -100,7 +105,7 @@ def test_review_delta(db, tmp_path, monkeypatch):
                     """insert into football_fixture_model_result_facts
                     (id,fixture_id,source_name,actual_kickoff_at,full_home_goals,full_away_goals)
                     select %s,fixture_id,'espn',kickoff,%s,0 from football_cross_results where fixture_id=-1;
-                    insert into football_fixture_result_facts values (%s,'{}')""",
+                    insert into football_fixture_result_facts (id,evidence) values (%s,'{}')""",
                     (index, index, index),
                 )
         queries.clear()
@@ -109,15 +114,31 @@ def test_review_delta(db, tmp_path, monkeypatch):
         assert len(queries) == 98
         touched.clear()
         queries.clear()
-        assert cycle.incremental_reviews(conn, tmp_path) == reference
+        revisions = {}
+        assert cycle.incremental_reviews(conn, tmp_path, revisions=revisions) == reference
+        assert len(revisions) == 24
         assert len(queries) == 3
         assert touched == (list(range(-24, 0)) if not index else [-1])
         pending = {r["fixture_id"]: r["status"] for r in reference["pending"]}
         assert pending.get(-1, ["matched"]) == [expected]
         queries.clear()
         touched.clear()
-        assert cycle.incremental_reviews(conn, tmp_path) == reference
+        warm = {}
+        assert cycle.incremental_reviews(conn, tmp_path, revisions=warm) == reference
+        assert warm == revisions
         assert len(queries) == 1 and not touched
+        latest = tmp_path / "latest.json"
+        cycle.publish_summary(tmp_path, reference, [], revisions)
+        stamp = signature(latest)
+        cycle.publish_summary(tmp_path, reference, [], warm)
+        assert stamp and signature(latest) == stamp
+        cycle.publish_summary(tmp_path, reference, ["error"], warm)
+        assert read(latest)["errors"] == ["error"]
+        cycle.publish_summary(tmp_path, reference, [], warm)
+        assert not read(latest)["errors"]
+        latest.write_text("{")
+        cycle.publish_summary(tmp_path, reference, [], warm)
+        assert read(latest)["pending"] == reference["pending"]
     with conn, conn.cursor() as c:
         c.execute("""insert into football_fixture_forecasts
             select fixture_id,kickoff,replace(version,'early','lineup'),saved_at+interval '1 hour',
@@ -318,6 +339,102 @@ def test_cached_report_end_to_end(db, tmp_path, monkeypatch):
             c.execute("select count(*),sum(minutes) from football_player_games where fixture_id=-1")
             assert c.fetchone() == (22, 1980)
 
+    # A stats-only gap can be repaired from the scoreboard without another summary.
+    (folder / "summary-demo.json").unlink()
+    with conn.cursor() as c:
+        c.execute("delete from football_match_details where fixture_id=-1 and section='stats'")
+    targets = {}
+    report_batch.fetch(conn, 1, state, focus={"demo-1"}, targets=targets)
+    assert targets["demo-1"]["stats_only"]
+    report_batch.apply_targets(conn, state, targets, lambda: None)
+    with conn.cursor() as c:
+        c.execute(
+            "select count(*) from football_match_details where fixture_id=-1 and section='stats'"
+        )
+        assert c.fetchone() == (1,)
+    assert not state["issues"] and not state["requests"]
+
+
+def test_report_event_link_requires_exact_titan_fixture_identity(db):
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from psycopg2.extras import Json
+
+    conn, _ = db
+    conn.autocommit = True
+    suffix = uuid4().hex
+    fid = -int(suffix[:12], 16)
+    titan_id = "demo-titan-" + suffix
+    event_id = "demo-event-" + suffix
+    kickoff = datetime(2026, 10, 5, 18, tzinfo=UTC)
+    evidence = {
+        "team_ids": [101, 202],
+        "reference_kickoff": kickoff.isoformat(),
+        "league_name": "eng.1",
+    }
+    with conn.cursor() as cur:
+        cur.execute("insert into football_fixtures(id) values(%s)", (fid,))
+        cur.execute(
+            """insert into football_fixture_source_links
+            (source_name,id_system,source_match_id,fixture_id,evidence)
+            values('titan007','matchId',%s,%s,%s)""",
+            (titan_id, fid, Json(evidence)),
+        )
+    g = dict(
+        fixture_id=fid,
+        titan=titan_id,
+        home=101,
+        away=202,
+        kickoff=kickoff,
+    )
+
+    assert report_batch.bind_report_event(conn, g, event_id, "eng.1") == "linked"
+    assert report_batch.bind_report_event(conn, g, event_id, "eng.1") == "existing"
+    with conn.cursor() as cur:
+        cur.execute(
+            """select fixture_id,evidence->'team_ids' from football_fixture_source_links
+            where source_name='espn' and id_system='event' and source_match_id=%s""",
+            (event_id,),
+        )
+        assert cur.fetchone() == (fid, [101, 202])
+
+
+def test_report_event_link_refuses_a_mismatched_titan_proof(db):
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from psycopg2.extras import Json
+
+    conn, _ = db
+    conn.autocommit = True
+    suffix = uuid4().hex
+    fid = -int(suffix[:12], 16)
+    titan_id = "demo-titan-conflict-" + suffix
+    event_id = "demo-event-conflict-" + suffix
+    kickoff = datetime(2026, 10, 5, 18, tzinfo=UTC)
+    with conn.cursor() as cur:
+        cur.execute("insert into football_fixtures(id) values(%s)", (fid,))
+        cur.execute(
+            """insert into football_fixture_source_links
+            (source_name,id_system,source_match_id,fixture_id,evidence)
+            values('titan007','matchId',%s,%s,%s)""",
+            (
+                titan_id,
+                fid,
+                Json({"team_ids": [101, 999], "reference_kickoff": kickoff.isoformat()}),
+            ),
+        )
+    g = dict(fixture_id=fid, titan=titan_id, home=101, away=202, kickoff=kickoff)
+
+    assert report_batch.bind_report_event(conn, g, event_id, "eng.1") == "unverified_titan_link"
+    with conn.cursor() as cur:
+        cur.execute(
+            "select count(*) from football_fixture_source_links where source_name='espn' and source_match_id=%s",
+            (event_id,),
+        )
+        assert cur.fetchone()[0] == 0
+
 
 def test_selected_history(db):
     from scripts.detail_evidence import ALL_MOVES, SCOPED_MOVES
@@ -430,3 +547,52 @@ def test_shared_stats_equal_legacy(db):
         == expected[1]
         == {-1: [(13, 3), (7, 2)]}
     )
+
+
+def test_completed_collection_skips_and_resumes(db, tmp_path, monkeypatch):
+    import json
+
+    from scripts import cross_details as cross
+    from scripts import season_update as season
+
+    conn, _ = db
+    with conn, conn.cursor() as c:
+        c.execute("""insert into football_match_details(fixture_id,section,payload,source_url,source_sha256)
+            select fixture_id,s,'{}','demo','demo' from football_cross_results
+            cross join unnest(array['stats','lineups','appearances','events','injuries']) s""")
+    monkeypatch.setattr(cross, "DIR", tmp_path)
+    monkeypatch.setattr(cross, "TitanClient", lambda: pytest.fail("unexpected request"))
+    monkeypatch.setattr(
+        report_batch.httpx, "Client", lambda **kw: pytest.fail("no pending reports")
+    )
+    (tmp_path / "queue.json").write_text(json.dumps(["demo-1", "demo-2"]))
+    cross.batch(conn, 2)
+    report_batch.fetch(conn, 2, {"issues": {}}, targets={})
+    monkeypatch.undo()
+    monkeypatch.setattr(season, "ROOT", tmp_path)
+    (tmp_path / "bootstrap-static.json").write_text(
+        json.dumps(
+            dict(
+                events=[dict(id=1, deadline_time="2026-08", finished=True, data_checked=True)],
+                elements=[],
+            )
+        )
+    )
+    (tmp_path / "fixtures.json").write_text("[]")
+    for mod in (season.bulk_stats, season.bulk_players, season.scoreboard_details):
+        monkeypatch.setattr(mod, "run", lambda *a, **k: pytest.fail("completed import"))
+    assert season.update(conn, True, False) == []
+    with conn, conn.cursor() as c:
+        c.execute("delete from football_match_details where fixture_id=-1 and section='lineups'")
+    assert set(games(conn, required=("stats", "lineups", "appearances"))) == {"demo-1"}
+    assert set(games(conn, missing=True)) == {"demo-1"}
+    monkeypatch.setattr(cross, "DIR", tmp_path)
+    monkeypatch.setattr(cross, "TitanClient", object)
+    saved = []
+    monkeypatch.setattr(
+        cross, "write_page", lambda conn, g, kind, html: saved.append((g["fixture_id"], kind))
+    )
+    (tmp_path / "ddemo-1").write_text("cached")
+    cross.batch(conn, 0)
+    cross.batch(conn, 0)
+    assert saved == [(-1, "d")]

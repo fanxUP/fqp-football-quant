@@ -250,6 +250,17 @@ def resolve_targets(
             # Two entries are sufficient: a future season plus the last complete
             # one, or the currently active season plus its predecessor.
             for season in (row.get("seasonList") or [])[:2]:
+                # Only omit a clearly older season when the first is already active.
+                # Future, ambiguous or out-of-order seasons still need both windows.
+                year = str(season.get("seasonName", "")).split("/")[0].split("-")[0]
+                if (
+                    candidates
+                    and candidates[0].start_date <= today <= candidates[0].end_date
+                    and len(year) == 4
+                    and year.isdecimal()
+                    and int(year) < candidates[0].start_date.year
+                ):
+                    break
                 response = client.get_uniform_league_matches(
                     uniform_league_id=ref.uniform_league_id,
                     season_id=int(season["seasonId"]),

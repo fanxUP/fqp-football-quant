@@ -290,7 +290,7 @@ def run(
     sweep: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Scheduled/CLI entry, sharing ownership with manual API backtests."""
+    """CLI entry, sharing ownership with manual API backtests."""
     return _run_owned(model_name=model_name, sweep=sweep, dry_run=dry_run)
 
 
@@ -318,7 +318,7 @@ def _run_owned(
                 "job_code": "backtest",
                 "job_name": "backtest",
                 "owner_agent": "backtest_agent",
-                "schedule_type": "manual" if config is not None else "scheduled",
+                "schedule_type": "manual",
                 "environment": "local",
                 "input_snapshot_refs": {
                     "execution_protocol": EXECUTION_PROTOCOL,

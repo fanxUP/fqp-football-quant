@@ -1,0 +1,36 @@
+{
+  "1182": {
+    "team_code": "espn:315",
+    "evidence": {
+      "source": "titan007",
+      "source_team_id": "1182",
+      "source_name": "约克城",
+      "source_name_en": "York City",
+      "canonical_team_name_cn": "约克城",
+      "basis": "Titan007 team profile ID cross-checked against a Titan match and an independent match report",
+      "verified_at": "2027-01-02",
+      "sources": [
+        "https://zq.titan007.com/cn/team/Summary/1182.html",
+        "https://aiplus.titan007.com/ai/matchdetail?from=0&id=23336&sid=3007828&type=6",
+        "https://www.skysports.com/football/york-city-vs-crawley-town/report/6669621585833520232"
+      ]
+    }
+  },
+  "1186": {
+    "team_code": "espn:2594",
+    "evidence": {
+      "source": "titan007",
+      "source_team_id": "1186",
+      "source_name": "克劳利",
+      "source_name_en": "Crawley Town",
+      "canonical_team_name_cn": "克劳利",
+      "basis": "Titan007 team profile ID cross-checked against the ESPN team-season schedule and the York-Crawley match report",
+      "verified_at": "2027-01-02",
+      "sources": [
+        "https://zq.titan007.com/cn/team/Summary/1186.html",
+        "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.4/teams/2594/schedule?season=2026&region=us&lang=en",
+        "https://www.skysports.com/football/york-city-vs-crawley-town/report/6669621585833520232"
+      ]
+    }
+  }
+}

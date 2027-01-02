@@ -96,13 +96,23 @@ def test_refresh_sales_isolates_gaps_and_respects_hours(monkeypatch):
     from scripts.fixture_forecast import ZONE
 
     db = MagicMock()
-    db.cursor.return_value.__enter__.return_value.__iter__.return_value = [(11,), (12,)]
+    db.cursor.return_value.__enter__.return_value.fetchall.return_value = [
+        (11, None),
+        (12, None),
+        (13, "waiting_identity"),
+        (14, "unchanged"),
+    ]
     send = MagicMock(side_effect=[ValueError(), "published"])
     monkeypatch.setattr(pub, "publish", send)
     now = datetime(2026, 12, 30, 11, tzinfo=ZONE)
     assert pub.refresh_sales(db, now.replace(hour=22)) == {}
     db.cursor.assert_not_called()
-    assert pub.refresh_sales(db, now) == {11: "ValueError", 12: "published"}
+    assert pub.refresh_sales(db, now) == {
+        11: "ValueError",
+        12: "published",
+        13: "waiting_identity",
+        14: "unchanged",
+    }
     assert send.call_count == 2
 
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import UTC, datetime, timedelta
 from threading import Lock
 from time import monotonic
@@ -10,6 +12,7 @@ from fastapi import APIRouter, Query
 
 from apps.backend.src.db import get_db
 from apps.backend.src.services.pipeline_status import get_pipeline_snapshot, utc_iso
+from apps.backend.src.services.read_performance import ReadSnapshotCache
 from scripts.local.service_health import get_live_service_status
 from scripts.ops_storage import (
     get_backup_success_rate,
@@ -28,8 +31,26 @@ from scripts.sporttery_sales import get_sporttery_sales_window
 router = APIRouter(tags=["ops"])
 
 
+_pipeline_cache = ReadSnapshotCache()
+
+
 @router.get("/api/ops/pipeline")
-def get_pipeline_status():
+def get_pipeline_status(revision: str | None = None, fresh: bool = False):
+    if revision is None:
+        return _read_pipeline()
+
+    def load():
+        snapshot = _read_pipeline()
+        encoded = json.dumps(snapshot, sort_keys=True, default=str).encode()
+        return {"data": {"snapshot": snapshot, "revision": hashlib.sha256(encoded).hexdigest()}}
+
+    data = _pipeline_cache.get("pipeline", load, ttl_seconds=0 if fresh else 5)["data"]
+    if revision == data["revision"]:
+        return {"unchanged": True, "revision": revision}
+    return {**data["snapshot"], "revision": data["revision"]}
+
+
+def _read_pipeline():
     """Get data source health + latest job run statuses for the Data Health dashboard."""
     with get_db() as conn:
         snapshot = get_pipeline_snapshot(conn)

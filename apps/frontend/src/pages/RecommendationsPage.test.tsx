@@ -146,7 +146,7 @@ describe('RecommendationsPage', () => {
     expect(screen.queryByText(/都没选本场/)).toBeNull();
     view.rerender(<RecommendationsPage embedded />);
     expect(await screen.findByLabelText('上海海港 VS 山东泰山')).toBeVisible();
-    expect(liveRecommendations).toHaveBeenCalledTimes(1);
+    expect(liveRecommendations.mock.calls.map(([params]) => params.match_id)).toEqual([90, 901, undefined]);
     expect(recommendationCandidates).toHaveBeenLastCalledWith(undefined);
   });
 
@@ -417,11 +417,12 @@ describe('预测独立资源与证据分组', () => {
     expect(screen.getByLabelText('上海海港 VS 山东泰山')).toBeInTheDocument();
   });
 
-  it('正EV为空时保留原基线回退查询并说明', async () => {
-    liveRecommendations.mockResolvedValueOnce({ status: 'ok', recommendations: [], total: 0, sales_window: { is_open: true } });
+  it('正EV为空时一次请求返回基线并说明', async () => {
+    liveRecommendations.mockResolvedValueOnce({ status: 'ok', recommendations: [recommendation], baseline: true, total: 1, sales_window: { is_open: true } });
     render(<RecommendationsPage embedded />);
     expect(await screen.findByText(/未查到符合默认筛选条件的推荐/)).toBeInTheDocument();
-    expect(liveRecommendations).toHaveBeenLastCalledWith({ limit: 500, min_ev: -1, min_confidence: 0 });
+    expect(liveRecommendations).toHaveBeenCalledTimes(1);
+    expect(liveRecommendations).toHaveBeenCalledWith(expect.objectContaining({ fallback: true, min_ev: 0.01 }));
   });
 
   it('每30秒刷新预测，票单从独立入口查看', async () => {

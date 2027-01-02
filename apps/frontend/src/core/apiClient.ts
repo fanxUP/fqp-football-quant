@@ -349,11 +349,12 @@ export const api = {
     request<{ day: string | null; conflict?: boolean; matches: import('../features/war-room/types').Game[] }>(`/api/war-room${qs({day, official, fixture})}`),
   roomBoard: (fixture: number) =>
     request<import('../features/war-room/types').Board | null>(`/api/war-room/${fixture}`),
-  fixtureReport: (kind: 'fixture' | 'official', id: number) => request<{
+  fixtureReport: (kind: 'fixture' | 'official', id: number, options?: { revision?: string; reportOnly?: boolean }) => request<{
+    revision?: string; unchanged?: boolean;
     mode?: string; fixture_id?: number; official_id?: number;
     pages: { label: string; markdown: string }[];
     evaluation?: FixtureEvaluation;
-  }>(`/api/fixture-reports/${kind}/${id}`),
+  }>(`/api/fixture-reports/${kind}/${id}${options ? qs({ ...(options.reportOnly ? { report_only: 1 } : { summary: 1 }), revision: options.revision }) : ""}`),
   // Health
   health: () => request<{ status: string; service?: string }>('/health'),
 
@@ -440,7 +441,7 @@ export const api = {
     today: () =>
       request<{ matches: import('./types').TodayMatch[]; total: number }>('/api/matches/today'),
     active: (params?: import('./types').MatchCatalogQuery) =>
-      request<import('./types').MatchCatalogPage>(
+      request<import('./types').MatchCatalogPage | (Omit<import('./types').MatchCatalogPage, 'matches'> & { unchanged: true; revision: string })>(
         `/api/matches/active${qs({ ...params, upcoming_only: params?.upcoming_only === undefined ? undefined : String(params.upcoming_only), limit: params?.limit ?? 500 })}`,
       ),
     detail: (matchId: number) =>
@@ -531,9 +532,9 @@ export const api = {
     request<import('./types').CalibrationProfilesResponse>('/api/models/calibration-profiles'),
 
   // Live recommendations
-  liveRecommendations: (params?: { limit?: number; min_ev?: number; min_confidence?: number }) =>
-    request<{ status: string; recommendations: import('./types').LiveRecommendation[]; total: number; sales_window?: import('./types').SportterySalesWindow }>(
-      `/api/recommendations/live${qs({ limit: params?.limit, min_ev: params?.min_ev, min_confidence: params?.min_confidence })}`,
+  liveRecommendations: (params?: { match_id?: number; fallback?: boolean; limit?: number; min_ev?: number; min_confidence?: number }) =>
+    request<{ baseline?: boolean; status: string; recommendations: import('./types').LiveRecommendation[]; total: number; sales_window?: import('./types').SportterySalesWindow }>(
+      `/api/recommendations/live${qs({ match_id: params?.match_id, fallback: params?.fallback ? 'true' : undefined, limit: params?.limit, min_ev: params?.min_ev, min_confidence: params?.min_confidence })}`,
     ),
   screeningSummary: (day: string, days: number) =>
     request<import('./types').ScreeningSummary>(`/api/recommendations/screening-summary${qs({ day: day || undefined, days })}`),
@@ -595,7 +596,8 @@ export const api = {
   ops: {
     englishBackfill: () => request<import("./types").EnglishProgress>("/api/ops/english-backfill"),
     health: () => request<Record<string, unknown>>('/api/ops/health'),
-    pipeline: () => request<Record<string, unknown>>('/api/ops/pipeline'),
+    pipeline: (revision = 'initial', fresh = false) =>
+      request<Record<string, unknown>>(`/api/ops/pipeline${qs({ revision, fresh: fresh ? 1 : undefined })}`),
     evidenceChain: (days?: number) =>
       request<Record<string, unknown>>(`/api/ops/evidence-chain${qs({ days })}`),
     contamination: (days?: number) =>

@@ -9,8 +9,11 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[2]
-HEARTBEAT_PATH = ROOT / ".runtime" / "scheduler_heartbeat.json"
-PID_PATH = ROOT / ".runtime" / "scheduler.pid"
+RUNTIME = ROOT / ".runtime"
+if os.getenv("FQP_SANDBOX") in {"test", "dev"} and os.getenv("FQP_PINNED_HOST") != "1":
+    RUNTIME = RUNTIME / "sandbox" / os.environ["FQP_SANDBOX"]
+HEARTBEAT_PATH = RUNTIME / "scheduler_heartbeat.json"
+PID_PATH = RUNTIME / "scheduler.pid"
 
 
 def _business_now() -> datetime:
@@ -107,7 +110,7 @@ def get_scheduler_status(max_age_minutes: int = 5) -> dict[str, object | None]:
     }
 
 
-IDLE_PATH = ROOT / ".runtime" / "prediction_idle.json"
+IDLE_PATH = RUNTIME / "prediction_idle.json"
 
 
 def record_prediction_idle() -> None:

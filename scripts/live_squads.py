@@ -7,14 +7,16 @@ import os
 import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 import httpx
 import psycopg2
 from psycopg2.extras import Json
 
 from scripts.bulk_stats import NAMES
+from scripts.features.event_report import Deferred, summary
 from scripts.scoreboard_details import API, CLUBS, COMP, DIR
-from scripts.season_update import SEASON, save
+from scripts.season_update import SEASON, bootstrap, save
 
 ROOT = DIR / "bulk"
 FPL_NAMES = {
@@ -37,6 +39,78 @@ ALIASES = {
     "卡迪夫城": "加的夫城",
     "谢菲尔德联队": "谢菲尔德联",
 }
+
+
+def club_registry(c):
+    """Resolve provider codes first. Reject contradictory unique name mappings."""
+    c.execute(
+        """select id,team_code,team_name_cn from teams
+        where team_code like 'espn:%%' or team_name_cn=any(%s)""",
+        (list({ALIASES.get(n, n) for n in CLUBS.values()}),),
+    )
+    codes, names = {}, {}
+    for team, code, name in c.fetchall():
+        if code and code.startswith("espn:"):
+            codes[code[5:]] = team
+        names[name] = team if name not in names else None
+    explicit = {team: key for key, team in codes.items()}
+    result = codes.copy()
+    for key, name in CLUBS.items():
+        candidate = names.get(ALIASES.get(name, name))
+        if candidate:
+            if codes.get(key, candidate) != candidate or explicit.get(candidate, key) != key:
+                result.pop(key, None)
+            else:
+                result[key] = candidate
+    return result
+
+
+def event_pair(event, registry):
+    (game,) = event["competitions"]
+    clubs = game["competitors"]
+    sides = {x["homeAway"]: registry[str(x["team"]["id"])] for x in clubs}
+    if len(clubs) != 2 or set(sides) != {"home", "away"} or sides["home"] == sides["away"]:
+        raise ValueError("invalid provider sides")
+    return [sides["home"], sides["away"]]
+
+
+def recent_lineups(c, refs):
+    if not refs:
+        return set()
+    c.execute(
+        """select ref,kickoff,team_id,payload->>'side',payload->>'club',
+        payload->>'competition',payload->>'opponent'
+        from football_live_squads where provider='espn' and ref=any(%s)
+        and observed_at between statement_timestamp()-interval '8 minutes' and statement_timestamp()
+        and kickoff>statement_timestamp()+interval '15 minutes'
+        and jsonb_array_length(payload->'starters')=11""",
+        (refs,),
+    )
+    return set(c.fetchall())
+
+
+def current_pair(event, comp, start, pair, recent):
+    clubs = {x["homeAway"]: x["team"]["id"] for x in event["competitions"][0]["competitors"]}
+    return all(
+        (str(event["id"]), start, pair[i], side, str(clubs[side]), comp, str(pair[1 - i])) in recent
+        for i, side in enumerate(("home", "away"))
+    )
+
+
+def lineup_window(board, now, counts):
+    for event in board["events"]:
+        try:
+            start = datetime.fromisoformat(event["date"])
+            if (
+                now < start <= now + timedelta(minutes=90)
+                and event["status"]["type"]["state"] == "pre"
+            ):
+                ref = str(event["id"])
+                if not ref.isdecimal():
+                    raise ValueError
+                yield ref, start, event
+        except KeyError, ValueError, TypeError:
+            counts["errors"] += 1
 
 
 def starters(report, event):
@@ -79,6 +153,7 @@ def roster_sheet(r):
                 position=(p.get("position") or {}).get("abbreviation"),
                 number=p.get("jersey"),
                 slot=p.get("formationPlace"),
+                provider_photo_url=espn_headshot_url(athlete.get("headshot")),
             )
         )
     if len(xi) == len({x["source_key"] for x in xi}) == 11:
@@ -87,6 +162,31 @@ def roster_sheet(r):
         return dict(
             starters=xi, bench=bench, formation=r.get("formation"), club=str(r["team"]["id"])
         )
+
+
+def espn_headshot_url(value):
+    """Keep only direct ESPN soccer-player image URLs supplied with an athlete."""
+    if not isinstance(value, dict):
+        return None
+    raw = value.get("href")
+    if not isinstance(raw, str) or not raw or len(raw) > 2048 or raw != raw.strip():
+        return None
+    try:
+        parsed = urlsplit(raw)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != "a.espncdn.com"
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.port not in (None, 443)
+            or not parsed.path.startswith("/i/headshots/soccer/players/")
+            or not parsed.path.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
+            or parsed.fragment
+        ):
+            return None
+    except ValueError:
+        return None
+    return raw
 
 
 # Reviewed Transfermarkt club IDs -> ESPN club IDs, independent of league membership.
@@ -186,13 +286,59 @@ def collect_tm(client, counts, put):
             counts["errors"] += 1
 
 
+def scoreboard(comp, day, get, *, ttl):
+    """Share only a live league/day response. Historical report files stay separate."""
+    path = ROOT / f"live-{comp}-{day}.json"
+    ROOT.mkdir(parents=True, exist_ok=True)
+    with (ROOT / f".board-{comp}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            if 0 <= time.time() - path.stat().st_mtime < ttl:
+                cached = json.loads(path.read_bytes())
+                if (
+                    isinstance(cached, dict)
+                    and isinstance(cached.get("events"), list)
+                    and (not cached.get("leagues") or cached["leagues"][0].get("slug") == comp)
+                ):
+                    return cached
+        except OSError, ValueError, TypeError, AttributeError, IndexError, KeyError:
+            pass
+        retry = path.with_suffix(".retry")
+        try:
+            if 0 < float(retry.read_text()) - time.time() <= 300:
+                raise Deferred("scoreboard retry later")
+        except Deferred:
+            raise
+        except FileNotFoundError, ValueError:
+            pass
+        try:
+            response = get(API + comp + "/scoreboard?dates=" + day.strftime("%Y%m%d"))
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            code = getattr(getattr(exc, "response", None), "status_code", None)
+            save(retry, str(time.time() + (300 if code in (403, 429) else 60)).encode())
+            raise
+        data = response.json()
+        if not isinstance(data.get("events"), list) or (
+            data.get("leagues") and data["leagues"][0]["slug"] != comp
+        ):
+            raise ValueError("invalid scoreboard")
+        save(path, response.content)
+        # Identical content is also a successful revalidation.
+        path.touch()
+        retry.unlink(missing_ok=True)
+        return data
+
+
 def collect(c, client, domain):
     counts = Counter()
-    c.execute("select team_name_cn,min(id) from teams group by 1 having count(*)=1")
-    teams = dict(c.fetchall())
+    teams = {}
+    if domain == "injury":
+        c.execute("select team_name_cn,min(id) from teams group by 1 having count(*)=1")
+        teams = dict(c.fetchall())
 
     def put(provider, ref, name, kickoff, value):
-        team = teams.get(ALIASES.get(name, name))
+        team = name if provider == "espn" else teams.get(ALIASES.get(name, name))
         if not team:
             counts["unmapped"] += 1
             return
@@ -201,8 +347,20 @@ def collect(c, client, domain):
             c.execute(
                 """insert into football_live_squads(provider,ref,team_id,kickoff,payload,digest)
             select %s,%s,%s,%s,%s,%s where %s is distinct from
-            (select digest from football_live_squads where provider=%s and ref=%s and team_id=%s and (provider='espn' or observed_at>now()-case when provider='tm' then interval '5 hours' else interval '12 hours' end) order by observed_at desc limit 1)""",
-                (provider, ref, team, kickoff, Json(value), digest, digest, provider, ref, team),
+            (select digest from football_live_squads where provider=%s and ref=%s and team_id=%s and kickoff is not distinct from %s and (provider='espn' or observed_at>now()-case when provider='tm' then interval '5 hours' else interval '12 hours' end) order by observed_at desc limit 1)""",
+                (
+                    provider,
+                    ref,
+                    team,
+                    kickoff,
+                    Json(value),
+                    digest,
+                    digest,
+                    provider,
+                    ref,
+                    team,
+                    kickoff,
+                ),
             )
             counts[provider] += 1
             counts["added"] += c.rowcount
@@ -219,26 +377,10 @@ def collect(c, client, domain):
         )
         counts[f"{stage}/{comp}/{day}/{reason}"] += 1
 
-    def fetch(url, cache=None, ttl=0):
-        if cache and cache.exists() and time.time() - cache.stat().st_mtime < ttl:
-            return json.loads(cache.read_bytes())
-        response = client.get(url)
-        response.raise_for_status()
-        data = response.json()
-        if cache:
-            save(cache, response.content)
-        return data
-
     if domain == "injury":
         collect_tm(client, counts, put)
-        data = fetch(
-            "https://fantasy.premierleague.com/api/bootstrap-static/", ROOT / "live-fpl.json", 1500
-        )
-        if (
-            not data["events"][0]["deadline_time"].startswith(SEASON[:4])
-            or len(data["teams"]) != 20
-        ):
-            raise ValueError("unexpected season")
+        raw, _ = bootstrap(client, ROOT)
+        data = json.loads(raw)
         for t in data["teams"]:
             try:
                 players = [
@@ -260,36 +402,55 @@ def collect(c, client, domain):
                 counts["errors"] += 1
     else:
         now = datetime.now(UTC)
+        registry = club_registry(c)
+        visited = set()
         for comp in dict.fromkeys([*COMP.values(), "eng.4", "esp.1", "ita.1", "ger.1", "fra.1"]):
             for day in sorted({now.date(), (now + timedelta(minutes=90)).date()}):
                 try:
-                    board = fetch(
-                        API + comp + "/scoreboard?dates=" + day.strftime("%Y%m%d"),
-                        ROOT / f"live-{comp}-{day}.json",
-                        1800,
+                    board = scoreboard(comp, day, client.get, ttl=1800)
+                    window = list(lineup_window(board, now, counts))
+                    refs = [ref for ref, _, _ in window]
+                    if not refs:
+                        continue
+                    recent = recent_lineups(c, refs)
+                    c.execute(
+                        """select source_match_id,evidence from football_fixture_source_links
+                        where source_name='espn' and id_system='event' and source_match_id=any(%s)""",
+                        (refs,),
                     )
-                    for event in board["events"]:
+                    known = dict(c.fetchall())
+                    for ref, start, event in window:
                         try:
-                            start = datetime.fromisoformat(event["date"])
-                            if (
-                                not now < start <= now + timedelta(minutes=90)
-                                or event["status"]["type"]["state"] != "pre"
-                            ):
-                                continue
                             counts["window"] += 1
-                            report = fetch(API + comp + "/summary?event=" + event["id"])
+                            pair = event_pair(event, registry)
+                            if ref in known:
+                                proof = known[ref]
+                                if (
+                                    proof["league_name"] != comp
+                                    or proof["team_ids"] != pair
+                                    or datetime.fromisoformat(proof["reference_kickoff"]) != start
+                                ):
+                                    raise ValueError("conflicting ESPN link")
+                            if ref in visited or current_pair(event, comp, start, pair, recent):
+                                counts["reused"] += 1
+                                continue
+                            report = summary(
+                                ROOT,
+                                ref,
+                                lambda comp=comp, ref=ref: client.get(
+                                    API + comp + "/summary?event=" + ref
+                                ),
+                                pre=True,
+                                refresh=True,
+                            )
+                            visited.add(ref)
                             sides = 0
                             for club, payload in starters(report, event):
                                 sides += 1
                                 payload["competition"] = comp
-                                opponent = next(
-                                    t["team"]["id"]
-                                    for t in event["competitions"][0]["competitors"]
-                                    if t["homeAway"] != payload["side"]
-                                )
-                                name = CLUBS.get(opponent)
-                                payload["opponent"] = teams.get(ALIASES.get(name, name))
-                                put("espn", event["id"], CLUBS.get(club), start, payload)
+                                team = registry[str(club)]
+                                payload["opponent"] = pair[1] if team == pair[0] else pair[0]
+                                put("espn", ref, team, start, payload)
                             if sides < 2:
                                 counts["pending_sides"] += 2 - sides
                         except (

@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import psycopg2
 
-from scripts.english_fixture_history import FORM_FIXTURES
+from scripts.english_fixture_history import TEAM_FORM_FIXTURES
 from scripts.poisson_model import derive_1x2, score_matrix
 
 ZONE = ZoneInfo("Asia/Shanghai")
@@ -18,7 +18,7 @@ ZONE = ZoneInfo("Asia/Shanghai")
 
 def history(cur):
     cur.execute(
-        f"SELECT * FROM ({FORM_FIXTURES}) h WHERE timing_verified AND hg>=0 AND ag>=0 ORDER BY start DESC,fixture_id"
+        f"SELECT * FROM ({TEAM_FORM_FIXTURES}) h WHERE timing_verified AND hg>=0 AND ag>=0 ORDER BY start DESC,fixture_id"
     )
     keys = [d[0] for d in cur.description]
     rows = {}
@@ -32,18 +32,26 @@ def history(cur):
     return {k: v for k, v in rows.items() if k and k not in conflicts}
 
 
+def local_time(value: datetime) -> datetime:
+    """Normalize source timestamps to the Beijing-local history convention."""
+    if value.utcoffset() is None:
+        return value
+    return value.astimezone(ZONE).replace(tzinfo=None)
+
+
 def forecast(target, results, as_of):
     fid, home, away = (target[k] for k in ("fixture_id", "home", "away"))
     if not all((fid, home, away)) or home == away:
         raise ValueError("invalid fixture identity")
-    cutoff = min(target["kickoff"], as_of)
+    kickoff = local_time(target["kickoff"])
+    cutoff = min(kickoff, local_time(as_of))
     samples = {}
     missing = []
     rates = []
     for side, team in (("home", home), ("away", away)):
         games = []
         for key, row in results.items():
-            if key == fid or row["start"] + timedelta(hours=3) >= cutoff:
+            if key == fid or local_time(row["start"]) + timedelta(hours=3) >= cutoff:
                 continue
             if team not in (row["home"], row["away"]):
                 continue
@@ -64,7 +72,7 @@ def forecast(target, results, as_of):
         fixture_id=fid,
         home=home,
         away=away,
-        kickoff=target["kickoff"].isoformat(),
+        kickoff=kickoff.isoformat(),
         cutoff=cutoff.isoformat(),
         timezone="Asia/Shanghai",
         mode="simulation",
@@ -78,11 +86,12 @@ def forecast(target, results, as_of):
 
 def review(record, results, now):
     row = results.get(record["fixture_id"])
-    if not row or row["start"] + timedelta(hours=3) >= now:
+    if not row or local_time(row["start"]) + timedelta(hours=3) >= local_time(now):
         return {"status": "pending"}
     if (
         any(row[k] != record[k] for k in ("home", "away"))
-        or row["kickoff"].isoformat() != record["kickoff"]
+        or local_time(row["kickoff"]).isoformat()
+        != local_time(datetime.fromisoformat(record["kickoff"])).isoformat()
     ):
         return {"status": "conflict"}
     h, a = row["hg"], row["ag"]

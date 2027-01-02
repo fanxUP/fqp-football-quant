@@ -40,7 +40,11 @@ def test_today_snapshot_reuses_original_data_time_and_db_work(client, mock_conn)
             "unknown_count",
         )
     ]
-    with patch.object(dashboard, "get_db", return_value=nullcontext(conn)) as get_db:
+    with (
+        patch.object(dashboard, "get_db", return_value=nullcontext(conn)) as get_db,
+        patch.object(dashboard, "get_sporttery_sales_window") as sales,
+    ):
+        sales.return_value.as_dict.side_effect = [{"is_open": True}, {"is_open": False}]
         first = client.get("/api/dashboard/today").json()["data"]
         hit = client.get("/api/dashboard/today").json()["data"]
     assert {item["key"]: item["value"] for item in first["kpis"]} == {
@@ -54,6 +58,8 @@ def test_today_snapshot_reuses_original_data_time_and_db_work(client, mock_conn)
         "pending_settlement_count": 3,
     }
     assert first["extras"]["business_date"] == "2026-12-16"
+    assert first["extras"]["sales_window"]["is_open"]
+    assert not hit["extras"]["sales_window"]["is_open"]
     assert first["meta"]["cache_status"] == "miss"
     assert hit["meta"]["cache_status"] == "hit"
     assert first["meta"]["data_as_of"] == hit["meta"]["data_as_of"]

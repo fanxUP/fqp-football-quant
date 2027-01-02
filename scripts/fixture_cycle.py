@@ -168,17 +168,18 @@ def collect(db, *, shadow=False):
     prefix = SHADOW if shadow else PREFIX
     with db, db.cursor() as cur:
         cur.execute(
-            """select p.fixture_id,p.kickoff,p.prediction,l.source_match_id,l.evidence,
+            """select p.fixture_id,p.kickoff,p.prediction,l.source_match_id,l.evidence,p.kickoff<=now()+interval '90 minutes',
         array(select version from football_fixture_forecasts q where q.fixture_id=p.fixture_id and q.kickoff=p.kickoff)
         from football_fixture_forecasts p join football_fixture_source_links l on l.fixture_id=p.fixture_id
         where p.version=%s and l.source_name='espn' and l.id_system='event'
+        and l.evidence->>'league_name' in ('eng.1','eng.2','eng.3','eng.4')
         and (l.evidence->>'reference_kickoff')::timestamptz=p.kickoff
         and p.kickoff between now() and now()+interval '24 hours'
         and not exists(select from football_fixture_model_result_facts r where r.fixture_id=p.fixture_id)""",
             (VERSION,),
         )
         jobs = []
-        for fid, start, b, event, proof, versions in cur:
+        for fid, start, b, event, proof, near, versions in cur:
             if proof["team_ids"] != [b["home"], b["away"]]:
                 continue
             t = dict(
@@ -190,6 +191,8 @@ def collect(db, *, shadow=False):
                 event=event,
             )
             for stage in STAGES:
+                if stage == "lineup" and not near:
+                    continue
                 if prefix + stage + "/lean1" not in versions:
                     jobs.append((t, stage))
     model_data = None
@@ -336,7 +339,7 @@ def evaluate(entries, prefix=PREFIX, models=MODELS):
     )
 
 
-def incremental_reviews(db, directory):
+def incremental_reviews(db, directory, *, revisions=None):
     """Both cohorts share a repeatable read snapshot. The source tables are append-only."""
     cache = directory / "paired-inputs-v1.json"
     previous = {}
@@ -363,6 +366,8 @@ def incremental_reviews(db, directory):
             ([PREFIX + "%", SHADOW + "%"],),
         )
         stamps = dict(cur.fetchall())
+        if revisions is not None:
+            revisions.update(stamps)
         changed = [
             fid
             for fid, stamp in stamps.items()
@@ -413,6 +418,24 @@ def review_all(db, prefix=PREFIX, models=MODELS):
         return evaluate((r for (fid,) in cur.fetchall() for r in lookup(cur, fid)), prefix, models)
 
 
+def publish_summary(directory, summary, errors, revisions):
+    from scripts.fixture_archive import cache_dict, save, signature
+
+    path = directory / "latest.json"
+    marker = directory / ".latest-v1.json"
+    source = signature(directory / "paired-inputs-v1.json") if revisions else None
+    if (
+        source
+        and not errors
+        and path.exists()
+        and cache_dict(marker) == dict(source=source, output=signature(path))
+    ):
+        return
+    save(path, dict(summary, errors=errors))
+    if source and not errors:
+        save(marker, dict(source=source, output=signature(path)))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--save", action="store_true")
@@ -432,20 +455,17 @@ if __name__ == "__main__":
     ) as db:
         db.set_session(isolation_level="REPEATABLE READ", readonly=not args.save)
         errors = collect(db) if args.save else []
-        if enabled():
+        revisions: dict[int, str] | None = {} if enabled() else None
+        if revisions is not None:
             if args.save:
                 errors.extend(collect(db, shadow=True))
-            summary = incremental_reviews(db, args.directory)
+            summary = incremental_reviews(db, args.directory, revisions=revisions)
         else:
             summary = review_all(db)
             if args.save:
                 errors.extend(collect(db, shadow=True))
             summary["challenger"] = review_all(db, SHADOW, VERSIONS)
-    path = args.directory / "latest.json"
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    with tmp.open("x") as out:
-        json.dump(dict(summary, errors=errors), out, ensure_ascii=False, allow_nan=False)
-    tmp.replace(path)
+    publish_summary(args.directory, summary, errors, revisions)
     print(
         "challenger",
         len(summary["challenger"]["rows"]),
@@ -490,7 +510,12 @@ if __name__ == "__main__":
                 }
                 pending.update(daily_ids)
                 failures = fixture_archive.cycle(
-                    archive_db, args.directory / "reports", pending, fetch=True
+                    archive_db,
+                    args.directory / "reports",
+                    pending,
+                    fetch=True,
+                    revisions=revisions,
+                    daily=daily_ids,
                 )
                 print("fixture reports", len(pending), "pending, errors", failures)
         except Exception as exc:

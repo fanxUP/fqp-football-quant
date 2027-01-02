@@ -21,7 +21,6 @@ from scripts.jobs.run_scheduler import (
     _audited_job,
     _business_now,
     _odds_dispatch_owner,
-    _register_feature_explanation_job,
     _scheduler_timezone_name,
     _should_retry_season_reconciliation,
     _should_run_recommendation_catchup,
@@ -74,27 +73,6 @@ def test_training_owner_is_not_double_recorded():
         return {"status": "skipped"}
 
     assert _audited_job(code, code, "model_agent", job) is job
-
-
-def test_explanation_trainer_is_registered_with_catchup_and_single_instance(monkeypatch):
-    scheduler = BackgroundScheduler(timezone="Asia/Shanghai")
-    before = datetime.now().astimezone()
-    _register_feature_explanation_job(scheduler)
-    scheduled = scheduler.get_job("train_feature_explanation")
-    assert scheduled is not None
-    assert scheduled.max_instances == 1
-    assert scheduled.coalesce is True
-    assert (
-        timedelta(minutes=2, seconds=59)
-        < scheduled.next_run_time - before
-        < timedelta(minutes=3, seconds=1)
-    )
-    assert str(scheduled.trigger) == "cron[hour='23', minute='44']"
-    assert JOB_DEFINITIONS["train_feature_explanation"].max_age == timedelta(hours=30)
-    execute = MagicMock(return_value={"status": "ok"})
-    monkeypatch.setattr("scripts.jobs.train_feature_explanation.run", execute)
-    assert scheduled.func() == {"status": "ok"}
-    execute.assert_called_once_with()
 
 
 def test_missing_audit_owner_prevents_untracked_business_execution():
@@ -327,17 +305,6 @@ def test_scheduler_keeps_elo_without_paused_glicko2_job_or_alert():
     assert "update_glicko2_ratings" not in JOB_DEFINITIONS
 
 
-def test_probability_calibration_is_scheduled_after_metrics_as_shadow_only():
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-
-    assert 'id="train_probability_calibration"' in source
-    assert "概率校准影子评估" in source
-    assert source.index('id="compute_evaluation_metrics"') < source.index(
-        'id="train_probability_calibration"'
-    )
-    assert JOB_DEFINITIONS["train_probability_calibration"].schedule == "每日 23:42"
-
-
 def test_scheduler_omits_offline_shadow_training() -> None:
     source = Path("scripts/jobs/run_scheduler.py").read_text()
     retired_jobs = {
@@ -489,11 +456,10 @@ def test_scheduler_replays_every_critical_startup_job_until_it_succeeds():
     assert 'id="run_recommendation_candidate_startup_catchup"' not in source
 
 
-def test_scheduler_refreshes_health_heartbeat_every_minute():
-    from pathlib import Path
-
-    source = Path("scripts/jobs/run_scheduler.py").read_text()
-    assert 'scheduler.add_job(test_heartbeat, "interval", minutes=1' in source
+def test_scheduler_refreshes_health_heartbeat_every_minute(monkeypatch):
+    heartbeat = registered_scheduler(monkeypatch).get_job("test_heartbeat")
+    assert heartbeat.trigger.interval == timedelta(minutes=1)
+    assert heartbeat.executor == "monitor"
 
 
 def test_pending_recovery_reuses_session_and_owns_features():
@@ -563,3 +529,168 @@ def test_early_kickoff_reads_candidates_without_issuing(monkeypatch):
         result = run_scheduler._publish_and_check_candidates()
         issue.assert_not_called()
     assert result["prediction_read"]["independent_match_ids"] == result["candidate_ids"] == [4311]
+
+
+def registered_scheduler(monkeypatch, profile="", owner="worker"):
+    from scripts.local import scheduler_heartbeat
+
+    monkeypatch.setenv("FQP_SANDBOX", profile)
+    monkeypatch.setenv("FQP_ODDS_DISPATCH_OWNER", owner)
+    monkeypatch.setenv("OFFICIAL_SOURCE_ENABLED", "true")
+    for name in ("write_scheduler_pid", "write_heartbeat", "clear_scheduler_pid"):
+        monkeypatch.setattr(scheduler_heartbeat, name, MagicMock())
+    with patch.object(BackgroundScheduler, "start", autospec=True, side_effect=SystemExit) as start:
+        with pytest.raises(SystemExit):
+            run_scheduler.main()
+    return start.call_args.args[0]
+
+
+@pytest.mark.parametrize("profile", ["dev", "test"])
+def test_sandbox_never_dispatches_business_jobs(monkeypatch, profile):
+    scheduler = registered_scheduler(monkeypatch, profile)
+    assert [job.id for job in scheduler.get_jobs()] == ["test_heartbeat"]
+
+
+@pytest.mark.parametrize("owner", ["worker", "scheduler"])
+def test_development_schedule(monkeypatch, owner):
+    from scripts.jobs.manual import TASKS
+
+    scheduler = registered_scheduler(monkeypatch, owner=owner)
+    jobs = {job.id: job for job in scheduler.get_jobs()}
+    assert not TASKS.keys() & jobs.keys()
+    assert {
+        "run_backtest",
+        "mle_train_models",
+        "train_probability_calibration",
+        "train_feature_explanation",
+        "compute_evaluation_metrics",
+        "snapshot_runtime",
+        "validate_evidence_chain",
+        "audit_data_contamination",
+    } == set(TASKS)
+    assert ("crawl_official_odds" in jobs) == (owner == "scheduler")
+    if owner == "scheduler":
+        assert jobs["crawl_official_odds"].trigger.interval == timedelta(minutes=1)
+    assert jobs["monitor_sporttery_collection"].executor == "monitor"
+    assert (
+        jobs["run_model_prediction"].executor == jobs["collect_lineup_data"].executor == "prematch"
+    )
+    assert {
+        "settle_finished_matches",
+        "settle_tickets",
+        "generate_daily_review",
+        "crawl_official_schedule",
+        "startup_recovery",
+    } <= jobs.keys()
+    assert (
+        jobs["refresh_prediction_count"].executor
+        == jobs["refresh_model_performance_history"].executor
+        == "maintenance"
+    )
+    assert not hasattr(jobs["refresh_model_performance_history"], "next_run_time")
+
+
+def test_maintenance_is_serial_without_blocking_prematch(monkeypatch):
+    from threading import Event
+
+    scheduler = registered_scheduler(monkeypatch)
+    scheduler.remove_all_jobs()
+    release, first, second, prediction = Event(), Event(), Event(), Event()
+    scheduler.start()
+    try:
+        scheduler.add_job(lambda: (first.set(), release.wait(5)), executor="maintenance")
+        assert first.wait(2)
+        scheduler.add_job(second.set, executor="maintenance")
+        scheduler.add_job(prediction.set, executor="prematch")
+        assert prediction.wait(2)
+        assert not second.is_set()
+        release.set()
+        assert second.wait(2)
+    finally:
+        release.set()
+        scheduler.shutdown()
+
+
+def test_manual_tasks_are_exclusive(monkeypatch, tmp_path):
+    from scripts.jobs import manual
+
+    monkeypatch.setattr("scripts.incremental.__file__", str(tmp_path / "scripts/incremental.py"))
+    monkeypatch.setenv("FQP_SANDBOX", "test")
+    monkeypatch.setattr("sys.argv", ["manual", "train_feature_explanation"])
+    monkeypatch.setattr(manual.os, "nice", MagicMock())
+    for key in (
+        "OPENBLAS_NUM_THREADS",
+        "OMP_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+    ):
+        monkeypatch.setenv(key, "2")
+
+    def simulate():
+        with pytest.raises(SystemExit, match="本次未启动"):
+            manual.main()
+        return {"status": "ok"}
+
+    module = MagicMock()
+    module.run.side_effect = simulate
+    monkeypatch.setattr(manual, "import_module", MagicMock(return_value=module))
+    manual.main()
+    assert module.run.call_count == 1
+
+
+def test_history_yields_without_opening_db(monkeypatch, tmp_path):
+    from scripts import incremental
+    from scripts.jobs import refresh_model_performance_history as history
+
+    monkeypatch.setenv("FQP_SANDBOX", "test")
+    monkeypatch.setattr(incremental, "__file__", str(tmp_path / "scripts/incremental.py"))
+    home = tmp_path / ".runtime/sandbox/test"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    connect = MagicMock()
+    monkeypatch.setattr(history, "get_db", connect)
+    with incremental.claim("fixture_daily"):
+        assert history.run()["status"] == "skipped"
+    with incremental.maintenance_slot() as available:
+        assert available
+        assert history.run()["status"] == "skipped"
+        with incremental.claim("fixture_cycle") as forecast:
+            assert forecast is not None
+    connect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "code,kind",
+    [
+        ("train_feature_explanation", "manual"),
+        ("train_probability_calibration", "manual"),
+        ("evidence_chain_validation", "manual"),
+        ("data_contamination_audit", "manual"),
+        ("official_odds_snapshot", "scheduled"),
+    ],
+)
+def test_audit_origin(code, kind):
+    from scripts.agents import task_queue
+
+    with patch.object(task_queue, "get_db"), patch.object(task_queue, "start_job_run") as start:
+        task_queue.start_tracked_job(code, "qa_agent", {})
+    assert start.call_args.args[1]["schedule_type"] == kind
+
+
+def test_manual_failure_is_recorded_once_and_propagated():
+    with (
+        patch("apps.backend.src.db.get_db"),
+        patch("scripts.agent_storage.start_job_run", return_value=3) as start,
+        patch("scripts.agent_storage.finish_job_run") as finish,
+        pytest.raises(RuntimeError, match="failed fit"),
+    ):
+        _audited_job(
+            "mle_train_models",
+            "MLE",
+            "model_agent",
+            lambda: {"status": "error", "error": "failed fit"},
+            schedule_type="manual",
+        )()
+    assert start.call_args.args[1]["schedule_type"] == "manual"
+    finish.assert_called_once()
+    assert finish.call_args.args[2] == "failed"

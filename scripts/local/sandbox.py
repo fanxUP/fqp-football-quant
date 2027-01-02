@@ -157,15 +157,27 @@ def manage(profile, action):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("start", "stop", "api", "pytest"))
+    parser.add_argument("action", choices=("start", "stop", "api", "pytest", "unit"))
     parser.add_argument("profile", choices=("dev", "test"))
     args, rest = parser.parse_known_args()
-    if (args.action == "api" and args.profile != "dev") or (
-        args.action == "pytest" and (args.profile != "test" or not rest)
-    ):
-        parser.error("Use api dev or pytest test <test paths>")
-    env = manage(args.profile, args.action)
-    if args.action in ("api", "pytest"):
+    if args.action == "api" and args.profile != "dev":
+        parser.error("Use api dev")
+    if args.action in ("pytest", "unit"):
+        target = (ROOT / rest[0].split("::")[0]).resolve() if rest else ROOT
+        if (
+            args.profile != "test"
+            or not target.is_relative_to(ROOT / "tests")
+            or target.suffix != ".py"
+            or not target.is_file()
+        ):
+            parser.error("Specify a test file first, e.g. tests/test_local/test_sandbox.py")
+    if args.action == "unit":
+        env = environment("test")
+        env["FQP_UNIT_ONLY"] = "1"
+        env["DATABASE_URL"] = "host=unavailable.invalid dbname=disabled"
+    else:
+        env = manage(args.profile, args.action)
+    if args.action in ("api", "pytest", "unit"):
         os.chdir(ROOT)
         command = (
             [
@@ -176,6 +188,15 @@ def main():
                 "127.0.0.1",
                 "--port",
                 "8081",
+                "--reload",
+                "--reload-delay",
+                "1",
+                "--reload-dir",
+                "apps/backend/src",
+                "--reload-dir",
+                "scripts",
+                "--reload-dir",
+                "packages",
             ]
             if args.action == "api"
             else ["pytest", *rest]

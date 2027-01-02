@@ -62,23 +62,27 @@ def test_cycle_temporary_tables():
     db.close()
 
 
-@pytest.mark.skipif(not os.getenv("FQP_CYCLE_TEST_DSN"), reason="needs PostgreSQL")
+@pytest.mark.skipif(
+    not os.getenv("FQP_CYCLE_TEST_DSN")
+    and (os.getenv("FQP_SANDBOX") != "test" or os.getenv("FQP_UNIT_ONLY") == "1"),
+    reason="needs PostgreSQL",
+)
 def test_refresh_includes_tomorrow_on_sale_with_quote(monkeypatch):
     from datetime import datetime
 
     from scripts import fixture_publication as pub
 
-    db = psycopg2.connect(os.environ["FQP_CYCLE_TEST_DSN"])
+    db = psycopg2.connect(os.getenv("FQP_CYCLE_TEST_DSN") or os.environ["DATABASE_URL"])
     try:
         with db, db.cursor() as c:
             c.execute("""create temp table official_matches as
-                select id, date '2027-01-01' business_date, now()+interval '2 days' kickoff_time,
+                select id, '{}'::jsonb raw_json,'' home_team_name,'' away_team_name,'' league_name, 'test-missing-'||id source_match_id,'scheduled' match_status,date '2027-01-01' business_date, timezone('Asia/Shanghai',now())+interval '2 days' kickoff_time,
                 case when id=2 then 'paused' else 'selling' end sale_status,
                 case when id=4 then now()-interval '1 day' end sale_stop_time
                 from generate_series(1,4) id;
                 create temp table official_odds_snapshots as
                 select id match_id, 'spf' play_type, id<>3 is_open from generate_series(1,4) id""")
         monkeypatch.setattr(pub, "publish", lambda conn, mid: "published")
-        assert pub.refresh_sales(db, datetime(2026, 12, 31, 11)) == {1: "published"}
+        assert pub.refresh_sales(db, datetime(2026, 12, 31, 11)) == {1: "waiting_identity"}
     finally:
         db.close()

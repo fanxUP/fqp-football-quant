@@ -20,8 +20,8 @@ const fields: Record<string, string> = {
 
 function JobResult({ id }: { id: number }) {
   const resource = useManualEvidence(async () => parseDetail(await api.executions.detail(id), id));
-  useBackgroundRefresh(resource.refresh);
   const job = resource.data;
+  useBackgroundRefresh(resource.refresh, 30_000, !job?.finished_at);
   const rows = referenceRows(job?.output_refs ?? {});
   return <div className="agent-result">
     <ReadEvidenceStatus resource={resource} label="刷新执行结果" />

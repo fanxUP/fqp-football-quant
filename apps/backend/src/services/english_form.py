@@ -2,12 +2,47 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from scripts.english_fixture_history import FORM_FIXTURES
+from scripts.english_fixture_history import TEAM_FORM_FIXTURES
 
 
-def english_form(cur, match_id, home, away, before):
+def room_history(cur, match_id, home, away, before):
+    from scripts.english_analysis import analyze, fixtures, with_cross_results
+
+    teams = (home, away)
+    base = fixtures(cur, include_odds=False, room={"match": match_id, "teams": teams})
+    target = next((x for x in base if x["official_id"] == match_id), None)
+    if not target or (target["home"], target["away"]) != teams or not target["timing_verified"]:
+        return None
+    history = with_cross_results(cur, base, teams=teams)
+    labels = {"36": "英格兰超级联赛", "37": "英格兰冠军联赛"}
+    # Form uses start + 3h. Analysis independently respects reviewed kickoff ranges.
+    shared = [
+        (
+            x["kickoff"],
+            x["home_name"],
+            x["away_name"],
+            x["hg"],
+            x["ag"],
+            labels.get(x["source_competition_id"], x["source_competition_id"]),
+            x["home"],
+            x["away"],
+            x["official_id"],
+            x["titan"],
+            x["start"] + timedelta(hours=3),
+        )
+        for x in history
+        if "official_id" in x
+        and x["timing_verified"]
+        and (x["home"] in teams or x["away"] in teams)
+    ]
+    return split_history(shared, match_id, home, away, before), analyze(
+        history, target, before, form_only=True
+    )
+
+
+def english_form(cur, match_id, home, away, before, *, room_analysis=None):
     """Return None for installations without published league history."""
     cur.execute("""
         SELECT to_regclass('football_history_matches') IS NOT NULL
@@ -19,13 +54,18 @@ def english_form(cur, match_id, home, away, before):
     """)
     if not cur.fetchone()[0]:
         return None
+    if room_analysis is not None:
+        combined = room_history(cur, match_id, home, away, before)
+        if combined:
+            room_analysis.update(combined[1])
+            return combined[0]
     # When the target has a shared identity, use the same league history as
     # the feature job. Older installations may still lack these bindings.
     cur.execute(
         f"""SELECT kickoff,home_name,away_name,hg,ag,
                CASE source_competition_id WHEN '36' THEN '英格兰超级联赛' WHEN '37' THEN '英格兰冠军联赛' ELSE source_competition_id END,
                home,away,official_id,titan,start + interval '3 hours'
-            FROM ({FORM_FIXTURES}) history
+            FROM ({TEAM_FORM_FIXTURES}) history
             WHERE timing_verified AND (home IN %(teams)s OR away IN %(teams)s)
             ORDER BY start DESC, titan DESC""",
         {"teams": (home, away)},
@@ -91,9 +131,16 @@ def english_form(cur, match_id, home, away, before):
         {"teams": (home, away), "before": before},
     )
     rows = cur.fetchall()
+    espn = [row for row in shared if len(row) > 9 and str(row[9]).startswith("espn:")]
+    if not rows:
+        rows = espn
+    else:
+        rows.extend(espn)
     if not rows or not {home, away}.issubset({team for r in rows for team in r[6:8]}):
         return None
-    return split_history(rows, match_id, home, away, before)
+    return split_history(
+        sorted(rows, key=lambda row: row[0], reverse=True), match_id, home, away, before
+    )
 
 
 def split_history(rows, match_id, home, away, before):

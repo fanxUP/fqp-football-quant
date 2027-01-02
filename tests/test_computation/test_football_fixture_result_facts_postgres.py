@@ -154,6 +154,170 @@ def test_store_result_fact_is_idempotent_and_appends_changed_source_payload(resu
     assert _rows(conn, "SELECT count(*) FROM football_fixture_result_facts") == [(2,)]
 
 
+def test_espn_team_history_binds_shared_fixture_and_replays_idempotently(result_ready):
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    from scripts.english_fixture_history import TEAM_FORM_FIXTURES
+    from scripts.espn_team_history import persist_result
+
+    conn = result_ready
+    root = Path(__file__).resolve().parents[2]
+    with conn.cursor() as cur:
+        cur.execute((root / "sql/118_league_reference_data.sql").read_text())
+        cur.execute((root / "sql/149_cross_competition.sql").read_text())
+        cur.execute(
+            """INSERT INTO teams(id,team_code,team_name_cn,team_name_en,short_name,country)
+               VALUES (285,'espn:315','约克城','York City','约克城','英格兰'),
+                      (121,'espn:2594','克劳利','Crawley Town','克劳利','英格兰')"""
+        )
+    conn.commit()
+    event = {
+        "event_id": "401880701",
+        "competition": "eng.4",
+        "season": 2026,
+        "kickoff": datetime(2026, 12, 19, 15, tzinfo=UTC),
+        "home_team_id": 285,
+        "away_team_id": 121,
+        "home_provider_team_id": "315",
+        "away_provider_team_id": "2594",
+        "home_goals": 4,
+        "away_goals": 1,
+        "source_url": "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.4/teams/315/schedule?season=2026",
+        "source_payload": {"id": "401880701", "date": "2026-12-19T15:00:00Z"},
+    }
+    first = persist_result(conn, event)
+    replay = persist_result(conn, event)
+
+    assert first["inserted"] is True
+    assert replay["inserted"] is False
+    assert replay["fixture_id"] == first["fixture_id"]
+    assert _rows(
+        conn,
+        """SELECT count(*),min(fixture_id),min(full_home_goals),min(full_away_goals)
+           FROM football_fixture_result_facts WHERE source_name='espn' AND source_match_id='401880701'""",
+    ) == [(1, first["fixture_id"], 4, 1)]
+    assert _rows(
+        conn,
+        f"""SELECT fixture_id,home,away,hg,ag FROM ({TEAM_FORM_FIXTURES}) history
+            WHERE fixture_id=%s""",
+        (first["fixture_id"],),
+    ) == [(first["fixture_id"], 285, 121, 4, 1)]
+
+    changed_identity = dict(event, home_team_id=286)
+    with pytest.raises(ValueError, match="binding did not match"):
+        persist_result(conn, changed_identity)
+    conn.rollback()
+
+
+def test_missing_team_history_refresh_imports_and_feeds_prediction(result_ready):
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    from scripts.english_fixture_history import TEAM_FORM_FIXTURES
+    from scripts.espn_team_history import refresh_missing_team_history
+    from scripts.fixture_forecast import forecast, history
+
+    conn = result_ready
+    root = Path(__file__).resolve().parents[2]
+    with conn.cursor() as cur:
+        cur.execute((root / "sql/118_league_reference_data.sql").read_text())
+        cur.execute((root / "sql/149_cross_competition.sql").read_text())
+        cur.execute(
+            """INSERT INTO teams(id,team_code,team_name_cn,team_name_en,short_name,country)
+               VALUES (285,'espn:315','约克城','York City','约克城','英格兰'),
+                      (121,'espn:2594','克劳利','Crawley Town','克劳利','英格兰')"""
+        )
+        cur.execute("INSERT INTO football_fixtures DEFAULT VALUES RETURNING id")
+        target_fixture_id = cur.fetchone()[0]
+        kickoff = datetime(2027, 1, 2, 15, tzinfo=UTC)
+        proof = {
+            "league_name": "eng.4",
+            "team_ids": [285, 121],
+            "reference_kickoff": kickoff.isoformat(),
+        }
+        cur.execute(
+            """INSERT INTO football_fixture_source_links
+               (source_name,id_system,source_match_id,fixture_id,evidence)
+               VALUES ('espn','event','target-401990000',%s,%s)""",
+            (target_fixture_id, Json(proof)),
+        )
+    conn.commit()
+
+    past_event = {
+        "id": "401880701",
+        "date": "2026-12-31T10:00:00Z",
+        "season": {"year": 2026, "displayName": "2026-27 English League Two"},
+        "competitions": [
+            {
+                "date": "2026-12-31T10:00:00+00:00",
+                "status": {
+                    "period": 2,
+                    "type": {
+                        "name": "STATUS_FULL_TIME",
+                        "state": "post",
+                        "completed": True,
+                    },
+                },
+                "competitors": [
+                    {
+                        "homeAway": "home",
+                        "team": {"id": "315"},
+                        "score": {"displayValue": "4"},
+                    },
+                    {
+                        "homeAway": "away",
+                        "team": {"id": "2594"},
+                        "score": {"displayValue": "1"},
+                    },
+                ],
+            }
+        ],
+    }
+    calls = []
+
+    def fetcher(competition, team_id, season):
+        calls.append((competition, team_id, season))
+        return {
+            "team": {"id": team_id},
+            "season": {"year": season, "displayName": "2026-27 English League Two"},
+            "events": [past_event],
+        }
+
+    now = datetime(2027, 1, 1, 12, tzinfo=UTC)
+    counts = refresh_missing_team_history(
+        conn,
+        [(target_fixture_id, "target-401990000", proof, None)],
+        {"315": 285, "2594": 121},
+        {},
+        now=now,
+        fetcher=fetcher,
+    )
+
+    assert calls == [("eng.4", "2594", 2026), ("eng.4", "315", 2026)]
+    assert counts == {
+        "teams_requested": 2,
+        "events_seen": 2,
+        "facts_inserted": 1,
+        "conflicts": 0,
+    }
+    with conn.cursor() as cur:
+        historical = history(cur)
+    sample_fixture_id = next(iter(historical))
+    prediction = forecast(
+        {"fixture_id": target_fixture_id, "home": 285, "away": 121, "kickoff": kickoff},
+        historical,
+        now,
+    )
+    assert prediction["samples"]["home"] == [[sample_fixture_id, 4, 1]]
+    assert prediction["samples"]["away"] == [[sample_fixture_id, 1, 4]]
+    assert _rows(
+        conn,
+        f"""SELECT home,away,hg,ag FROM ({TEAM_FORM_FIXTURES}) history
+            WHERE ref='espn:401880701'""",
+    ) == [(285, 121, 4, 1)]
+
+
 def test_same_source_payload_with_conflicting_facts_or_evidence_is_rejected(result_ready):
     from scripts.football_fixture_result_facts import store_result_fact
 

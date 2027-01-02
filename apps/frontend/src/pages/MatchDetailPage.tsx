@@ -35,7 +35,7 @@ function timing(value?: string, kickoff?: string) {
   return time === '—' || start === '—' ? '时间待核实' : time < start ? '赛前' : '开赛时或之后';
 }
 
-function OfficialOdds({ matchId, kickoff }: MatchDetailPageProps & { kickoff?: string }) {
+export function OfficialOdds({ matchId, kickoff }: MatchDetailPageProps & { kickoff?: string }) {
   const odds = useManualEvidence(async () => {
     const result = await api.official.oddsSnapshots(matchId);
     if (!Array.isArray(result.snapshots)) throw new Error('赔率记录格式异常');
@@ -87,16 +87,8 @@ function MatchQuery({ matchId }: MatchDetailPageProps) {
   const match = schedule.data?.match;
   const finished = match?.match_status === 'finished' || match?.result_status === 'confirmed' || schedule.data?.scores?.result_status === 'confirmed';
   const scores = schedule.data?.scores;
-  const featureResource = useManualEvidence(async () => {
-    const result = await api.features({ match_id: matchId, limit: 10 });
-    if (!Array.isArray(result.snapshots) || result.snapshots.length > 10 || result.snapshots.some(row => row.match_id !== matchId)) throw new Error('特征快照与所选比赛不一致');
-    return result.snapshots;
-  });
-  const predictionResource = useManualEvidence(async () => {
-    const result = await api.predictions({ match_id: matchId, limit: 200, include_summary: false });
-    if (!Array.isArray(result.predictions) || result.predictions.length > 200 || result.predictions.some(row => row.match_id !== matchId)) throw new Error('预测与所选比赛不一致');
-    return result.predictions;
-  });
+  const featureResource = useFeatures(matchId);
+  const predictionResource = usePredictions(matchId);
   const features: FeatureSnapshot[] = featureResource.data ?? [];
   const predictions: Prediction[] = predictionResource.data ?? [];
   const matchInfo = features[0] ?? null;
@@ -115,51 +107,6 @@ function MatchQuery({ matchId }: MatchDetailPageProps) {
     : !kickoff || formatMatchTime(kickoff) === '—' ? '等待核实开赛时间。' : '';
   const teams = match ?? matchInfo;
   const back = matchCenterHash({ ...readMatchCenterState(), selectedId: matchId });
-  const predColumns: Column<Prediction>[] = [
-    { key: 'predict_time', title: '预测时间（北京）', render: v => <>{formatMatchTime(String(v))}<div className="be-note">{timing(String(v), match?.kickoff_time)}</div></> },
-    { key: 'model_name', title: '模型', render: v => modelNameLabel(String(v)) },
-    { key: 'play_type', title: '玩法', render: (v) => playTypeLabel(String(v)) },
-    { key: 'research_evidence', title: '来源与当时赔率', render: (_, row) => {
-      const evidence = row.research_evidence;
-      const source = originLabel([row]);
-      return <>{source}<div className="be-note">
-        {evidence?.bound_sp != null && evidence.odds_snapshot_time
-          ? <>赔率 {evidence.bound_sp.toFixed(2)}{row.play_type === 'rqspf' && ` · 让球 ${evidence.bound_handicap ?? '待核'}`}
-            <br />{formatMatchTime(evidence.odds_snapshot_time)}（北京）</>
-          : '绑定报价待核'}
-      </div></>;
-    } },
-    { key: 'option_code', title: '选项', render: (v, row) => <span className="fqp-mono">{optionLabel(row.play_type, String(v))}</span> },
-    {
-      key: 'model_probability',
-      title: '模型概率',
-      render: v => percent(v as number | null),
-    },
-    {
-      key: 'market_probability',
-      title: '市场概率',
-      render: v => percent(v as number | null),
-    },
-    {
-      key: 'ev',
-      title: '预期回报率（EV）',
-      render: (v) => {
-        const val = v as number | null;
-        if (typeof val !== 'number' || !Number.isFinite(val)) return '—';
-        const color = val > 0 ? 'var(--fqp-success)' : val < 0 ? 'var(--fqp-red-neon)' : 'var(--fqp-text-muted)';
-        return <span style={{ color }}>{formatExpectedReturn(val)}</span>;
-      },
-    },
-    {
-      key: 'confidence',
-      title: '模型信心',
-      render: (v) => {
-        const val = v as number | null;
-        return typeof val === 'number' && Number.isFinite(val) ? `${(val * 100).toFixed(0)}%` : '—';
-      },
-    },
-  ];
-
   return (
     <div className="be-page">
       <PageHeader
@@ -218,7 +165,30 @@ function MatchQuery({ matchId }: MatchDetailPageProps) {
       {visited.has('history') && <div hidden={activeTab !== 'history'}><HistoryReferencePanel matchId={matchId} /></div>}
       <div key={activeTab} className="fqp-anim-fadeIn">
         {activeTab === 'features' && (
-          <Card>
+          <FeatureRecords featureResource={featureResource} match={match} />
+        )}
+
+        {activeTab === 'predictions' && (
+          <PredictionRecords predictionResource={predictionResource} match={match} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function MatchDetailPage({ matchId }: MatchDetailPageProps) { return <MatchQuery key={matchId} matchId={matchId} />; }
+
+function useFeatures(matchId: number) {
+  return useManualEvidence(async () => {
+    const result = await api.features({ match_id: matchId, limit: 10 });
+    if (!Array.isArray(result.snapshots) || result.snapshots.length > 10 || result.snapshots.some(row => row.match_id !== matchId)) throw new Error('特征快照与所选比赛不一致');
+    return result.snapshots;
+  });
+}
+
+function FeatureRecords({ featureResource, match }: { featureResource: ReturnType<typeof useFeatures>; match?: { kickoff_time: string } }) {
+  const features = featureResource.data ?? [];
+  return <Card>
             <ReadEvidenceStatus resource={featureResource} label="刷新赛前资料" note="最多显示 10 次存档" />
             {featureResource.data === null ? (featureResource.loading ? <LoadingSpinner text="读取赛前资料" /> : null) : <>
             {features.length > 0 ? (
@@ -236,7 +206,8 @@ function MatchQuery({ matchId }: MatchDetailPageProps) {
                     title: '不确定度',
                     render: (v) => (typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v)}%` : '—'),
                   },
-                  { key: 'rest_days_diff', title: '休息天数（主 / 客）', render: (_, r) => `${r.home_rest_days ?? '—'} / ${r.away_rest_days ?? '—'}` },
+                  { key: 'home_rest_days', title: '主队休息天数', render: (_, r) => r.home_rest_days ?? '—' },
+                  { key: 'away_rest_days', title: '客队休息天数', render: (_, r) => r.away_rest_days ?? '—' },
                 ]}
                 rows={features}
                 rowKey={(r) => String(r.id)}
@@ -245,12 +216,66 @@ function MatchQuery({ matchId }: MatchDetailPageProps) {
               <EmptyState icon="📊" title="暂无赛前资料存档" description="可以切换到“历史参考”或“模型预测”查看其他记录。" />
             )}
             </>}
-          </Card>
-        )}
+          </Card>;
+}
 
-        {activeTab === 'predictions' && (
-          <Card>
-            <p>市场基线由当时赔率换算。市场派生、比分推算和回退均不代表独立判断。后续赔率见官方赔率，缺少精确停售证据时无法核实收盘价。</p>
+function usePredictions(matchId: number) {
+  return useManualEvidence(async () => {
+    const result = await api.predictions({ match_id: matchId, limit: 200, include_summary: false });
+    if (!Array.isArray(result.predictions) || result.predictions.length > 200 || result.predictions.some(row => row.match_id !== matchId)) throw new Error('预测与所选比赛不一致');
+    return result.predictions;
+  });
+}
+
+function PredictionRecords({ predictionResource, match }: { predictionResource: ReturnType<typeof usePredictions>; match?: { kickoff_time: string } }) {
+  const predictions = predictionResource.data ?? [];
+  const predColumns: Column<Prediction>[] = [
+    { key: 'predict_time', title: '预测时间（北京）', render: v => <>{formatMatchTime(String(v))}<div className="be-note">{timing(String(v), match?.kickoff_time)}</div></> },
+    { key: 'model_name', title: '模型', render: v => modelNameLabel(String(v)) },
+    { key: 'play_type', title: '玩法', render: (v) => playTypeLabel(String(v)) },
+    { key: 'research_evidence', title: '来源与当时赔率', render: (_, row) => {
+      const evidence = row.research_evidence;
+      const source = originLabel([row]);
+      return <>{source}<div className="be-note">
+        {evidence?.bound_sp != null && evidence.odds_snapshot_time
+          ? <>赔率 {evidence.bound_sp.toFixed(2)}{row.play_type === 'rqspf' && ` · 让球 ${evidence.bound_handicap ?? '待核'}`}
+            <br />{formatMatchTime(evidence.odds_snapshot_time)}（北京）</>
+          : '绑定报价待核'}
+      </div></>;
+    } },
+    { key: 'option_code', title: '选项', render: (v, row) => <span className="fqp-mono">{optionLabel(row.play_type, String(v))}</span> },
+    {
+      key: 'model_probability',
+      title: '模型概率',
+      render: v => percent(v as number | null),
+    },
+    {
+      key: 'market_probability',
+      title: '市场概率',
+      render: v => percent(v as number | null),
+    },
+    {
+      key: 'ev',
+      title: '预期回报率（EV）',
+      render: (v) => {
+        const val = v as number | null;
+        if (typeof val !== 'number' || !Number.isFinite(val)) return '—';
+        const color = val > 0 ? 'var(--fqp-success)' : val < 0 ? 'var(--fqp-red-neon)' : 'var(--fqp-text-muted)';
+        return <span style={{ color }}>{formatExpectedReturn(val)}</span>;
+      },
+    },
+    {
+      key: 'confidence',
+      title: '模型信心',
+      render: (v) => {
+        const val = v as number | null;
+        return typeof val === 'number' && Number.isFinite(val) ? `${(val * 100).toFixed(0)}%` : '—';
+      },
+    },
+  ];
+
+  return <Card>
+            <p>按比赛读取各模型最新记录，与报告版本选择无关。市场基线由当时赔率换算。市场派生、比分推算和回退均不代表独立判断。后续赔率见官方赔率，缺少精确停售证据时无法核实收盘价。</p>
             <ReadEvidenceStatus resource={predictionResource} label="刷新模型预测" note="最多 200 条预测" />
             {predictionResource.data === null ? (predictionResource.loading ? <LoadingSpinner text="读取模型预测" /> : null) : <>
             {predictions.length > 0 ? (
@@ -263,11 +288,21 @@ function MatchQuery({ matchId }: MatchDetailPageProps) {
               <EmptyState icon="🧠" title="暂无模型预测" description="没有查到这场比赛的预测记录。可切换到“赛前资料”核对存档。" />
             )}
             </>}
-          </Card>
-        )}
-      </div>
-    </div>
-  );
+          </Card>;
 }
 
-export default function MatchDetailPage({ matchId }: MatchDetailPageProps) { return <MatchQuery key={matchId} matchId={matchId} />; }
+export function RoomFeatures({ matchId, kickoff }: MatchDetailPageProps & { kickoff: string }) {
+  const resource = useFeatures(matchId);
+  return <FeatureRecords featureResource={resource} match={{ kickoff_time: kickoff }} />;
+}
+
+export function RoomPredictions({ matchId, kickoff, scores }: MatchDetailPageProps & {
+  kickoff: string; scores?: import('../core/types').MatchDetailScores | null;
+}) {
+  const resource = usePredictions(matchId);
+  const batch = predictionBatch(resource.data ?? [], kickoff);
+  return <>
+    {batch.latest && !resource.error && <PredictionComparison analysis={batch} scores={scores} confirmed={scores?.result_status === 'confirmed'} />}
+    <PredictionRecords predictionResource={resource} match={{ kickoff_time: kickoff }} />
+  </>;
+}

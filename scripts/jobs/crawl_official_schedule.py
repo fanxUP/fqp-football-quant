@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from datetime import date
 
 from scripts.agents.task_queue import finish_tracked_job, start_tracked_job
 from scripts.business_time import business_today
@@ -41,6 +42,23 @@ def run(business_date: str | None = None) -> dict:
             )
             notice_count = None
         result = crawl_official_schedule_v2(business_date)
+        ids = result.pop("listed_ids", [])
+        if ids:
+            seeds: dict[tuple[int, int, date], dict[str, object]] = {}
+            try:
+                from scripts.features.listed_identity import supplement
+
+                result["identity"] = supplement(ids, seeds=seeds)
+            except Exception as exc:
+                logger.exception("Schedule saved, identity supplement deferred")
+                result["identity"] = {"error": type(exc).__name__}
+            try:
+                from scripts.features.listed_context import supplement as supplement_context
+
+                result["context"] = supplement_context(ids, seeds=seeds)
+            except Exception as exc:
+                logger.exception("Schedule saved, match context deferred")
+                result["context"] = {"error": type(exc).__name__}
         result["schedule_notices"] = notice_count
         finish_tracked_job(
             run_id, "completed" if result.get("status") == "ok" else "failed", result

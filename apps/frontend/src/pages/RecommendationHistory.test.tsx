@@ -25,6 +25,10 @@ it('按全部票统计，单场命中与整票盈亏分开，切日期重置翻�
   fireEvent.click(screen.getByText('下一页'));
   expect(await screen.findByText('该场作废')).toBeTruthy();
   expect(tickets).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'more' }));
+  fireEvent.click(screen.getByText('上一页'));
+  expect(await screen.findByText('赛果 主胜 · 猜对')).toBeTruthy();
+  expect(tickets).toHaveBeenCalledTimes(2);
+  expect(recommendationQuality).toHaveBeenCalledTimes(1);
   fireEvent.change(screen.getByLabelText('推荐日期'), { target: { value: '2026-11-23' } });
   expect(await screen.findByText(/这一天没有正式推荐/)).toBeTruthy();
   expect(tickets).toHaveBeenLastCalledWith({ kind: 'recommendation', date: '2026-11-23', limit: 10, cursor: undefined });

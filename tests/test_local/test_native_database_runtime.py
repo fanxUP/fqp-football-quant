@@ -302,12 +302,10 @@ def test_host_ports_use_the_canonical_local_endpoints() -> None:
 
     assert 'FRONTEND_PORT="${FQP_FRONTEND_PORT:-8066}"' in manager
     assert 'BACKEND_PORT="${FQP_BACKEND_PORT:-8080}"' in manager
-    assert 'FRONTEND_PORT="${FQP_FRONTEND_PORT:-8066}"' in dev_script
-    assert 'BACKEND_PORT="${FQP_BACKEND_PORT:-8080}"' in dev_script
-    assert (
-        'VITE_PROXY_TARGET="${VITE_PROXY_TARGET:-http://127.0.0.1:${BACKEND_PORT}}"' in dev_script
-    )
-    assert '--port "$FRONTEND_PORT"' in dev_script
+    assert "scripts.local.sandbox api dev" in dev_script
+    assert "VITE_PROXY_TARGET=http://127.0.0.1:8081" in dev_script
+    assert ".env.local" not in dev_script
+    assert "8066" not in dev_script and "8080" not in dev_script
     assert "port: 5173" in vite_config
     assert "process.env.VITE_PROXY_TARGET || 'http://127.0.0.1:8081'" in vite_config
     assert "strictPort: true" in vite_config

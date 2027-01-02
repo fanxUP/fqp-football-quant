@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { Summary } from './FixtureReport';
 
@@ -12,8 +12,28 @@ it('shows only the current summary and leaves full reports to the war room', asy
   ] });
   render(<Summary id={4308} />);
   expect(await screen.findByText('综合倾向 主胜')).toBeVisible();
-  expect(fetchReport).toHaveBeenCalledWith('official', 4308);
+  expect(fetchReport).toHaveBeenCalledWith('official', 4308, { revision: undefined });
   expect(screen.queryByText('赛后原文')).toBeNull();
   expect(screen.queryByText('原始意见')).toBeNull();
   expect(screen.queryByRole('combobox')).toBeNull();
+});
+
+it('keeps the displayed version on unchanged polls and updates on replacement', async () => {
+  vi.useFakeTimers();
+  try {
+    fetchReport.mockReset().mockResolvedValueOnce({ revision: 'a', pages: [{ markdown: '**综合倾向 平局**' }] })
+      .mockResolvedValueOnce({ revision: 'a', unchanged: true, pages: [] })
+      .mockResolvedValueOnce({ revision: 'b', pages: [{ markdown: '**综合倾向 客胜**' }] });
+    await act(async () => { render(<Summary id={7} />); });
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(180000);
+    });
+    expect(fetchReport).toHaveBeenCalledTimes(2);
+    expect(fetchReport).toHaveBeenLastCalledWith('official', 7, { revision: 'a' });
+    expect(screen.getByText('综合倾向 平局')).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(180000); });
+    expect(screen.getByText('综合倾向 客胜')).toBeVisible();
+  } finally { vi.useRealTimers(); }
 });

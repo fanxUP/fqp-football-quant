@@ -1,3 +1,4 @@
+import { recentRead } from '../shared/recentRead';
 import FeatureRanks from './models/FeatureRanks';
 import { ShapExplainTab } from './models/MatchFactors';
 export { ShapExplainTab };
@@ -130,11 +131,12 @@ export function FeatureImportanceTab() {
   const [error, setError] = useState<string | null>(null);
   const requestId = useRef(0);
 
+  const [read] = useState(() => recentRead<Awaited<ReturnType<typeof api.analysis.featureImportance>>>(2));
   const fetchData = useCallback((m: 'permutation' | 'gain') => {
     const current = ++requestId.current;
     setLoading(true);
     setError(null);
-    api.analysis.featureImportance({ method: m, top_n: 20 })
+    read(m, () => api.analysis.featureImportance({ method: m, top_n: 20 }), result => result?.status === 'ok' && Array.isArray(result.rankings))
       .then((result) => {
         if (current !== requestId.current) return;
         if (result.status !== 'ok') {
@@ -155,7 +157,7 @@ export function FeatureImportanceTab() {
       .finally(() => {
         if (current === requestId.current) setLoading(false);
       });
-  }, []);
+  }, [read]);
 
   useEffect(() => {
     fetchData(method);

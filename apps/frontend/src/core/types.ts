@@ -84,9 +84,10 @@ export interface TodayMatch {
 }
 
 export interface MatchCatalogQuery {
+  revision?: string;
   limit?: number;
   offset?: number;
-  scope?: 'current' | 'history';
+  scope?: 'current' | 'history' | 'day';
   date_from?: string;
   date_to?: string;
   q?: string;
@@ -98,11 +99,12 @@ export interface MatchCatalogQuery {
 }
 
 export interface MatchCatalogPage {
+  revision?: string;
   matches: TodayMatch[];
   total: number;
   offset: number;
   limit: number;
-  scope: 'current' | 'history';
+  scope: 'current' | 'history' | 'day';
   leagues: string[];
   statuses: string[];
   selected_in_scope: boolean;
@@ -446,6 +448,13 @@ export interface MatchDetail {
 type MatchDetailIdentity = Pick<MatchDetail, 'match' | 'teams' | 'scores'>;
 export interface MatchDetailSections {
   core: MatchDetailIdentity & Pick<MatchDetail, 'feature_snapshot' | 'predictions'>;
+  room: MatchDetailIdentity & Pick<MatchDetail, 'form'> & {
+    h2h: Omit<MatchDetailH2H, 'analysis'> & {
+      analysis?: ({ cutoff: string } & ({ verified: false } | {
+        verified: true; home: LeagueSide; away: LeagueSide; meetings: LeagueRecord;
+      })) | null;
+    };
+  };
   overview: MatchDetailIdentity & Pick<MatchDetail, 'h2h' | 'form'>;
   data: MatchDetailIdentity & Pick<MatchDetail, 'lineups' | 'standings'>;
   injuries: MatchDetailIdentity & Pick<MatchDetail, 'injuries' | 'availability_scope' | 'availability_limit_per_team'>;
@@ -1727,7 +1736,7 @@ export interface DetailProgress {
   live?: { source: string; at: string; status: string; teams: number; window: number }[];
   statsPending?: { mid: string; title: string; partial?: string[] }[];
   feeds?: { name: string; at: string; changed: number | null; error: string | null; failed: number; complete: boolean }[];
-  bulk: number; reported: number; minuteSources?: Record<string, number>; pages: number; used: number | null; budget: number;
+  bulk: number; reported: number; minuteSources?: Record<string, number>; pages: number;
   gaps?: {mid:string;title:string;errors:string[]}[];
   incomplete: boolean; issues: {mid:string;title:string;errors:string[]}[];
 }

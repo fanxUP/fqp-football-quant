@@ -2,15 +2,15 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from scripts.fixture_daily import ALIASES, CLUBS, assess, fact
+from scripts.fixture_daily import assess, fact
 from scripts.football_fixture_result_facts import validate_result_fact
 
 
 def sample():
     start = datetime(2026, 12, 26, 15, tzinfo=UTC)
     t = dict(fixture_id=123, event="17", home=1, away=2, league="eng.4", kickoff=start)
-    a, b = list(CLUBS)[:2]
-    teams = {ALIASES.get(CLUBS[k], CLUBS[k]): i for i, k in enumerate([a, b], 1)}
+    a, b = "123", "456"
+    teams = {a: 1, b: 2}
     status = dict(type=dict(state="post", name="STATUS_FULL_TIME", completed=True), period=2)
     c = dict(
         date=start.isoformat(),

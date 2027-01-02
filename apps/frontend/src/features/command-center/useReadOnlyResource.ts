@@ -3,7 +3,7 @@ import useBackgroundRefresh from '../../shared/hooks/useBackgroundRefresh';
 export interface ReadOnlyResource<T> { data: T | null; error: string | null; loading: boolean; refreshing?: boolean; receivedAt: number | null }
 
 /** One polling owner per resource. Consumers retain evidence from the last successful GET. */
-export default function useReadOnlyResource<T>(fetcher: () => Promise<T>, interval = 30_000, polling = true, resourceKey = '') {
+export default function useReadOnlyResource<T>(fetcher: (manual: boolean) => Promise<T>, interval = 30_000, polling = true, resourceKey = '') {
   const [state, setState] = useState<ReadOnlyResource<T>>({ data: null, error: null, loading: true, receivedAt: null });
   const mounted = useRef(false);
   const initializedKey = useRef<string | null>(null);
@@ -20,7 +20,7 @@ export default function useReadOnlyResource<T>(fetcher: () => Promise<T>, interv
     pending.current = attempt;
     if (manual) setState(previous => ({ ...previous, refreshing: true }));
     try {
-      const data = await fetchRef.current();
+      const data = await fetchRef.current(manual);
       if (mounted.current && generation.current === version) {
         failureCount.current = 0; nextAttempt.current = 0;
         setState({ data, error: null, loading: false, receivedAt: Date.now() });
@@ -49,6 +49,6 @@ export default function useReadOnlyResource<T>(fetcher: () => Promise<T>, interv
     if (polling && !wasPolling.current) void refresh();
     wasPolling.current = polling;
   }, [polling, refresh]);
-  useBackgroundRefresh(() => { if (polling) return refresh(); }, interval);
+  useBackgroundRefresh(() => refresh(), interval, polling);
   return { ...state, refresh: () => refresh(true) };
 }

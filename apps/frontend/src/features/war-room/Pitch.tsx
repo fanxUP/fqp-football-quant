@@ -42,8 +42,26 @@ export function rowsFor(s:Sheet) {
 }
 function depth(p:Player) { return p.position?.startsWith('DM') ? -1 : p.position?.startsWith('AM') ? 1 : 0; }
 
-export function Portrait({id, badge=false}:{id?:string; badge?:boolean}) {
+export function Portrait({id, badge=false, localSrc, providerSrc}:{
+  id?:string; badge?:boolean; localSrc?:string; providerSrc?:string;
+}) {
   const [failed,setFailed] = useState('');
+  const [localFailed,setLocalFailed] = useState(false);
+  const [providerFailed,setProviderFailed] = useState(false);
+  if (localSrc && !localFailed) return <img alt="" referrerPolicy="no-referrer"
+    src={localSrc} onError={()=>setLocalFailed(true)}/>;
+  let safeProviderSrc: string | undefined;
+  if (providerSrc && !providerFailed) {
+    try {
+      const url = new URL(providerSrc);
+      if (url.origin === 'https://a.espncdn.com'
+          && url.pathname.startsWith('/i/headshots/soccer/players/')
+          && /\.(png|jpe?g|webp)$/i.test(url.pathname)
+          && !url.username && !url.password && !url.hash) safeProviderSrc=url.href;
+    } catch { /* Ignore malformed or non-ESPN image URLs. */ }
+  }
+  if (safeProviderSrc) return <img alt="" referrerPolicy="no-referrer"
+    src={safeProviderSrc} onError={()=>setProviderFailed(true)}/>;
   if (id && /^\d+$/.test(id) && failed!==id) return <img alt="" referrerPolicy="no-referrer"
     src={badge ? 'https://a.espncdn.com/i/teamlogos/soccer/500/'+id+'.png'
       : 'https://resources.premierleague.com/premierleague/photos/players/110x140/p'+id+'.png'}
@@ -82,13 +100,13 @@ export default function Pitch({sheets,post}:{sheets:Pair<Sheet>;post:boolean}) {
             style={{left:(home?x:100-x)+'%',top:(home?y:100-y)+'%'}}
             title={p.name} aria-label={p.name+' '+(p.position||'')} aria-pressed={player===p}
             onClick={()=>select({p,side,bench:false})}>
-            <span><Portrait id={p.photo}/></span><b>{p.number ? p.number+' ':''}{p.name.split(' ').pop()}</b>
+            <span><Portrait id={p.photo} localSrc={p.photo_url} providerSrc={p.provider_photo_url}/></span><b>{p.number ? p.number+' ':''}{p.name.split(' ').pop()}</b>
           </button>;
         }));
       })}
     </div>
     <p className="wr-pitch-caption">{post?'赛后 ESPN 名单，仅用于复盘':'最新收录名单，与预测版本独立'}。球员按位置分组示意，位置不是实测坐标。</p>
-    {player && <div className={'wr-focus '+focus.side}><span><Portrait id={player.photo}/></span>
+    {player && <div className={'wr-focus '+focus.side}><span><Portrait id={player.photo} localSrc={player.photo_url} providerSrc={player.provider_photo_url}/></span>
       <div><strong>{player.number && '#'+player.number+' '}{player.name}</strong><br/>
       {focus.side==='home'?'主队':'客队'} · {focus.bench?'替补':status(sheets[focus.side],post)} · {player.position||'位置未知'}
       {player.slot && ' · 来源阵位 '+player.slot}</div>

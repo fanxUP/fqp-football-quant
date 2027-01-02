@@ -5,7 +5,7 @@ import Card from '../../shared/components/Card';
 import ErrorState from '../../shared/components/ErrorState';
 import './MatchFactors.css';
 
-export function ShapExplainTab({ initialMatchId }: { initialMatchId?: number | null }) {
+export function ShapExplainTab({ initialMatchId, fixed }: { fixed?: boolean; initialMatchId?: number | null }) {
   const [input, setInput] = useState(String(initialMatchId ?? ''));
   const [query, setQuery] = useState({ id: initialMatchId });
   const [result, setResult] = useState<ShapExplanation>();
@@ -29,7 +29,7 @@ export function ShapExplainTab({ initialMatchId }: { initialMatchId?: number | n
   return <div className="match-factors">
     <Card title="哪些资料影响了胜平负判断？">
       <p>独立的解释模型用这场比赛开赛前最后一份可用资料重新计算胜平负。结果可能与当时的推荐不同，无法还原当时的推荐依据。</p>
-      <p>从 <a href="#/matches">比赛列表</a> 打开比赛详情，点击“查看胜平负影响因素”即可带入比赛。</p>
+      {!fixed && <><p>从 <a href="#/matches">比赛列表</a> 打开比赛详情，点击“查看胜平负影响因素”即可带入比赛。</p>
       <form onSubmit={event => {
         event.preventDefault();
         if (Number.isSafeInteger(Number(input)) && Number(input) > 0) setQuery({ id: Number(input) });
@@ -37,9 +37,9 @@ export function ShapExplainTab({ initialMatchId }: { initialMatchId?: number | n
         <label>比赛编号 <input type="text" required pattern="[1-9][0-9]{0,14}" inputMode="numeric" value={input}
           onChange={event => setInput(event.target.value)} /></label>
         <button className="fqp-btn fqp-btn-primary">查看分析</button>
-      </form>
+      </form></>}
     </Card>
-    {error ? <ErrorState message={error} onRetry={() => setQuery({ ...query })} />
+    {fixed && error.startsWith('训练数据不足') ? <p role="status">暂无影响因素解释。{error}</p> : error ? <ErrorState message={error} onRetry={() => setQuery({ ...query })} />
       : result ? <FactorResult data={result} /> : query.id ? <p aria-live="polite">正在读取比赛分析…</p> : null}
   </div>;
 }

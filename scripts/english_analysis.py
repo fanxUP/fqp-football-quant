@@ -17,20 +17,33 @@ ROOT = Path(__file__).resolve().parents[1]
 DB = ROOT / "data/sources/titan007/titan007.db"
 
 
-def fixtures(cur):
-    cur.execute(f"""
+def fixtures(cur, *, include_odds=True, room=None):
+    source = f"({ENGLISH_FIXTURES})"
+    prefix = scope = ""
+    if room:
+        # Rank needs every team in the target batch. Other seasons only need the pair.
+        prefix = f"WITH league AS ({ENGLISH_FIXTURES})"
+        source = "league"
+        scope = """WHERE e.batch_id IN (SELECT batch_id FROM league WHERE official_id=%(match)s)
+             OR e.home IN %(teams)s OR e.away IN %(teams)s"""
+    cur.execute(
+        f"""
+    {prefix}
     SELECT e.*, f.round_id,
       coalesce((h.source_metadata->>'home_half')::int,r.half_home_goals) hh,
       coalesce((h.source_metadata->>'away_half')::int,r.half_away_goals) ah,
       m.kickoff_time official_start
-    FROM ({ENGLISH_FIXTURES}) e
+    FROM {source} e
     JOIN league_reference_fixtures f ON f.batch_id=e.batch_id AND f.source_match_id=e.titan
     JOIN league_reference_batches b ON b.id=e.batch_id
     JOIN football_history_matches h ON h.batch_id=(b.raw_payload->>'history_batch')::bigint
       AND h.source_match_id=e.titan::bigint
     LEFT JOIN official_matches m ON m.id=e.official_id
     LEFT JOIN official_results r ON r.match_id=m.id AND r.result_status IN ('confirmed','final')
-    ORDER BY e.start DESC,e.titan DESC""")
+    {scope}
+    ORDER BY e.start DESC,e.titan DESC""",
+        room,
+    )
     keys = [d[0] for d in cur.description]
     reviews = timing_reviews()
     rows = []
@@ -42,6 +55,8 @@ def fixtures(cur):
         x["early"] = min(times)
         x["end"] = max(times) + timedelta(hours=3)
         rows.append(x)
+    if not include_odds:
+        return rows
     by_id = {x["official_id"]: x for x in rows if x["official_id"]}
     cur.execute(
         """
@@ -127,7 +142,7 @@ def record(rows, team):
     )
 
 
-def analyze(rows, target, as_of, path=DB):
+def analyze(rows, target, as_of, path=DB, *, form_only=False):
     cutoff = min(as_of, target["early"])
     data = {k: target[k] for k in ("fixture_id", "titan", "official_id", "home_name", "away_name")}
     data.update(cutoff=cutoff.isoformat(), verified=target["timing_verified"])
@@ -186,6 +201,8 @@ def analyze(rows, target, as_of, path=DB):
             last14=sum(target["early"] - x["start"] <= timedelta(days=14) for x in games),
             windowComplete=cutoff == target["early"],
         )
+    if form_only:
+        return data
     try:
         data["markets"] = markets(target["titan"], target["kickoff"], cutoff, path)
     except sqlite3.Error:
@@ -210,15 +227,19 @@ def analyze(rows, target, as_of, path=DB):
     return data
 
 
-def with_cross_results(cur, base):
-    cur.execute(CROSS_FIXTURES)
+def with_cross_results(cur, base, *, teams=None):
+    params = {"teams": teams} if teams else None
+    where = " WHERE c.home IN %(teams)s OR c.away IN %(teams)s" if teams else ""
+    cur.execute(CROSS_FIXTURES + where, params)
     keys = [d[0] for d in cur.description]
     rows = list(base)
     for row in cur.fetchall():
         x = dict(zip(keys, row, strict=True))
         x.update(end=x["start"] + timedelta(hours=3), early=x["kickoff"], round_id=None)
         rows.append(x)
-    cur.execute("""
+    schedule_filter = " AND (h.team_id IN %(teams)s OR a.team_id IN %(teams)s)" if teams else ""
+    cur.execute(
+        f"""
         SELECT s.titan,s.kickoff,h.team_id,a.team_id
         FROM football_cross_schedule s
         LEFT JOIN football_team_source_links h ON h.source_name='titan007'
@@ -227,7 +248,10 @@ def with_cross_results(cur, base):
            AND a.id_system='league_team' AND a.source_team_id=s.away_source
         WHERE NOT EXISTS (SELECT FROM football_fixture_source_links l
             WHERE l.source_name='titan007' AND l.id_system='matchId' AND l.source_match_id=s.titan)
-    """)
+        {schedule_filter}
+    """,
+        params,
+    )
     for mid, start, home, away in cur.fetchall():
         rows.append(
             dict(
@@ -245,14 +269,17 @@ def with_cross_results(cur, base):
     return sorted(rows, key=lambda x: (x["start"], x["titan"]), reverse=True)
 
 
-def overview(cur, match_id, before):
-    rows = fixtures(cur)
+def overview(cur, match_id, before, *, form_only=False):
+    rows = fixtures(cur, include_odds=not form_only)
     target = next((x for x in rows if x["official_id"] == match_id), None)
-    from scripts.detail_evidence import enrich
 
     if not target:
         return None
     history = with_cross_results(cur, rows)
+    if form_only:
+        return analyze(history, target, before, form_only=True)
+    from scripts.detail_evidence import enrich
+
     result = analyze(history, target, before)
     enrich(cur, result, history, target)
     return result

@@ -1,3 +1,4 @@
+import RoomLink from '../../features/war-room/RoomLink';
 import LeagueEvidence from './LeagueEvidence';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
@@ -19,6 +20,7 @@ import TeamLogo from './TeamLogo';
 import { formatRosterTime } from '../../features/tactics/RosterEvidencePanel';
 
 interface MatchDetailDrawerProps {
+  compact?: boolean;
   matchId: number | null;
   onClose: () => void;
 }
@@ -181,7 +183,7 @@ function DeferredDetail({ core, section, active, render }: {
 
 // ── Main component ─────────────────────────────────────
 
-function MatchDetailQuery({ matchId, onClose }: { matchId: number; onClose: () => void }) {
+function MatchDetailQuery({ matchId, onClose, compact }: { compact?: boolean; matchId: number; onClose: () => void }) {
   const core = useManualEvidence(async () => {
     const data = await api.matches.detailSection(matchId, 'core');
     if (!data?.match || data.match.id !== matchId || !data.teams?.home || !data.teams?.away || !('predictions' in data) || !('feature_snapshot' in data)) throw new Error('比赛基础信息与所选比赛不一致或格式不正确');
@@ -189,8 +191,8 @@ function MatchDetailQuery({ matchId, onClose }: { matchId: number; onClose: () =
   });
   const data = core.data;
   const loading = core.loading && core.data === null;
-  const [activeTab, setActiveTab] = useState<TabKey>('overview');
-  const [visited, setVisited] = useState<TabKey[]>(['overview']);
+  const [activeTab, setActiveTab] = useState<TabKey | null>(compact ? null : 'overview');
+  const [visited, setVisited] = useState<TabKey[]>(compact ? [] : ['overview']);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [closing, setClosing] = useState(false);
@@ -758,7 +760,7 @@ function MatchDetailQuery({ matchId, onClose }: { matchId: number; onClose: () =
               </Section>
             )}
 
-            <p><a href={`#/matches/${d.match.id}`} onClick={onClose}>查看阵容、伤停与历史参考资料</a></p>
+            <p><a href={`#/war-room/${d.match.id}`} onClick={onClose}>查看阵容、伤停与历史参考资料</a></p>
             {/* Lineups */}
             {(d.lineups.home || d.lineups.away) && (
               <Section title="阵容" icon="👥" delay={120}>
@@ -840,7 +842,7 @@ function MatchDetailQuery({ matchId, onClose }: { matchId: number; onClose: () =
         return (
           <div key="injuries" style={{ animation: 'tabEnter 0.2s ease-out both' }}>
             <p>球队最新情报不代表历史比赛赛前伤停；空列表不代表全员健康。</p>
-            <a href={`#/matches/${d.match.id}`} onClick={onClose}>查看阵容与伤停来源证据</a>
+            <a href={`#/war-room/${d.match.id}`} onClick={onClose}>查看阵容与伤停来源证据</a>
             {d.injuries.length > 0 ? (
               <Section title="伤停一览" icon="🏥" delay={50}>
                 {renderInjuries(d.injuries)}
@@ -973,6 +975,7 @@ function MatchDetailQuery({ matchId, onClose }: { matchId: number; onClose: () =
           {d && (
             <>
               {renderScoreboard()}
+              <RoomLink official={matchId} className="fqp-btn fqp-btn-primary" />
               {renderTabs()}
               {visited.map(tab => <div key={`${detailIdentity(d)}:${tab}`} hidden={activeTab !== tab}>
                 {tab === 'odds' ? renderTabContent(d, tab) : <DeferredDetail core={d} section={tab} active={activeTab === tab} render={value => renderTabContent(value, tab)} />}
@@ -1001,6 +1004,6 @@ function MatchDetailQuery({ matchId, onClose }: { matchId: number; onClose: () =
   );
 }
 
-export default function MatchDetailDrawer({ matchId, onClose }: MatchDetailDrawerProps) {
-  return matchId === null ? null : createPortal(<MatchDetailQuery key={matchId} matchId={matchId} onClose={onClose} />, document.body);
+export default function MatchDetailDrawer({ matchId, onClose, compact }: MatchDetailDrawerProps) {
+  return matchId === null ? null : createPortal(<MatchDetailQuery compact={compact} key={matchId} matchId={matchId} onClose={onClose} />, document.body);
 }

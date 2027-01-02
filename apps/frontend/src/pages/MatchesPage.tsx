@@ -1,6 +1,6 @@
 import RoomLink from '../features/war-room/RoomLink';
 import { kickoffValue } from '../features/command-center/activeMatches';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import PageHeader from '../shared/components/PageHeader';
 import Skeleton from '../shared/components/Skeleton';
 import TeamName from '../shared/components/TeamName';
@@ -8,7 +8,7 @@ import { matchResultStatusLabel, matchSaleStatusLabel, matchStatusLabel } from '
 import MatchEvidence from '../features/command-center/MatchEvidence';
 import useReadOnlyResource from '../features/command-center/useReadOnlyResource';
 import { formatTime } from '../features/command-center/presentation';
-import { loadActiveMatches } from '../features/command-center/activeMatches';
+import { useCatalogReader } from '../features/command-center/activeMatches';
 import type { MatchCatalogQuery } from '../core/types';
 import useMatchCenterState, { matchAnalysisHref, matchFilters } from './useMatchCenterState';
 import './MatchesPage.css';
@@ -23,8 +23,9 @@ export default function MatchesPage() {
     selected_id: selectedId ?? undefined, ...(scope === 'history' ? { date_from: historyDate, date_to: state.historyEnd || historyDate } : {}) };
   const requestKey = JSON.stringify(request);
   // Bind each response to its query; a slower earlier query must not replace it.
-  const fetchMatches = useCallback(async () => ({ ...await loadActiveMatches(JSON.parse(requestKey)), requestKey }), [requestKey]);
-  const list = useReadOnlyResource(fetchMatches, 30_000, true, requestKey);
+  const read = useCatalogReader();
+  const fetchMatches = async (manual: boolean) => ({ ...await read(request, manual), requestKey });
+  const list = useReadOnlyResource(fetchMatches, 30_000, scope === 'current', requestKey);
   const data = list.data?.requestKey === requestKey ? list.data : null;
   const matches = data?.matches;
   const leagues = [...(data?.leagues ?? [])];

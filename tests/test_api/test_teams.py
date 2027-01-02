@@ -449,6 +449,7 @@ def test_latest_lineup_uses_deterministic_snapshot_order(client):
             {"match_feature_snapshots", "canonical_prediction_rows"},
         ),
         ("overview", {"h2h", "form"}, 4, set()),
+        ("room", {"h2h", "form"}, 4, set()),
         (
             "data",
             {"lineups", "standings"},
@@ -530,7 +531,7 @@ def test_invalid_detail_section_does_not_acquire_database(client):
     db.assert_not_called()
 
 
-@pytest.mark.parametrize("section", ["core", "overview", "data", "injuries", "roster"])
+@pytest.mark.parametrize("section", ["core", "overview", "room", "data", "injuries", "roster"])
 def test_detail_sections_keep_missing_match_as_404(client, section):
     conn, cur = _roster_detail_cursor()
     cur.fetchone.side_effect = None

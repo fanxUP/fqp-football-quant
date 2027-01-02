@@ -48,7 +48,7 @@ def test_ci_database_names():
 
 
 def test_sample_in_private_instance():
-    if os.getenv("FQP_SANDBOX") != "test":
+    if os.getenv("FQP_SANDBOX") != "test" or os.getenv("FQP_UNIT_ONLY"):
         pytest.skip("Local sandbox only")
     with (
         closing(psycopg2.connect(environment("test")["DATABASE_URL"])) as conn,
@@ -61,3 +61,31 @@ def test_sample_in_private_instance():
           (SELECT count(*) FROM official_odds_snapshots WHERE raw_json->>'synthetic'='true'),
           (SELECT count(*) FROM pg_database WHERE datname IN ('fqp','fqp_dev'))""")
         assert cur.fetchone() == ("fqp_test", None, 32, 24, 16, 84, 0)
+
+
+@pytest.mark.parametrize(
+    "args", [["pytest", "test", "-q"], ["unit", "test", "tests"], ["api", "test"]]
+)
+def test_invalid_scope_before_database_start(monkeypatch, args):
+    from scripts.local import sandbox
+
+    monkeypatch.setattr("sys.argv", ["sandbox", *args])
+    monkeypatch.setattr(sandbox, "manage", lambda *_: pytest.fail("unexpected startup"))
+    with pytest.raises(SystemExit, match="2"):
+        sandbox.main()
+
+
+def test_unit_uses_no_services(monkeypatch):
+    from scripts.local import sandbox
+
+    monkeypatch.setattr("sys.argv", ["sandbox", "unit", "test", "tests/test_local/test_sandbox.py"])
+    monkeypatch.setattr(sandbox, "manage", lambda *_: pytest.fail("unexpected startup"))
+    monkeypatch.setattr(os, "chdir", lambda *_: None)
+
+    def check_exec(path, args, env):
+        assert args[2:] == ["pytest", "tests/test_local/test_sandbox.py"]
+        assert env["DATABASE_URL"] == "host=unavailable.invalid dbname=disabled"
+        assert "FQP_PINNED_HOST" not in env
+
+    monkeypatch.setattr(os, "execve", check_exec)
+    sandbox.main()

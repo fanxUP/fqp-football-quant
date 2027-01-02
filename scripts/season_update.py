@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import time
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from tempfile import NamedTemporaryFile
@@ -28,6 +29,36 @@ def save(path, data):
     with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
         tmp.write(data)
     os.replace(tmp.name, path)
+
+
+def bootstrap(client, root):
+    """Share one validated FPL observation across injury and season workers."""
+    path = root / "live-fpl.json"
+
+    def validate(raw):
+        data = json.loads(raw)
+        if (
+            not data["events"][0]["deadline_time"].startswith(SEASON[:4])
+            or len(data["teams"]) != 20
+            or len(data["elements"]) < 400
+        ):
+            raise ValueError("season")
+
+    with (root / ".bootstrap.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            stamp = path.stat().st_mtime
+            if 0 <= time.time() - stamp < 1500:
+                raw = path.read_bytes()
+                validate(raw)
+                return raw, datetime.fromtimestamp(stamp, UTC)
+        except OSError, ValueError, IndexError, KeyError, TypeError, AttributeError:
+            pass
+        raw = client.get(API + "bootstrap-static/").raise_for_status().content
+        validate(raw)
+        save(path, raw)
+        path.touch()
+        return raw, datetime.fromtimestamp(path.stat().st_mtime, UTC)
 
 
 def refresh_csv(path, data, fields):
@@ -93,6 +124,22 @@ def round_rows(week, live, fixtures, bootstrap):
     return grouped
 
 
+def needs_round(week, fixtures, missing_times):
+    from scripts.odds_capture_policy import BUSINESS_TIMEZONE
+
+    for row in fixtures:
+        if row["event"] != week or not row["finished"] or not row.get("kickoff_time"):
+            continue
+        local = (
+            datetime.fromisoformat(row["kickoff_time"])
+            .astimezone(BUSINESS_TIMEZONE)
+            .replace(tzinfo=None)
+        )
+        if any(abs((local - kickoff).total_seconds()) <= 1800 for kickoff in missing_times):
+            return True
+    return False
+
+
 def update(conn, apply, fetch):
     errors = []
 
@@ -101,37 +148,67 @@ def update(conn, apply, fetch):
         print(errors[-1])
 
     with httpx.Client(timeout=25, follow_redirects=True) as client:
+        # Historical CSVs remain available to manual importers only.
+        gaps = bulk_players.games(
+            conn,
+            required=("stats", "lineups", "appearances"),
+            include_schedules=True,
+        )
+        current = {
+            k: g
+            for k, g in gaps.items()
+            if isinstance(g.get("source_season"), str)
+            and g["source_season"][:4] == SEASON[:4]
+            and g["source_competition_id"] in ("36", "37", "英甲")
+        }
+        covered = set()
+        if current:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """select fixture_id,section from football_match_details
+                    where fixture_id=any(%s) and section in ('stats','lineups','appearances')""",
+                    ([g["fixture_id"] for g in current.values()],),
+                )
+                covered = set(cur.fetchall())
+        targets = {
+            k: g
+            for k, g in current.items()
+            if g["source_competition_id"] == "36"
+            and any(
+                (g["fixture_id"], section) not in covered for section in ("lineups", "appearances")
+            )
+        }
+        code = SEASON[2:4] + SEASON[-2:]
+        divisions = {"36": "E0", "37": "E1", "英甲": "E2"}
+        needed = {
+            code + divisions[g["source_competition_id"]]
+            for g in current.values()
+            if (g["fixture_id"], "stats") not in covered
+        }
         if fetch:
             for name, url, fields in sources():
-                if name.startswith("2627") or name == SEASON:
+                if name in needed or (name == SEASON and targets):
                     try:
                         refresh_csv(ROOT / name, client.get(url).raise_for_status().content, fields)
                     except (httpx.HTTPError, ValueError, KeyError, TypeError) as e:
                         fail(name, e)
-        bulk_stats.run(conn, apply)
-        bulk_players.run(conn, apply)
+        if needed:
+            bulk_stats.run(conn, apply, targets=current, files=needed)
+        if targets:
+            bulk_players.run(conn, apply, season=SEASON, targets=targets, covered=covered)
 
         def read(key, name, refresh):
             path = ROOT / name
             if fetch and (refresh or not path.exists()):
+                if key == "bootstrap-static":
+                    raw, observed = bootstrap(client, ROOT)
+                    save(ROOT / observed.strftime("availability-%Y%m%dT%H%M%SZ.json"), raw)
+                    save(path, raw)
+                    return raw
                 raw = client.get(API + key + "/").raise_for_status().content
                 obj = json.loads(raw)
                 if not obj:
                     raise ValueError("empty")
-                if key == "bootstrap-static":
-                    if (
-                        not obj["events"][0]["deadline_time"].startswith(SEASON[:4])
-                        or len(obj["teams"]) != 20
-                        or len(obj["elements"]) < 400
-                    ):
-                        raise ValueError("season")
-                    save(
-                        ROOT
-                        / (
-                            "availability-" + datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + ".json"
-                        ),
-                        raw,
-                    )
                 if key == "fixtures" and (
                     len(obj) < 300 or not obj[0]["kickoff_time"].startswith(SEASON[:4])
                 ):
@@ -146,13 +223,16 @@ def update(conn, apply, fetch):
             raise ValueError("season")
         f = json.loads(read("fixtures", "fixtures.json", True))
         weeks = [e["id"] for e in b["events"] if e["finished"] and e.get("data_checked")]
-        targets = bulk_players.games(conn)
-        with conn.cursor() as cur:
-            cur.execute(
-                "select fixture_id,section from football_match_details where section in ('lineups','appearances')"
+        missing_times = {
+            g["kickoff"]
+            for g in targets.values()
+            if any(
+                (g["fixture_id"], section) not in covered for section in ("lineups", "appearances")
             )
-            covered = set(cur.fetchall())
+        }
         for w in weeks:
+            if not missing_times or not needs_round(w, f, missing_times):
+                continue
             try:
                 key = f"event/{w}/live"
                 raw = read(key, f"event_{w}_live.json", w in weeks[-2:])
@@ -169,7 +249,8 @@ def update(conn, apply, fetch):
                 )
             except (httpx.HTTPError, OSError, KeyError, TypeError, ValueError) as e:
                 fail(w, e)
-        scoreboard_details.run(conn, apply)
+        if gaps:
+            scoreboard_details.run(conn, apply, targets=gaps)
         if apply:
             save(
                 ROOT / "last-update.json",

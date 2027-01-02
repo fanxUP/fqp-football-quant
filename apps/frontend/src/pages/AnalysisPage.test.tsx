@@ -143,6 +143,9 @@ describe('解释模型工件读取', () => {
     expect(await screen.findByText('180')).toBeInTheDocument();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
     expect(mocks.importance).toHaveBeenLastCalledWith({ method: 'gain', top_n: 20 });
+    fireEvent.click(screen.getByRole('button', { name: '排列重要性' }));
+    expect(await screen.findByText('150')).toBeInTheDocument();
+    expect(mocks.importance).toHaveBeenCalledTimes(2);
   });
 
   it('切换方法后，较慢的旧请求不能覆盖新排名和模型信息', async () => {

@@ -89,7 +89,9 @@ def store_match_sale_stop_time(conn: Any, match_id: int, match: dict) -> int:
         return max(0, int(cur.rowcount))
 
 
-def store_matches(conn: Any, matches: list[dict], *, commit: bool = True) -> dict[str, Any]:
+def store_matches(
+    conn: Any, matches: list[dict], *, commit: bool = True, current_list: bool = False
+) -> dict[str, Any]:
     """Insert or update matches in official_matches.
 
     Each match dict must have:
@@ -137,6 +139,17 @@ def store_matches(conn: Any, matches: list[dict], *, commit: bool = True) -> dic
             business_date = (
                 raw_date if isinstance(raw_date, date) else date.fromisoformat(str(raw_date))
             )
+            if (
+                current_list
+                and match.get("kickoff_time")
+                and match.get("raw_json", {}).get("matchId")
+            ):
+                kickoff = datetime.fromisoformat(str(match["kickoff_time"]))
+                if kickoff.tzinfo is None:
+                    kickoff = kickoff.replace(tzinfo=OFFICIAL_TIMEZONE)
+                if kickoff > datetime.now(OFFICIAL_TIMEZONE):
+                    season_valid.append(match)
+                    continue
             if not allows_business_date(
                 season_targets, str(match.get("league_name") or ""), business_date
             ):

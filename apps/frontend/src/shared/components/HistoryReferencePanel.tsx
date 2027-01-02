@@ -60,10 +60,14 @@ function FixtureSeason({ season }: { season: FixtureSeasonReference | null | und
   </section>;
 }
 
-function HistoryRows({ matchId, domain, offset, batchRef, onPage }: {
-  matchId: number; domain: HistoryDomain; offset: number;
+type Pages = Map<string, { data: HistoryReference; receivedAt: number }>;
+
+function HistoryRows({ pages, matchId, domain, offset, batchRef, onPage }: {
+  pages: Pages; matchId: number; domain: HistoryDomain; offset: number;
   batchRef: { current: number | undefined }; onPage: (offset: number) => void;
 }) {
+  const key = [matchId, domain, offset].join(':');
+  const cached = pages.get(key);
   const resource = useManualEvidence(async () => {
     const expectedBatch = batchRef.current;
     const data = await api.matches.historyReference(matchId, { domain, batch_id: expectedBatch, limit: PAGE_SIZE, offset });
@@ -80,9 +84,17 @@ function HistoryRows({ matchId, domain, offset, batchRef, onPage }: {
     }
     if (!validSeason(data.fixture_season)) throw new Error('历史参考与所选比赛、批次或分页不一致');
     return data;
-  });
+  }, cached?.data.batch?.id === batchRef.current ? cached : undefined);
   // Pin the committed batch before a refresh or tab switch can use it.
-  useLayoutEffect(() => { if (resource.data?.batch) batchRef.current = resource.data.batch.id; }, [resource.data, batchRef]);
+  useLayoutEffect(() => {
+    const { data, receivedAt } = resource;
+    if (!data?.batch || receivedAt === null) return;
+    batchRef.current = data.batch.id;
+    if (data.status !== 'available') return;
+    pages.delete(key);
+    pages.set(key, { data, receivedAt });
+    if (pages.size > 8) pages.delete(pages.keys().next().value!);
+  }, [resource.data, resource.receivedAt, batchRef, pages, key]);
   const data = resource.data;
   function rowContent(row: HistoryReference['rows'][number]) {
     const v = row.value;
@@ -134,13 +146,14 @@ function HistoryRows({ matchId, domain, offset, batchRef, onPage }: {
 function HistoryQuery({ matchId }: { matchId: number }) {
   const [domain, setDomain] = useState<HistoryDomain>('match_stats');
   const [offset, setOffset] = useState(0);
+  const [pages] = useState<Pages>(() => new Map());
   const batchRef = useRef<number | undefined>(undefined);
   return <Card>
     <h2>历史参考资料</h2>
     <p>历史回填仅供核对与研究。赔率时间可包含推定年份；可读走势不证明当时已经公布或属于赛前盘。</p>
     <div className="be-actions" aria-label="历史资料分类">{DOMAINS.map(item => <button type="button" key={item.key} aria-pressed={domain === item.key} onClick={() => { setDomain(item.key); setOffset(0); }}>{item.label}</button>)}</div>
     <p className="be-note">{DOMAINS.find(item => item.key === domain)?.note}</p>
-    <HistoryRows key={`${domain}:${offset}`} matchId={matchId} domain={domain} offset={offset} batchRef={batchRef} onPage={setOffset} />
+    <HistoryRows pages={pages} key={`${domain}:${offset}`} matchId={matchId} domain={domain} offset={offset} batchRef={batchRef} onPage={setOffset} />
   </Card>;
 }
 

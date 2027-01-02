@@ -4,7 +4,7 @@ import { modelNameLabel, playTypeLabel } from '../shared/constants';
 
 type Groups = Awaited<ReturnType<typeof api.betting.recommendationQuality>>['groups'];
 
-export default function RecommendationQuality({ date }: { date: string }) {
+export default function RecommendationQuality({ date, load }: { date: string; load: (day: string) => ReturnType<typeof api.betting.recommendationQuality> }) {
   const [groups, setGroups] = useState<Groups | null>(null);
   const [play, setPlay] = useState('');
   const [failed, setFailed] = useState(false);
@@ -13,14 +13,14 @@ export default function RecommendationQuality({ date }: { date: string }) {
   useEffect(() => {
     let active = true;
     setFailed(false);
-    api.betting.recommendationQuality(date || undefined)
+    load(date)
       .then(data => {
         if (!Array.isArray(data.groups)) throw new Error('Missing quality groups');
         if (active) setGroups(data.groups);
       })
       .catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [date, retry]);
+  }, [date, retry, load]);
 
   const plays = [...new Set(groups?.map(group => group.playType))];
   return (

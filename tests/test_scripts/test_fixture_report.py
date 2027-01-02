@@ -215,3 +215,86 @@ def test_early_without_quote_then_priced_and_upgraded(tmp_path, monkeypatch):
     data["early"]["home"] = 999
     with pytest.raises(ValueError, match="forecast conflict"):
         publish(19)
+
+
+def test_delta_archive(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    from unittest.mock import MagicMock
+
+    from scripts import fixture_archive as archive
+
+    db = MagicMock()
+    data = sample()
+    data["early"]["event"] = "42"
+    data["comparison"]["latest"]["decision"].update(pick="0", cutoff=data["early"]["cutoff"])
+    data["comparison"]["latest"]["market"] = None
+    at = datetime(2026, 12, 30, 17)
+    monkeypatch.setattr(archive, "now", lambda: at)
+    run = MagicMock(return_value=data)
+    monkeypatch.setattr(archive, "run", run)
+    monkeypatch.setattr(archive, "header", lambda *_: ("", {}))
+
+    def tick(stamp="a", ids=(1,), daily=()):
+        run.reset_mock()
+        assert archive.cycle(db, tmp_path, ids, revisions={1: stamp}, daily=daily) == []
+        return run.call_count
+
+    assert tick() == 1
+    report = tmp_path / "fixture-1.json"
+    original = archive.signature(report)
+    assert original and tick() == 1 and archive.signature(report) == original
+    at += timedelta(days=1)
+    assert tick() == 1 and tick() == 0
+    assert tick(daily={1}) == 1
+    at += timedelta(hours=1)
+    assert tick() == 1
+    report.unlink()
+    assert tick() == 1 and report.exists()
+    data["review"] = dict(status="matched", actual="0", score=[0, 1])
+    assert tick("b", ()) == 1
+    evaluation = tmp_path / "evaluation.json"
+    metrics = archive.evaluate(tmp_path)
+    assert metrics["matches"] == 1
+    assert archive.read(evaluation).items() >= metrics.items()
+    initial = archive.signature(evaluation)
+    reader = MagicMock(wraps=archive.read)
+    monkeypatch.setattr(archive, "read", reader)
+    assert tick("b", ()) == 0 and archive.signature(evaluation) == initial
+    assert all(call.args[0].name != "review.json" for call in reader.call_args_list)
+    (tmp_path / ".grades-v1.json").write_text("{")
+    assert tick("b", ()) == 0
+    assert archive.read(evaluation).items() >= metrics.items()
+    data["review"]["score"] = [0, 2]
+    for _ in range(2):
+        assert archive.cycle(db, tmp_path, (), revisions={1: "c"}) == [[1, "ValueError"]]
+    assert archive.read(tmp_path / "live/1/review.json")["score"] == [0, 1]
+
+
+def test_daily_unchanged_then_changed(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    from unittest.mock import MagicMock
+
+    from scripts import fixture_archive as archive
+
+    at = datetime(2026, 12, 30, 17)
+    monkeypatch.setattr(archive, "now", lambda: at)
+    data = sample()
+    data["comparison"]["early"]["context"]["official_id"] = 9
+    run = MagicMock(return_value=data)
+    monkeypatch.setattr(archive, "run", run)
+    monkeypatch.setattr(archive, "header", lambda *_: ("", {}))
+    inputs = [9, (at + timedelta(hours=3)).isoformat(), "a", True, None]
+    monkeypatch.setattr(archive, "daily_inputs", lambda *_: {1: inputs})
+
+    def tick():
+        run.reset_mock()
+        assert archive.cycle(MagicMock(), tmp_path, {1}, revisions={}, daily={1}) == []
+        return run.call_count
+
+    assert tick() == 1 and tick() == 0
+    inputs[2] = "b"
+    assert tick() == 1 and tick() == 0
+    (tmp_path / "official-9.json").unlink()
+    assert tick() == 1
+    at += timedelta(minutes=166)
+    assert tick() == 1

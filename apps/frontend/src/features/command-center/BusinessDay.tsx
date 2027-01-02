@@ -1,38 +1,35 @@
 import RoomLink from '../war-room/RoomLink';
-import { useState } from 'react';
-import { api } from '../../core/apiClient';
-import type { TodayMatch } from '../../core/types';
+import { useEffect, useRef, useState } from 'react';
+import type { TodayMatch, SportterySalesWindow } from '../../core/types';
 import { matchSaleStatusLabel, matchStatusLabel } from '../../shared/constants';
-import { kickoffValue, loadActiveMatches } from './activeMatches';
+import { kickoffValue, loadActiveMatches, useCatalogReader } from './activeMatches';
 import DailyGuide from '../../pages/DailyGuide';
 import { Summary } from './FixtureReport';
 import { formatTime } from './presentation';
 import useReadOnlyResource from './useReadOnlyResource';
 
-export async function dailyMatches(day: string) {
+export async function dailyMatches(day: string, read: ReturnType<typeof useCatalogReader> = params => loadActiveMatches(params), manual = false) {
   const rows = new Map<number, TodayMatch>();
-  // Read current first so a match settling between requests moves into history.
-  for (const scope of ['current', 'history'] as const) {
-    let offset = 0;
-    do {
-      const page = await loadActiveMatches({ scope, offset, ...(scope === 'history' ? { date_from: day, date_to: day } : {}) });
-      for (const match of page.matches) {
-        if (match.business_date === day) rows.set(match.match_id, match);
-      }
-      offset += page.matches.length;
-      if (offset >= page.total) break;
-      if (!page.matches.length || page.offset + page.matches.length !== offset) throw Error('赛事分页已变化，请刷新');
-    } while (true);
-  }
+  let offset = 0;
+  do {
+    const page = await read({ scope: 'day', offset, date_from: day, date_to: day }, manual);
+    if (page.scope !== 'day' || page.offset !== offset) throw Error('赛事分页已变化，请刷新');
+    for (const match of page.matches) {
+      if (match.business_date !== day) throw Error('比赛业务日不符');
+      rows.set(match.match_id, match);
+    }
+    offset += page.matches.length;
+    if (offset >= page.total) break;
+    if (!page.matches.length) throw Error('赛事分页已变化，请刷新');
+  } while (true);
   return [...rows.values()].sort((a,b) => (a.match_num_str || '').localeCompare(b.match_num_str || ''));
 }
 
-export function BusinessDay({ today }: { today: string }) {
+export function BusinessDay({ today, windowData }: { today: string; windowData?: Pick<SportterySalesWindow, 'is_open' | 'closes_at'> }) {
   const [date, setDate] = useState('');
   const day = date || today;
-  const list = useReadOnlyResource(() => dailyMatches(day), 60000, !!day, day);
-  const sales = useReadOnlyResource(async () => (await api.liveRecommendations({limit: 1})).sales_window ?? null, 30000);
-  const windowData = sales.error ? null : sales.data;
+  const read = useCatalogReader();
+  const list = useReadOnlyResource(manual => dailyMatches(day, read, manual), 60000, !!day, day);
   const open = windowData?.is_open && kickoffValue(windowData.closes_at) <= Date.now()
     ? false : windowData?.is_open;
   return <>
@@ -55,9 +52,24 @@ export function BusinessDay({ today }: { today: string }) {
         <small>{m.match_num_str} · {m.league_name} · {formatTime(m.kickoff_time)} · {finished ? '已完赛' : matchStatusLabel(m.match_status)}
           {future && !finished && (open === false ? ' · 休市' : open && m.sale_status ? ' · '+(m.sale_status === 'selling' ? '场次开售，玩法待核' : matchSaleStatusLabel(m.sale_status)) : ' · 销售待核实')}</small>
         <h3>{m.home_team_name}　{finished ? m.ft_home+' : '+m.ft_away : 'VS'}　{m.away_team_name}</h3>
-        <Summary id={id} />
+        <DaySummary id={id} />
         <nav><RoomLink official={id} />　<a href={'#/matches/'+id}>比赛详情</a>　<a href={'#/analysis?section=pre_match&match='+id}>推荐与赔率</a></nav>
       </article>;
     })}
   </section></>;
+}
+
+function DaySummary({ id }: { id: number }) {
+  const target = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState<boolean | null>(typeof IntersectionObserver === 'undefined' ? true : null);
+  useEffect(() => {
+    if (!target.current || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(entries => {
+      const visible = entries[entries.length - 1].isIntersecting;
+      setNear(previous => visible || (previous === null ? null : false));
+    }, { rootMargin: '300px' });
+    observer.observe(target.current);
+    return () => observer.disconnect();
+  }, []);
+  return <div ref={target}>{near === null ? <p>待加载比赛判断</p> : <Summary id={id} polling={near} />}</div>;
 }

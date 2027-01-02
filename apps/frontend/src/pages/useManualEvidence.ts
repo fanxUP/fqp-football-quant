@@ -2,10 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReadOnlyResource } from '../features/command-center/useReadOnlyResource';
 
 /** Historical evidence and settings have one manual reader; writes use the same pending guard. */
-export default function useManualEvidence<T>(fetcher: () => Promise<T>) {
-  const [state, setState] = useState<ReadOnlyResource<T>>({ data: null, error: null, loading: true, receivedAt: null });
+export default function useManualEvidence<T>(fetcher: () => Promise<T>, initial?: { data: T; receivedAt: number }) {
+  const [state, setState] = useState<ReadOnlyResource<T>>(initial ? { ...initial, error: null, loading: false } : { data: null, error: null, loading: true, receivedAt: null });
   const mounted = useRef(false);
-  const started = useRef(false);
+  const started = useRef(!!initial);
   const pending = useRef(false);
   const fetchRef = useRef(fetcher);
   fetchRef.current = fetcher;

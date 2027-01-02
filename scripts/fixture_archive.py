@@ -1,5 +1,6 @@
 """Append-only decision evidence. Only the current wall clock can create live records."""
 
+import hashlib
 import json
 import os
 from datetime import datetime, timedelta
@@ -160,7 +161,7 @@ def settle(data, rows, post):
     return result
 
 
-def publish(identity, root, data, post=None, replay=False):
+def publish(identity, root, data, post=None, replay=False, *, incremental=False):
     fid = data["fixture_id"]
     folder = root / ("replay" if replay else "live") / str(fid)
     a = data["early"]
@@ -260,6 +261,20 @@ def publish(identity, root, data, post=None, replay=False):
             result = read(path)
             if result["score"] != data["review"]["score"]:
                 raise ValueError("score conflict")
+        if incremental:
+            # Only saved stages and the immutable review feed the rendered pages.
+            inputs = json.dumps([identity, oid, snapshots, result], ensure_ascii=False)
+            digest = hashlib.sha256(inputs.encode()).hexdigest()
+            outputs = [root / f"fixture-{fid}.json"]
+            if oid:
+                outputs.append(root / f"official-{int(oid)}.json")
+            marker = folder / ".render-v1.json"
+
+            def rendered():
+                return dict(digest=digest, files=[signature(f) for f in outputs])
+
+            if cache_dict(marker) == rendered() and all(f.exists() for f in outputs):
+                return
         pages = []
         timeline = {}
         for i, x in enumerate(snapshots):
@@ -294,9 +309,16 @@ def publish(identity, root, data, post=None, replay=False):
     if oid:
         save(root / f"official-{int(oid)}.json", value)
 
+    if incremental and not replay:
+        save(marker, rendered())
+
 
 def evaluate(root):
     records = [read(f) for f in (root / "live").glob("*/review.json")]
+    return summarize(records)
+
+
+def summarize(records):
     metrics = {}
     for key, label in LABELS.items():
         group = [r[key] for r in records if key in r]
@@ -340,6 +362,9 @@ def evaluate(root):
 def fetch_post(folder, a):
     import httpx
 
+    from scripts.features.event_report import summary
+    from scripts.live_squads import ROOT as bulk
+
     if not a.get("event"):
         return
     event = int(a["event"])
@@ -347,30 +372,207 @@ def fetch_post(folder, a):
     if path.exists() or a["league"] not in ("eng.1", "eng.2", "eng.3", "eng.4"):
         return
     try:
-        response = httpx.get(
-            f"https://site.api.espn.com/apis/site/v2/sports/soccer/{a['league']}/summary",
-            params={"event": event},
-            timeout=3,
+        data = summary(
+            bulk,
+            event,
+            lambda: httpx.get(
+                f"https://site.api.espn.com/apis/site/v2/sports/soccer/{a['league']}/summary",
+                params={"event": event},
+                timeout=3,
+            ),
         )
-        response.raise_for_status()
-        save(path, response.json(), once=True)
-    except ValueError, httpx.HTTPError, OSError:
+        save(path, data, once=True)
+    except ValueError, KeyError, TypeError, IndexError, httpx.HTTPError, OSError:
         pass  # The score can still be graded without events.
 
 
-def cycle(db, root, ids, post=None, replay=False, fetch=False):
+def signature(path):
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return [stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+
+
+def cache_dict(path):
+    try:
+        value = read(path)
+        return value if isinstance(value, dict) else {}
+    except FileNotFoundError, ValueError:
+        return {}
+
+
+def update_evaluation(root, errors):
+    # Immutable reviews are authoritative. Cache only the fields used for scoring.
+    path = root / ".grades-v1.json"
+    old = cache_dict(path)
+    grades = {}
+    for f in (root / "live").glob("*/review.json"):
+        key = f.parent.name
+        stamp = signature(f)
+        entry = old.get(key)
+        if (
+            not isinstance(entry, dict)
+            or entry.get("stamp") != stamp
+            or not isinstance(entry.get("row"), dict)
+        ):
+            review = read(f)
+            row = {
+                k: {
+                    field: value
+                    for field, value in review[k].items()
+                    if field in ("football", "market", "decision_hit", "purchase")
+                }
+                for k in LABELS
+                if k in review
+            }
+            entry = dict(stamp=stamp, row=row)
+        grades[key] = entry
+    target = root / "evaluation.json"
+    previous = cache_dict(target)
+    if (
+        grades == old
+        and previous.get("errors") == errors
+        and previous.get("matches") == len(grades)
+        and "stages" in previous
+        and "paired" in previous
+    ):
+        return
+    metrics = summarize([entry["row"] for entry in grades.values()])
+    save(target, dict(metrics, errors=errors, updated=now().isoformat()))
+    if grades != old:
+        save(path, grades)
+
+
+def archive_plan(root, ids, revisions, daily):
+    # Recheck stale pending games hourly for sources outside the paired feed.
+    # Never throttle active matches, new facts, missing reports or failed writes.
+    old = cache_dict(root / ".archive-v1.json")
+    plan = set(ids)
+    state = {}
+    at = now()
+    live = {int(p.name) for p in (root / "live").glob("[0-9]*") if p.name.isdecimal()}
+    for fid in live | revisions.keys():
+        key = str(fid)
+        stamp = revisions.get(fid)
+        entry = old.get(key)
+        if not isinstance(entry, dict):
+            entry = {}
+        state[key] = dict(stamp=stamp)
+        if fid in daily or entry.get("retry") or entry.get("stamp", stamp) != stamp:
+            plan.add(fid)
+            continue
+        if fid in live:
+            if not (root / f"fixture-{fid}.json").exists():
+                plan.add(fid)
+                continue
+            if (root / "live" / key / "review.json").exists():
+                plan.discard(fid)
+                continue
+            plan.add(fid)
+        until = entry.get("until")
+        if (
+            stamp
+            and isinstance(until, str)
+            and at.isoformat() < until <= (at + timedelta(hours=1)).isoformat()
+        ):
+            plan.discard(fid)
+            state[key] = entry
+    return plan, state, old
+
+
+def daily_inputs(db, ids):
+    """Only plain official forecasts. Paired and Titan analysis have other inputs."""
+    if not ids:
+        return {}
+    from scripts.features.listed_context import CACHE
+    from scripts.fixture_official import selling
+
+    at = now()
+    stamps = {}
+    with db, db.cursor() as cur:
+        cur.execute(
+            """select l.fixture_id,m.id,m.kickoff_time,
+          jsonb_build_array(m.match_status,m.official_match_code,m.home_team_name,m.away_team_name,
+            l.evidence,p.saved_at,(select max(q.id) from official_odds_snapshots q
+              where q.match_id=m.id and q.play_type='spf' and q.snapshot_time<%s))::text
+          from football_fixture_source_links l join official_matches m on m.source_match_id=l.source_match_id
+          join football_fixture_forecasts p on p.fixture_id=l.fixture_id and p.version='form5-poisson/v1'
+            and p.kickoff=m.kickoff_time at time zone 'Asia/Shanghai'
+          where l.fixture_id=any(%s) and l.source_name='sporttery' and l.id_system='jc.matchId'
+          and m.kickoff_time>%s and p.prediction->>'official_id'=m.id::text
+          and not exists(select from football_fixture_source_links x where x.fixture_id=l.fixture_id and x.source_name='titan007')
+          and not exists(select from football_fixture_forecasts x where x.fixture_id=l.fixture_id and x.version<>p.version)
+          and not exists(select from football_fixture_model_result_facts x where x.fixture_id=l.fixture_id)
+          """,
+            (at, list(ids), at + timedelta(minutes=15)),
+        )
+        for fid, mid, end, stamp in cur.fetchall():
+            context = cache_dict(CACHE / f"fixture-{fid}.json")
+            stamps[fid] = [
+                mid,
+                end.isoformat(),
+                stamp,
+                selling(cur, mid, at, single=False),
+                context.get("signature"),
+                context.get("espn_gap"),
+                hashlib.sha256(
+                    json.dumps(context.get("espn"), sort_keys=True).encode()
+                ).hexdigest(),
+            ]
+    return stamps
+
+
+def reusable(root, fid, entry, inputs):
+    if not inputs or entry.get("retry") or entry.get("inputs") != inputs:
+        return False
+    folder = root / "live" / str(fid)
+    marker = cache_dict(folder / ".render-v1.json")
+    files = [
+        signature(root / f"fixture-{fid}.json"),
+        signature(root / f"official-{inputs[0]}.json"),
+    ]
+    return (
+        all(files)
+        and marker.get("files") == files
+        and any(folder.glob("stage-*.json"))
+        and not (root / "requested" / str(fid)).exists()
+        and datetime.fromisoformat(inputs[1]) > now() + timedelta(minutes=15)
+    )
+
+
+def cycle(db, root, ids, post=None, replay=False, fetch=False, *, revisions=None, daily=()):
     errors = []
-    if not replay:
+    incremental = not replay and revisions is not None
+    if incremental:
+        ids, state, old = archive_plan(root, ids, revisions, daily)
+    elif not replay:
         ids = set(ids) | {
             int(p.name)
             for p in (root / "live").glob("[0-9]*")
             if not (p / "review.json").exists() or not (root / f"fixture-{p.name}.json").exists()
         }
+    if (
+        incremental
+        and not ids
+        and not state
+        and not old
+        and not (root / "evaluation.json").exists()
+    ):
+        return []
+    shared = {}
+    stamps = daily_inputs(db, set(daily) & ids) if incremental else {}
     for fid in sorted(ids):
+        if incremental:
+            previous = old.get(str(fid), {})
+            if isinstance(previous, dict) and reusable(root, fid, previous, stamps.get(fid)):
+                state[str(fid)] = previous
+                continue
+            entry = state[str(fid)] = dict(stamp=revisions.get(fid), retry=True)
         try:
             with db, db.cursor() as cur:
                 cur.execute("SET TRANSACTION READ ONLY")
-                data = run(cur, fid, None, now(), post=post)
+                data = run(cur, fid, None, now(), post=post, shared=shared)
                 if data["review"]["status"] == "conflict":
                     raise ValueError("conflict")
                 identity = header(cur, data)
@@ -381,10 +583,29 @@ def cycle(db, root, ids, post=None, replay=False, fetch=False):
                     errors.append([fid, "supplement", type(exc).__name__])
             if fetch and data["review"]["status"] == "matched":
                 fetch_post(root / "post", data["early"])
-            publish(identity, root, data, root / "post" if fetch else post, replay)
+            publish(
+                identity,
+                root,
+                data,
+                root / "post" if fetch else post,
+                replay,
+                incremental=incremental,
+            )
+            if incremental:
+                entry.pop("retry")
+                if fid in stamps and data["review"]["status"] == "pending":
+                    entry["inputs"] = stamps[fid]
+                if data["review"]["status"] == "pending" and datetime.fromisoformat(
+                    data["early"]["kickoff"]
+                ) < now() - timedelta(hours=6):
+                    entry["until"] = (now() + timedelta(hours=1)).isoformat()
         except Exception as exc:
             errors.append([fid, type(exc).__name__])
-    if not replay:
+    if incremental:
+        update_evaluation(root, errors)
+        if state != old:
+            save(root / ".archive-v1.json", state)
+    elif not replay:
         save(
             root / "evaluation.json", dict(evaluate(root), errors=errors, updated=now().isoformat())
         )

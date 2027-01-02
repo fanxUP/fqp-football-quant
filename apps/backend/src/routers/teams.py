@@ -6,6 +6,7 @@ from datetime import date, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse
 
 from apps.backend.src.db import get_db
 from apps.backend.src.services.english_form import english_form
@@ -183,7 +184,7 @@ def list_today_matches():
 def list_active_matches(
     limit: int = Query(500, ge=1, le=5000),
     offset: int = Query(0, ge=0),
-    scope: Literal["current", "history"] = "current",
+    scope: Literal["current", "history", "day"] = "current",
     date_from: date | None = None,
     date_to: date | None = None,
     q: str = Query("", max_length=200),
@@ -192,6 +193,7 @@ def list_active_matches(
     sort: Literal["asc", "desc"] = "asc",
     selected_id: int | None = Query(None, ge=1),
     upcoming_only: bool = False,
+    revision: str | None = None,
 ):
     """Read the current catalog or an explicitly dated historical archive.
 
@@ -199,10 +201,12 @@ def list_active_matches(
     the last 48 hours. Sorting, filtering, selection and paging share one SQL
     snapshot.
     """
+    if scope == "day" and (date_from is None or date_from != date_to):
+        raise HTTPException(status_code=422, detail="全日比赛须指定同一业务日")
     if scope == "history" and (date_from is None or date_to is None or date_from > date_to):
         raise HTTPException(status_code=422, detail="历史查询须指定有效的业务日开始和结束日期")
     if scope == "current" and (date_from is not None or date_to is not None):
-        raise HTTPException(status_code=422, detail="业务日范围只适用于历史查询")
+        raise HTTPException(status_code=422, detail="当前赛程不接受业务日范围")
     with get_db() as conn:
         return read_match_catalog(
             conn,
@@ -217,6 +221,7 @@ def list_active_matches(
             offset=offset,
             selected_id=selected_id,
             upcoming_only=upcoming_only,
+            revision=revision,
         )
 
 
@@ -518,7 +523,7 @@ _MATCH_DETAIL_HISTORY_SQL = f"""
 @router.get("/api/matches/{match_id}/detail")
 def get_match_detail(
     match_id: int,
-    section: Literal["all", "core", "overview", "data", "injuries", "roster"] = "all",
+    section: Literal["all", "core", "overview", "room", "data", "injuries", "roster"] = "all",
 ):
     """Keep the full default; section reads omit unrelated queries and unloaded fields."""
     state_params = match_state_params()
@@ -774,10 +779,10 @@ def get_match_detail(
                     }
                 result["lineups"] = lineups
 
-            if section in ("all", "overview", "data"):
+            if section in ("all", "overview", "room", "data"):
                 history_cutoff = min(row[4], state_params["now"])
 
-            if section in ("all", "overview"):
+            if section in ("all", "overview", "room"):
                 # 5. Head-to-head before kickoff, oriented to this match's teams.
                 h2h_rows = []
                 h2h_wins = {"home": 0, "draws": 0, "away": 0}
@@ -785,10 +790,16 @@ def get_match_detail(
                     "before": history_cutoff,
                     "confirmed_results": state_params["confirmed_results"],
                 }
+                room_analysis: dict[str, Any] = {}
                 league_history = None
                 if home_team_id and away_team_id and row[1] in ("英格兰超级联赛", "英格兰冠军联赛"):
                     league_history = english_form(
-                        cur, match_id, home_team_id, away_team_id, history_cutoff
+                        cur,
+                        match_id,
+                        home_team_id,
+                        away_team_id,
+                        history_cutoff,
+                        room_analysis=room_analysis if section == "room" else None,
                     )
                 if league_history is not None:
                     h2h_rows = league_history[0]
@@ -849,7 +860,9 @@ def get_match_detail(
                     from scripts.english_analysis import overview
 
                     h2h["scope"] = "english_leagues"
-                    h2h["analysis"] = overview(cur, match_id, history_cutoff)
+                    h2h["analysis"] = room_analysis or overview(
+                        cur, match_id, history_cutoff, form_only=section == "room"
+                    )
 
                 # 6. Recent form (last 5 matches per team)
                 form: dict[str, list[dict[str, Any]]] = {"home": [], "away": []}
@@ -1079,3 +1092,13 @@ def war_room_board(fixture_id: int):
 
     with get_db() as conn, conn.cursor() as cur:
         return board(cur, fixture_id)
+
+
+@router.get("/api/war-room/assets/player/{player_id}")
+def war_room_player_asset(player_id: int):
+    from apps.backend.src.services.war_room_assets import player_asset_path
+
+    path = player_asset_path(player_id)
+    if path is None:
+        raise HTTPException(404, "本地头像未收录")
+    return FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})

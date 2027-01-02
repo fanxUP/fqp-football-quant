@@ -205,3 +205,11 @@ describe('MatchDetailDrawer section reads', () => {
     expect(mocks.detailSection.mock.calls.filter(call => call[1] === 'overview')).toHaveLength(2);
   });
 });
+
+it('keeps event preview light until a section is selected', async () => {
+  render(<MatchDetailDrawer compact matchId={101} onClose={vi.fn()} />);
+  expect(await screen.findByText('进入作战室')).toHaveAttribute('href', '#/war-room/101');
+  expect(mocks.detailSection.mock.calls).toEqual([[101, 'core']]);
+  fireEvent.click(screen.getByRole('button', { name: /赛况/ }));
+  await screen.findByText('暂无赛况数据');
+});

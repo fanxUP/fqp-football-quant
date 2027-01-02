@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from scripts.english_fixture_history import FORM_FIXTURES
+from scripts.english_fixture_history import TEAM_FORM_FIXTURES
 
 
 def _alias_join(side, alias):
@@ -21,7 +21,7 @@ def _alias_join(side, alias):
 # later confirmed score. Shared source links prevent counting a result twice.
 HISTORY = f"""
 WITH league AS (
- SELECT * FROM ({FORM_FIXTURES}) fixtures WHERE %(team_id)s IN (home,away)
+ SELECT * FROM ({TEAM_FORM_FIXTURES}) fixtures WHERE %(team_id)s IN (home,away)
 ), completed AS (
  SELECT home,away,hg,ag,start,ref,fixture_id
  FROM league WHERE timing_verified AND hg>=0 AND ag>=0

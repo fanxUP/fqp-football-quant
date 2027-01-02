@@ -24,7 +24,7 @@ def test_competition_code_is_stable_and_namespaced():
 
 def test_upsert_competition_season_reuses_known_competition(mock_conn):
     _conn, cur = mock_conn
-    cur.fetchone.side_effect = [(7,), (9,), (11,)]
+    cur.fetchone.side_effect = [(7,), None, None, (9,), (11,)]
 
     created = _upsert_competition_season(
         cur,

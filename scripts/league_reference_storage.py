@@ -6,7 +6,9 @@ batches are immutable; neither official matches nor model inputs are updated.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from psycopg2.extras import Json, RealDictCursor, execute_values
 
@@ -15,6 +17,9 @@ from scripts.titan007_import import content_hash
 
 SOURCE = "titan007"
 ID_SYSTEM = "league_team"
+TEAM_LINKS_PATH = (
+    Path(__file__).resolve().parents[1] / "configs" / "titan007" / "verified_team_links.json"
+)
 
 
 def _unique_identity(cur, table, column, codes):
@@ -93,22 +98,54 @@ def _competition_season(cur, config):
     return csid
 
 
-def _team(cur, team, config):
+def _verified_team_links(config):
+    try:
+        shared = json.loads(TEAM_LINKS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("已核实球队来源映射配置不可读") from exc
+    configured = config.get("team_links", {})
+    if not isinstance(shared, dict) or not isinstance(configured, dict):
+        raise ValueError("球队来源映射必须是按来源球队 ID 编号的对象")
+    for source_id, mapping in {**shared, **configured}.items():
+        if not source_id.isdigit() or int(source_id) <= 0:
+            raise ValueError("球队来源映射 ID 无效")
+        if (
+            not isinstance(mapping, dict)
+            or not isinstance(mapping.get("team_code"), str)
+            or not mapping["team_code"].strip()
+            or not isinstance(mapping.get("evidence"), dict)
+            or mapping["evidence"].get("source") != SOURCE
+            or mapping["evidence"].get("source_team_id") != source_id
+        ):
+            raise ValueError("人工球队映射必须包含规范球队代码及一致的来源证据")
+    conflicts = set(shared).intersection(configured)
+    if any(shared[source_id] != configured[source_id] for source_id in conflicts):
+        raise ValueError("赛季配置与全局球队来源映射冲突")
+    return {**shared, **configured}
+
+
+def _team(cur, team, config, *, manual_links=None):
     source_id = str(team["source_id"])
+    manual_links = manual_links if manual_links is not None else _verified_team_links(config)
+    manual = manual_links.get(source_id)
+    manual_team_id = None
+    if manual:
+        cur.execute("SELECT id FROM teams WHERE team_code=%s", (manual["team_code"],))
+        row = cur.fetchone()
+        if not row or not manual.get("evidence"):
+            raise ValueError("人工球队映射必须指定已有规范球队与核实依据")
+        manual_team_id = row[0]
     cur.execute(
         "SELECT team_id FROM football_team_source_links WHERE source_name=%s AND id_system=%s AND source_team_id=%s",
         (SOURCE, ID_SYSTEM, source_id),
     )
     row = cur.fetchone()
     if row:
+        if manual_team_id is not None and row[0] != manual_team_id:
+            raise ValueError("既有球队来源链接与已核实映射冲突")
         return row[0], None
-    manual = config.get("team_links", {}).get(source_id)
     if manual:
-        cur.execute("SELECT id FROM teams WHERE team_code=%s", (manual["team_code"],))
-        row = cur.fetchone()
-        if not row or not manual.get("evidence"):
-            raise ValueError("人工球队映射必须指定已有规范球队与核实依据")
-        tid, method = row[0], "manual"
+        tid, method = manual_team_id, "manual"
     else:
         cur.execute(
             "SELECT DISTINCT team_id FROM team_aliases WHERE source_name=%s AND alias_name=%s AND is_verified ORDER BY team_id",
@@ -166,10 +203,11 @@ def import_season(conn, data, *, dry_run=False):
             cur.execute("SET LOCAL statement_timeout='30s'")
             cur.execute("SELECT pg_advisory_xact_lock(939118,36)")
             config = data["config"]
+            manual_links = _verified_team_links(config)
             csid = _competition_season(cur, config)
             team_ids, unmapped = {}, []
             for team in data["teams"]:
-                tid, reason = _team(cur, team, config)
+                tid, reason = _team(cur, team, config, manual_links=manual_links)
                 if tid is None:
                     unmapped.append(
                         {

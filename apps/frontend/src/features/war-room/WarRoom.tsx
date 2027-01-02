@@ -1,5 +1,6 @@
+import { recentRead } from '../../shared/recentRead';
 import { roomParams, positiveId, remember } from './location';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { api } from '../../core/apiClient';
 import type { MatchDetailSections, LeagueAnalysis } from '../../core/types';
 import useManualEvidence from '../../pages/useManualEvidence';
@@ -8,6 +9,7 @@ import { summarizeForm } from '../../pages/MatchForm';
 import { checkedRoster, lineupEvidence } from '../tactics/RosterEvidencePanel';
 import { highlights } from '../command-center/FixtureReport';
 import { formatMatchTime } from '../../shared/utils';
+import { findTeamCrestUrl, findTitanTeamCrestUrl } from '../../shared/data/teamCrests';
 import Pitch, { Portrait, status } from './Pitch';
 import ReportBody from './ReportBody';
 import type { Board, Game, Pair, Sheet, Side } from './types';
@@ -37,11 +39,14 @@ function Team({side,m,board,league,sheet,post,roster,stats}:{
   const recent=stats?.rows.length?stats.rows.map(r=>[r.goals_for!,r.goals_against!]):sample.map(r=>r.slice(1));
   const sum=(k:number)=>recent.reduce((n,x)=>n+x[k],0);
   const rank=league?.standing, venue=league?.venue;
+  const season=rank?undefined:board?.season?.[side];
+  const technical=board?.recent_stats?.[side];
   const issues=board?.injuries[side]||[];
   const local=roster?.injuries.filter(x=>x.team_id===roster.teams[side].id)||[];
   return <aside className={'wr-team-card '+side} aria-labelledby={'wr-'+side+'-title'}>
     <div className="wr-team">
-      <Portrait badge id={board?.badges[side]}/>
+      <Portrait badge id={board?.badges[side]}
+        localSrc={findTitanTeamCrestUrl(board?.titan_teams?.[side])||findTeamCrestUrl(m[side])||undefined}/>
       <div><small>{side==='home'?'主队':'客队'}</small><h2 id={'wr-'+side+'-title'}>{m[side]}</h2></div>
     </div>
     <div className="wr-team-status">
@@ -53,12 +58,22 @@ function Team({side,m,board,league,sheet,post,roster,stats}:{
       <h3>赛季表现</h3>
       <dl>
         <dt>赛季排名</dt><dd>{rank?'第 '+rank.rank+' 名':'—'}</dd>
-        <dt>场次 / 积分</dt><dd>{rank?rank.played+' / '+rank.points:'—'}</dd>
+        <dt>{season?'赛前已收录':'场次与积分'}</dt><dd>{rank?rank.played+' 场 · '+rank.points+' 分':season?season.played+' 场 · '+season.points+' 分':'—'}</dd>
+        {season && <><dt>已收录进失球</dt><dd>进 {season.goals} 球 · 失 {season.against} 球</dd></>}
         <dt>{side==='home'?'主场':'客场'}近{venue?.n||'—'}场</dt><dd>{venue?.n?[venue.wins,venue.draws,venue.losses].join('/'):'—'}</dd>
         <dt>开球间隔</dt><dd>{league?.intervalHours!=null?Math.round(league.intervalHours)+' 小时':'—'}</dd>
         <dt>14 天已赛</dt><dd>{league?league.last14+' 场':'—'}</dd>
       </dl>
     </section>
+    {technical && <section className="wr-team-section" aria-label="赛前近期技术统计">
+      <h3>近期技术统计 <small>赛前已收录 {technical.samples} 场</small></h3>
+      <dl>
+        {technical.shots!=null&&<><dt>场均射门</dt><dd>{technical.shots.toFixed(1)}</dd></>}
+        {technical.on_target!=null&&<><dt>场均射正</dt><dd>{technical.on_target.toFixed(1)}</dd></>}
+        {technical.corners!=null&&<><dt>场均角球</dt><dd>{technical.corners.toFixed(1)}</dd></>}
+      </dl>
+      <p className="wr-data-note">来自比赛开球前已完成且身份核验的历史记录，用作分析参考。</p>
+    </section>}
     <section className="wr-team-section" aria-label="近期表现">
       <h3>近期表现 <small>{stats?.rows.length?'近期比赛':sample.length?'模型样本':'近况待补'} · {recent.length} 场</small></h3>
       {recent.length > 0 && <dl><dt>近{recent.length}场</dt><dd>进 {sum(0)} 球 · 失 {sum(1)} 球</dd></dl>}
@@ -95,10 +110,21 @@ function PriorModels({id,kickoff}:{id:number;kickoff:string}) {
 }
 
 type Identity = Pick<Game,'official'|'fixture'>;
-function Forecast({m,board,byFixture}:{m:Identity & {kickoff?:string};board?:Board;byFixture:boolean}) {
+type Report = Awaited<ReturnType<typeof api.fixtureReport>>;
+function Forecast({m,board,byFixture,reports}:{m:Identity & {kickoff?:string};board?:Board;byFixture:boolean;reports:Map<string, Report>}) {
   const report=useManualEvidence(async()=>{
-    const r=byFixture ? await api.fixtureReport('fixture',m.fixture!) : await api.fixtureReport('official',m.official!);
+    const key=JSON.stringify([byFixture,m.fixture,m.official,m.kickoff]);
+    const previous=reports.get(key);
+    const r=await api.fixtureReport(byFixture?'fixture':'official',byFixture?m.fixture!:m.official!,
+      {reportOnly:true,revision:previous?.revision});
+    if (r.unchanged) {
+      if (!previous?.revision || r.revision!==previous.revision) throw Error('报告版本不符');
+      return previous;
+    }
     if (r.pages.length && ((m.fixture && r.fixture_id!==m.fixture)||(m.official&&r.official_id!==m.official))) throw Error('身份冲突');
+    reports.delete(key);
+    if (r.pages.length && r.revision) reports.set(key,r);
+    if (reports.size>4) reports.delete(reports.keys().next().value!);
     return r;
   });
   const [version,setVersion]=useState(()=>roomParams().get('version'));
@@ -152,19 +178,30 @@ function Forecast({m,board,byFixture}:{m:Identity & {kickoff?:string};board?:Boa
   </section>;
 }
 
-function Match({m,byFixture}:{m:Game;byFixture:boolean}) {
+function roomReads() {
+  return {
+    reports: new Map<string, Report>(),
+    board: recentRead<Awaited<ReturnType<typeof api.roomBoard>>>(),
+    overview: recentRead<MatchDetailSections['room']>(),
+  };
+}
+
+function Match({m,byFixture,reads}:{m:Game;byFixture:boolean;reads:ReturnType<typeof roomReads>}) {
+  const identity = JSON.stringify([m.official,m.fixture,m.teams,m.kickoff,m.home,m.away]);
   const [post,setPost]=useState(false);
   const resource=useManualEvidence(async()=>{
     if (!m.fixture) return null;
-    const b=await api.roomBoard(m.fixture);
+    const b=await reads.board(identity,()=>api.roomBoard(m.fixture!), value =>
+      !!value && value.fixture===m.fixture && value.kickoff===m.kickoff && !!m.teams && value.teams?.join()===m.teams.join());
     if (b && (b.fixture!==m.fixture || b.kickoff!==m.kickoff || !m.teams || b.teams.join()!==m.teams.join())) throw Error('身份冲突');
     return b;
   });
   const overview=useManualEvidence(async()=>{
     if (!m.official) return null;
-    const o=await api.matches.detailSection(m.official,'overview');
+    const o=await reads.overview(identity,()=>api.matches.detailSection(m.official!,'room'), value=>value?.match?.id===m.official);
     if (o.match.id!==m.official) throw Error('赛程冲突');
-    return {stats:summarizeForm(o),analysis:o.h2h.analysis};
+    const {analysis,...h2h}=o.h2h;
+    return {scores:o.scores,stats:summarizeForm({...o,h2h}),analysis};
   });
   const roster=useManualEvidence(async()=>m.official?checkedRoster(await api.matches.detailSection(m.official,'roster'),m.official):null);
   const b=resource.data||undefined, a=overview.data?.analysis;
@@ -180,7 +217,7 @@ function Match({m,byFixture}:{m:Game;byFixture:boolean}) {
         <span>{m.league}</span><time>{m.kickoff.slice(5,16).replace('T',' ')} 北京</time>
       </div>
       <div className="wr-match-actions">
-        {m.official&&<a href={'#/matches/'+m.official}>比赛详情</a>}
+        {m.official&&<button onClick={()=>document.getElementById("room-archive")?.focus()}>原始资料</button>}
         {b && Object.keys(b.post).length>0 && <button aria-pressed={post} onClick={()=>setPost(!post)}>{post?'返回赛前名单':'查看赛后阵型'}</button>}
       </div>
     </section>
@@ -188,7 +225,22 @@ function Match({m,byFixture}:{m:Game;byFixture:boolean}) {
     {post&&<p className="wr-mode-note">正在查看赛后记录。以下预测仍为原始赛前存档。</p>}
     {resource.loading&&<p className="wr-loading">正在读取阵容…</p>}
     <div className="wr-grid">{team('home')}<Pitch key={String(post)+String(!!b)+String(!!roster.data)} sheets={sheets} post={post}/>{team('away')}</div>
-    <Forecast m={m} board={b} byFixture={byFixture}/>
+    {b?.stats && <section className="wr-match-stats" aria-label="本场已保存技术统计">
+      <div className="wr-match-stats-head"><h2>本场技术统计</h2><small>{b.stats_source||'已保存资料'} · 主客队身份已核验</small></div>
+      <table><thead><tr><th>项目</th><th>{m.home}</th><th>{m.away}</th></tr></thead>
+        <tbody>
+          <tr><th>射门</th><td>{b.stats.home?.shots??'—'}</td><td>{b.stats.away?.shots??'—'}</td></tr>
+          <tr><th>射正</th><td>{b.stats.home?.on_target??'—'}</td><td>{b.stats.away?.on_target??'—'}</td></tr>
+          <tr><th>角球</th><td>{b.stats.home?.corners??'—'}</td><td>{b.stats.away?.corners??'—'}</td></tr>
+        </tbody>
+      </table>
+    </section>}
+    {m.official && <section id="room-archive" tabIndex={-1} aria-label="原始资料">
+      <Suspense fallback={<p>读取资料导航…</p>}>
+        <RoomArchive roster={roster} matchId={m.official} kickoff={m.kickoff} scores={overview.data?.scores}/>
+      </Suspense>
+    </section>}
+    <Forecast reports={reads.reports} m={m} board={b} byFixture={byFixture}/>
   </>;
 }
 
@@ -197,6 +249,7 @@ function Schedule({day,initial,change}:{day?:string;initial:Identity;change:(day
   const [target,setTarget]=useState(initial);
   const [filter,search]=useState(()=>roomParams().get('q')||'');
   const [revision,reload]=useState(0);
+  const reads=useMemo(roomReads,[revision]);
   const [opened]=useState(Date.now);
   const games=catalog.data?.matches||[];
   const filtered=(q:string)=>games.filter(m=>[m.home,m.away,m.league,m.code].join(' ').toLowerCase().includes(q.trim().toLowerCase()));
@@ -242,10 +295,10 @@ function Schedule({day,initial,change}:{day?:string;initial:Identity;change:(day
       <button disabled={catalog.loading} onClick={()=>{void catalog.refresh();reload(revision+1);}}>刷新</button>
     </div>
     {catalog.error&&<p role="alert">赛程读取失败，请刷新。</p>}
-    {m ? <Match key={keyOf(m)+'-'+revision+'-'+Boolean(target.fixture)} m={m} byFixture={!!target.fixture||!m.official}/> :
+    {m ? <Match reads={reads} key={JSON.stringify(m)+'-'+revision+'-'+Boolean(target.fixture)} m={m} byFixture={!!target.fixture||!m.official}/> :
       catalog.loading ? <p>正在读取比赛…</p> : requested ? <>
         <p className="wr-note">{target.fixture?'足球比赛':'官方比赛'} #{requested} · {conflict?'赛程映射冲突':catalog.error?'赛程不可用':'未找到对应赛程'}，仅按原编号查询存档。</p>
-        <Forecast key={revision} m={target} byFixture={!!target.fixture}/>
+        <Forecast reports={reads.reports} key={revision} m={target} byFixture={!!target.fixture}/>
       </> : <p>没有对应比赛，请调整日期或搜索条件。</p>}
   </>;
 }
@@ -293,3 +346,5 @@ export default function WarRoom({legacy}:{legacy?:string}) {
       <Schedule key={date+reset} day={date||undefined} initial={initial} change={change}/>}
   </div>;
 }
+
+const RoomArchive = lazy(() => import('./RoomArchive'));

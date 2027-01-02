@@ -12,6 +12,7 @@ from apps.backend.src.services.odds_movement import list_odds_movements
 from apps.backend.src.services.prediction_source import TODAY_SQL
 from apps.backend.src.services.read_performance import ReadSnapshotCache
 from scripts.business_time import business_now
+from scripts.sporttery_sales import get_sporttery_sales_window
 
 router = APIRouter(tags=["dashboard"])
 _read_snapshots = ReadSnapshotCache()
@@ -41,7 +42,10 @@ def _empty(title: str, reason: str = "暂无数据") -> dict:
 @router.get("/api/dashboard/today")
 def get_today_summary():
     key = f"today:{business_now().date().isoformat()}"
-    return _read_snapshots.get(key, _read_today_summary, ttl_seconds=20)
+    summary = _read_snapshots.get(key, _read_today_summary, ttl_seconds=20)
+    # Sales boundaries must remain current even on a KPI cache hit.
+    summary["data"]["extras"]["sales_window"] = get_sporttery_sales_window().as_dict()
+    return summary
 
 
 def _read_today_summary():

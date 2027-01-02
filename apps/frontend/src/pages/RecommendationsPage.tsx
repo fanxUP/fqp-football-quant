@@ -180,7 +180,11 @@ function HistoricalForecast({ matchId, kickoff }: {matchId:number; kickoff:strin
     {resource.data.latest && <PredictionComparison analysis={resource.data} confirmed={false}/>}</>;
 }
 
-export default function RecommendationsPage({ embedded = false, focusId, onMatchSelect }: RecommendationsPageProps) {
+export default function RecommendationsPage(props: RecommendationsPageProps) {
+  return <RecommendationResults key={props.focusId ?? 'all'} {...props} />;
+}
+
+function RecommendationResults({ embedded = false, focusId, onMatchSelect }: RecommendationsPageProps) {
   const previous = useRef<{ recommendations: LiveRecommendation[]; baseline: boolean; evidenceAt: number } | null>(null);
   const fetchRecommendations = useCallback(async () => {
     const validate = (value: Awaited<ReturnType<typeof api.liveRecommendations>>) => {
@@ -193,17 +197,13 @@ export default function RecommendationsPage({ embedded = false, focusId, onMatch
           || !Number.isFinite(rec.ev) || !Number.isFinite(rec.edge) || !Number.isFinite(rec.sp_value) || rec.sp_value <= 0)) throw new Error('预测数据格式不正确');
       return value;
     };
-    let response = validate(await api.liveRecommendations({ limit: 500, min_ev: 0.01 }));
-    let baseline = false;
-    if (response.recommendations.length === 0 && response.sales_window?.is_open !== false) {
-      response = validate(await api.liveRecommendations({ limit: 500, min_ev: -1, min_confidence: 0 }));
-      baseline = response.recommendations.length > 0;
-    }
+    const response = validate(await api.liveRecommendations({ limit: 500, min_ev: 0.01, fallback: true, match_id: focusId || undefined }));
+    const baseline = response.baseline === true;
     const retained = response.recommendations.length === 0 && response.sales_window?.is_open === false && (previous.current?.recommendations.length ?? 0) > 0;
     const evidence = retained ? previous.current! : { recommendations: response.recommendations, baseline, evidenceAt: Date.now() };
     previous.current = evidence;
     return { ...evidence, salesWindow: response.sales_window ?? null, retained };
-  }, []);
+  }, [focusId]);
   const [metrics, setMetrics] = useState(false);
   const candidateResource = useReadOnlyResource(async () => {
     const data = await api.recommendationCandidates(focusId || undefined);
@@ -229,8 +229,7 @@ export default function RecommendationsPage({ embedded = false, focusId, onMatch
     return data;
   }, 60_000, true, String(focusId ?? 'all'));
   const focused = candidateResource.data?.match_check;
-  const skipLive = Boolean(focusId && !candidateResource.error &&
-    (focused?.match_id === focusId ? focused.historical : !previous.current));
+  const skipLive = Boolean(focusId && !candidateResource.error && (!focused || focused.historical));
   const recResource = useReadOnlyResource(async () => {
     if (!skipLive) return fetchRecommendations();
     return { recommendations: [], baseline: false, evidenceAt: Date.now(), salesWindow: null, retained: false };

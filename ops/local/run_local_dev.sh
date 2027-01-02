@@ -4,10 +4,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 FRONTEND_DIR="$PROJECT_ROOT/apps/frontend"
-ENV_FILE="$PROJECT_ROOT/.env.local"
-FRONTEND_PORT="${FQP_FRONTEND_PORT:-8066}"
-BACKEND_PORT="${FQP_BACKEND_PORT:-8080}"
-
 log() { echo "[fqp-dev] $(date '+%H:%M:%S')  $*"; }
 fail() { echo "[fqp-dev] ERROR: $*" >&2; exit 1; }
 
@@ -28,59 +24,37 @@ PYTHON_VERSION="$("$PYTHON_BIN" -c 'import sys; print(f"{sys.version_info.major}
 "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info[:2] == (3, 14) else 1)' \
     || fail "Python 3.14 is required; current runtime is $PYTHON_BIN ($PYTHON_VERSION)."
 
-if [[ ! -f "$ENV_FILE" ]]; then
-    fail "Missing $ENV_FILE. Copy .env.local.example to .env.local and configure the native database."
-fi
-
-set -a
-# shellcheck disable=SC1090
-source "$ENV_FILE"
-set +a
-
-# All development services use the native PostgreSQL and Redis instances.
-DATABASE_URL="${FQP_DATABASE_URL_OVERRIDE:-${DATABASE_URL:-}}"
-REDIS_URL="${FQP_REDIS_URL_OVERRIDE:-${REDIS_URL:-}}"
-export DATABASE_URL REDIS_URL
-
-[[ -n "${DATABASE_URL:-}" ]] || fail "DATABASE_URL is not configured in .env.local."
-if [[ "$DATABASE_URL" == *"@postgres:"* ]]; then
-    fail "DATABASE_URL must use 127.0.0.1 for local development."
-fi
-
-"$PYTHON_BIN" -c 'import psycopg2, os; conn=psycopg2.connect(os.environ["DATABASE_URL"]); conn.close()' \
-    || fail "Cannot connect to the native PostgreSQL database configured by DATABASE_URL."
-
-if [[ ! -d "$FRONTEND_DIR/node_modules" ]]; then
-    log "Installing frontend dependencies..."
-    npm --prefix "$FRONTEND_DIR" install
-fi
+cd "$PROJECT_ROOT"
+VITE="$FRONTEND_DIR/node_modules/.bin/vite"
+[[ -x "$VITE" ]] || fail "Run npm --prefix apps/frontend ci first."
+"$PYTHON_BIN" - <<'PYTHON'
+import socket
+for port in (5173, 8081):
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", port))
+PYTHON
 
 cleanup() {
-    log "Stopping local development processes..."
-    [[ -n "${BACKEND_PID:-}" ]] && kill "$BACKEND_PID" 2>/dev/null || true
-    [[ -n "${FRONTEND_PID:-}" ]] && kill "$FRONTEND_PID" 2>/dev/null || true
+    for pid in "${BACKEND_PID:-}" "${FRONTEND_PID:-}"; do
+        if [[ -n "$pid" ]]; then
+            kill -TERM "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 0' INT TERM
 
-log "Starting backend at http://127.0.0.1:${BACKEND_PORT}"
-cd "$PROJECT_ROOT"
-"$PYTHON_BIN" -m uvicorn main:app --host 127.0.0.1 --port "$BACKEND_PORT" --reload &
+log "Source preview on http://127.0.0.1:5173/ with sandbox API on 8081"
+env -i PATH="$PATH" HOME="$HOME" "$PYTHON_BIN" -m scripts.local.sandbox api dev &
 BACKEND_PID=$!
-
-log "Starting frontend at http://127.0.0.1:${FRONTEND_PORT}"
-VITE_PROXY_TARGET="${VITE_PROXY_TARGET:-http://127.0.0.1:${BACKEND_PORT}}" \
-    npm --prefix "$FRONTEND_DIR" run dev -- --host 127.0.0.1 --port "$FRONTEND_PORT" &
+(
+    cd "$FRONTEND_DIR"
+    exec env -i PATH="$PATH" HOME="$HOME" VITE_PROXY_TARGET=http://127.0.0.1:8081 "$VITE"
+) &
 FRONTEND_PID=$!
-
-# Treat the frontend and backend as one service. If either child exits, the
-# parent exits too so launchd can restart a complete, consistent pair.
 while kill -0 "$BACKEND_PID" 2>/dev/null && kill -0 "$FRONTEND_PID" 2>/dev/null; do
-    sleep 2
+    sleep 1
 done
-
-if ! kill -0 "$BACKEND_PID" 2>/dev/null; then
-    log "Backend process exited; restarting the complete local service."
-else
-    log "Frontend process exited; restarting the complete local service."
-fi
-exit 1
+fail "Preview process exited."

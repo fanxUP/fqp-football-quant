@@ -9,6 +9,7 @@ from datetime import date, datetime
 from typing import Any
 
 from apps.backend.src.db import get_db
+from scripts.features.official_clubs import CLUBS
 from scripts.team_registry import official_team_code
 
 
@@ -38,14 +39,15 @@ def _upsert_competition_season(
         SELECT id
         FROM competitions
         WHERE competition_name_cn = %s
-        ORDER BY CASE WHEN LEFT(competition_code, 12) = 'apifootball:' THEN 0 ELSE 1 END, id
-        LIMIT 1
+        ORDER BY id LIMIT 2
         """,
         (league_name,),
     )
     row = cur.fetchone()
     if row:
         competition_id = row[0]
+        if cur.fetchone():
+            return created
     else:
         is_cup = league_name not in LEAGUES and any(
             marker in league_name for marker in ("杯", "冠军联赛", "欧罗巴", "解放者")
@@ -80,6 +82,13 @@ def _upsert_competition_season(
     if window is None or not window[0] <= kickoff_time.date() <= window[1]:
         return created
     start, end = window
+    cur.execute(
+        """SELECT cs.id FROM competition_seasons cs JOIN seasons s ON s.id=cs.season_id
+                WHERE cs.competition_id=%s AND %s BETWEEN s.start_date AND s.end_date LIMIT 1""",
+        (competition_id, kickoff_time.date()),
+    )
+    if cur.fetchone():
+        return created
     season_code, title = official_season_key(league_name, start, end)
     cur.execute("SELECT id FROM seasons WHERE season_code = %s LIMIT 1", (season_code,))
     row = cur.fetchone()
@@ -127,6 +136,9 @@ LEAGUES = {
     "英格兰冠军联赛": ("20", "England", ("2026-08-14", "2027-05-30")),
     "英格兰超级联赛": ("25", "England", ("2026-08-21", "2027-05-31")),
     "澳大利亚超级联赛": ("2", "Australia", None),
+    "意大利甲级联赛": ("40", "Italy", None),
+    "法国甲级联赛": ("32", "France", None),
+    "西班牙甲级联赛": ("62", "Spain", None),
     "葡萄牙超级联赛": ("55", "Portugal", None),
 }
 
@@ -195,6 +207,7 @@ def populate_cursor(
     )
     names: dict[str, set[str]] = defaultdict(set)
     ids: dict[str, set[str]] = defaultdict(set)
+    contexts = defaultdict(set)
     countries: dict[str, set[str]] = defaultdict(set)
     fixtures = set()
     legacy = set()
@@ -215,19 +228,51 @@ def populate_cursor(
                 continue
             countries[name].add(_infer_country(name, league or ""))
             if key:
+                contexts[key].add((league, lid, kt))
                 ids[name].add(key)
                 names[key].add(name)
             else:
                 legacy.add(name)
 
+    labels_in_scope = list(set(ids) | legacy)
     cur.execute(
-        "SELECT source_name,alias_name,team_id FROM team_aliases WHERE source_name IN ('sporttery','sporttery_id')"
+        """SELECT source_name,alias_name,team_id FROM team_aliases
+        WHERE (source_name='sporttery' AND alias_name=ANY(%s))
+        OR (source_name='sporttery_id' AND (alias_name=ANY(%s)
+            OR team_id IN (SELECT id FROM teams WHERE btrim(team_name_cn)=ANY(%s))))""",
+        (labels_in_scope, list(names), labels_in_scope),
     )
     aliases = {(src, key): tid for src, key, tid in cur.fetchall()}
-    cur.execute("SELECT BTRIM(team_name_cn),id FROM teams")
+    bound = {tid for (src, _), tid in aliases.items() if src == "sporttery_id"}
+    cur.execute(
+        "SELECT BTRIM(team_name_cn),id,team_code FROM teams WHERE BTRIM(team_name_cn)=ANY(%s)",
+        (labels_in_scope,),
+    )
     known: dict[str, set[int]] = defaultdict(set)
-    for label, tid in cur.fetchall():
+    codes = {}
+    for label, tid, code in cur.fetchall():
         known[label].add(tid)
+        codes[tid] = code
+    memberships = set()
+    pending = [
+        tid
+        for key, labels in names.items()
+        if ("sporttery_id", key) not in aliases
+        for label in labels
+        for tid in known.get(label, ())
+        if tid not in bound
+    ]
+    if pending:
+        cur.execute(
+            """SELECT DISTINCT c.competition_name_cn,s.start_date,s.end_date,side.tid
+            FROM league_reference_batches b JOIN competition_seasons cs ON cs.id=b.competition_season_id
+            JOIN competitions c ON c.id=cs.competition_id JOIN seasons s ON s.id=cs.season_id
+            JOIN league_reference_fixtures f ON f.batch_id=b.id
+            CROSS JOIN LATERAL (VALUES(f.home_team_id),(f.away_team_id)) side(tid)
+            WHERE c.competition_name_cn=ANY(%s) AND side.tid=ANY(%s) AND b.state='published'""",
+            (list({league for league, _ in fixtures}), pending),
+        )
+        memberships = set(cur.fetchall())
     for key, labels in sorted(names.items()) + [
         ("", {name}) for name in sorted(legacy - ids.keys())
     ]:
@@ -236,10 +281,33 @@ def populate_cursor(
             result["ambiguous_teams"] += 1
             continue
         tid = aliases.get(("sporttery_id", key)) if key else aliases.get(("sporttery", name))
-        if tid is None and key and (known[name] or ("sporttery", name) in aliases):
-            # A pre-existing name alone is insufficient evidence for an ID binding.
+        if key and tid is not None and tid not in known[name]:
             result["ambiguous_teams"] += 1
             continue
+        if tid is None and key and (known[name] or ("sporttery", name) in aliases):
+            candidate = next(iter(known[name])) if len(known[name]) == 1 else None
+            supported = (
+                candidate is not None
+                and candidate not in bound
+                and aliases.get(("sporttery", name), candidate) == candidate
+                and any(
+                    (
+                        league in LEAGUES
+                        and LEAGUES[league][0] == lid
+                        and CLUBS.get((lid, name, key)) == codes[candidate]
+                    )
+                    or any(
+                        tid0 == candidate and comp == league and kt and start <= kt.date() <= end
+                        for comp, start, end, tid0 in memberships
+                        if start and end
+                    )
+                    for league, lid, kt in contexts[key]
+                )
+            )
+            if not supported:
+                result["ambiguous_teams"] += 1
+                continue
+            tid = candidate
         if tid is None and known[name]:
             if len(known[name]) != 1:
                 result["ambiguous_teams"] += 1

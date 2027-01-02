@@ -1,4 +1,4 @@
-"""Register verified ESPN day entries independently. Never infer lottery availability."""
+"""Register verified ESPN pre-match or completed entries without inferring lottery availability."""
 
 import argparse
 import json
@@ -9,15 +9,35 @@ import psycopg2
 from psycopg2.extras import Json
 
 from scripts.audit_live_squads import ZONE
-from scripts.live_squads import ALIASES, CLUBS, ROOT
+from scripts.live_squads import ROOT, club_registry, event_pair
 
 
-def bind(db, row, event, comp, apply):
-    start = datetime.fromisoformat(event["date"]).astimezone(ZONE)
+def bind(db, row, event, comp, apply, *, registry=None, allow_completed=False):
+    instant = datetime.fromisoformat(event["date"])
+    (game,) = event["competitions"]
+    expected_state = "post" if allow_completed else "pre"
+    status = event["status"]["type"]
+    if (
+        not instant.tzinfo
+        or datetime.fromisoformat(game.get("date", event["date"])) != instant
+        or game.get("status", event["status"])["type"]["state"] != expected_state
+        or status["state"] != expected_state
+        or (
+            allow_completed
+            and (
+                status.get("name") != "STATUS_FULL_TIME"
+                or status.get("completed") is not True
+                or event["status"].get("period") != 2
+                or game.get("status", event["status"]).get("period") != 2
+                or game.get("status", event["status"])["type"].get("completed") is not True
+            )
+        )
+    ):
+        raise ValueError("conflicting schedule")
+    start = instant.astimezone(ZONE)
     if (
         start.replace(tzinfo=None).isoformat() != row["kickoff"]
         or row.get("error")
-        or event["status"]["type"]["state"] != "pre"
         or row["home"] == row["away"]
     ):
         raise ValueError("invalid fixture")
@@ -27,18 +47,12 @@ def bind(db, row, event, comp, apply):
     )
     with db, db.cursor() as c:
         c.execute("set local lock_timeout='500ms'")
-        c.execute("select pg_advisory_xact_lock(hashtext(%s))", ("espn:" + event["id"],))
-        sides = event["competitions"][0]["competitors"]
-        if sorted(t["homeAway"] for t in sides) != ["away", "home"]:
-            raise ValueError("sides")
-        for t in sides:
-            name = CLUBS[t["team"]["id"]]
-            c.execute("select id from teams where team_name_cn=%s", (ALIASES.get(name, name),))
-            if c.fetchall() != [(row[t["homeAway"]],)]:
-                raise ValueError("team")
+        c.execute("select pg_advisory_xact_lock(hashtext(%s))", ("espn:" + str(event["id"]),))
+        if event_pair(event, registry if registry is not None else club_registry(c)) != ids:
+            raise ValueError("team")
         c.execute(
             "select fixture_id,evidence from football_fixture_source_links where source_name='espn' and id_system='event' and source_match_id=%s",
-            (event["id"],),
+            (str(event["id"]),),
         )
         existing = c.fetchone()
         if existing:
@@ -52,7 +66,11 @@ def bind(db, row, event, comp, apply):
         )
         hits = c.fetchall()
         fid = row["fixture_id"]
-        if hits != ([(fid,)] if fid else []) or (not fid and comp not in ("eng.3", "eng.4")):
+        if hits != ([(fid,)] if fid else []) or (
+            not fid
+            and comp not in ("eng.3", "eng.4")
+            and not (allow_completed and row.get("source_schedule") == "titan007_cross")
+        ):
             raise ValueError("identity conflict")
         if not apply:
             return "ready"
@@ -61,7 +79,7 @@ def bind(db, row, event, comp, apply):
             fid = c.fetchone()[0]
         c.execute(
             "insert into football_fixture_source_links(source_name,id_system,source_match_id,fixture_id,evidence) values('espn','event',%s,%s,%s)",
-            (event["id"], fid, Json(proof)),
+            (str(event["id"]), fid, Json(proof)),
         )
         return "linked"
 
@@ -90,6 +108,6 @@ if __name__ == "__main__":
                         raise ValueError("day/league")
                     counts[bind(db, row, event, comp, args.apply)] += 1
                 except (KeyError, ValueError, psycopg2.Error) as exc:
-                    print(event["id"], type(exc).__name__)
+                    print(str(event["id"]), type(exc).__name__)
                     counts["review"] += 1
     print(counts)

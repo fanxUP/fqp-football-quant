@@ -14,7 +14,7 @@ from psycopg2.extras import Json
 from scripts.cross_details import DIR, games
 
 
-def rows(targets):
+def rows(targets, *, files=None):
     index = defaultdict(list)
     for g in targets.values():
         if g["timing_verified"]:
@@ -23,6 +23,8 @@ def rows(targets):
             ].append(g)
     for path in sorted((DIR / "bulk").glob("[0-9][0-9][0-9][0-9]E[012]")):
         season, div = path.name[:4], path.name[4:]
+        if files is not None and path.name not in files:
+            continue
         sha = hashlib.sha256(path.read_bytes()).hexdigest()
         with path.open(encoding="utf-8-sig") as stream:
             for r in csv.DictReader(stream):
@@ -164,16 +166,21 @@ def match_row(r, candidates):
         return found[0]["fixture_id"], stats
 
 
-def run(conn, apply):
+def run(conn, apply, *, targets=None, files=None):
     counts = Counter()
     pending = defaultdict(list)
-    for name, sha, r, gs in rows(games(conn)):
+    if targets is None:
+        targets = games(conn)
+    for name, sha, r, gs in rows(targets, files=files):
         result = match_row(r, gs)
         if result:
             fid, stats = result
             pending[fid].append((name, sha, stats))
     with conn.cursor() as cur:
-        cur.execute("select fixture_id from football_match_details where section='stats'")
+        cur.execute(
+            "select fixture_id from football_match_details where section='stats' and fixture_id=any(%s)",
+            (list(pending),),
+        )
         covered = {r[0] for r in cur.fetchall()}
         for fid, items in pending.items():
             if len(items) != 1:

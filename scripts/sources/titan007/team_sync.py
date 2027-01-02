@@ -79,10 +79,10 @@ def download_missing_logos(
         """SELECT tm.titan_team_id, t.full_name lottery_name
            FROM team_mapping tm LEFT JOIN lottery_teams t ON t.lottery_team_id=tm.lottery_team_id
            WHERE tm.status='mapped' AND tm.titan_team_id IS NOT NULL
-             AND NOT EXISTS(SELECT 1 FROM assets a WHERE a.asset_type='team_logo'
-                            AND a.entity_id=tm.titan_team_id AND a.status IN ('ok','missing'))
            ORDER BY tm.titan_team_id"""
     ).fetchall()
+    have, waiting, recorded = assets_mod.inventory(conn, "team_logo")
+    rows = [r for r in rows if r["titan_team_id"] not in have and r["titan_team_id"] not in waiting]
     if limit:
         rows = rows[:limit]
     ok = missing = fail = 0
@@ -124,7 +124,9 @@ def download_missing_logos(
                     ],
                 )
             else:
-                path, size, _ = assets_mod.download_image(client, url, out_dir, tid)
+                path, size, _ = assets_mod.download_image(
+                    client, url, out_dir, tid, replace=tid in recorded
+                )
                 store.upsert_assets(
                     conn,
                     [
@@ -148,6 +150,21 @@ def download_missing_logos(
         except Exception as exc:
             record_operation_failure()
             fail += 1
+            store.upsert_assets(
+                conn,
+                [
+                    dict(
+                        asset_type="team_logo",
+                        entity_id=tid,
+                        name=r["lottery_name"],
+                        url=None,
+                        path=None,
+                        bytes=None,
+                        status="error",
+                        fetched_at=datetime.now().isoformat(timespec="seconds"),
+                    )
+                ],
+            )
             print(f"[{i}/{len(rows)}] {tid}: skip {exc}", flush=True)
     return {"ok": ok, "missing": missing, "fail": fail, "targets": len(rows)}
 

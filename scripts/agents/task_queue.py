@@ -6,6 +6,13 @@ from scripts.agent_storage import (
     start_job_run,
 )
 
+MANUAL_JOBS = {
+    "train_feature_explanation",
+    "train_probability_calibration",
+    "evidence_chain_validation",
+    "data_contamination_audit",
+}
+
 
 def check_job_dependencies(job_codes: list[str]) -> None:
     """Require the latest local run of each dependency to be completed.
@@ -56,7 +63,7 @@ def start_tracked_job(
                 "job_code": job_code,
                 "job_name": job_code,
                 "owner_agent": owner_agent,
-                "schedule_type": "scheduled",
+                "schedule_type": "manual" if job_code in MANUAL_JOBS else "scheduled",
                 "environment": "local",
                 "input_snapshot_refs": tracked_input_refs,
             },

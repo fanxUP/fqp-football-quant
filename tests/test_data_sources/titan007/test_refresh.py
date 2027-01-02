@@ -229,30 +229,26 @@ def test_apply_validates_explicit_local_database_before_any_request(
     assert "secret" not in json.dumps(result)
 
 
-def test_shared_daily_limit_survives_new_sessions_and_fails_closed(tmp_path, monkeypatch):
+def test_old_daily_ledger_does_not_block_separately_bounded_sessions(tmp_path, monkeypatch):
     day = datetime.now(UTC).date().isoformat()
     ledger = tmp_path / "daily-usage.json"
-    ledger.write_text(json.dumps({"day": day, "requests": 99}))
+    original = json.dumps({"day": day, "requests": 100}) + "\n"
+    ledger.write_text(original)
     calls = []
     monkeypatch.setattr(client.TitanClient, "_throttle", lambda self: None)
-    with client.acquisition_session(tmp_path) as first:
-        instance = client.TitanClient()
-        instance.session.close()
-        instance.session = httpx.Client(
-            transport=httpx.MockTransport(
-                lambda request: calls.append(request) or httpx.Response(200, text="ok")
+    for _ in range(2):
+        with client.acquisition_session(tmp_path, max_requests=1) as budget:
+            instance = client.TitanClient()
+            instance.session.close()
+            instance.session = httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda request: calls.append(request) or httpx.Response(200, text="ok")
+                )
             )
-        )
-        instance.get("https://live.titan007.com/test")
-    assert first.requests == 1
-    with pytest.raises(client.AcquisitionStopped, match="每日"):
-        with client.acquisition_session(tmp_path):
-            pytest.fail("daily cap must apply before constructing a new client")
-    assert len(calls) == 1 and json.loads(ledger.read_text())["requests"] == 100
-    ledger.write_text("{broken")
-    with pytest.raises(client.AcquisitionStopped, match="账本"):
-        with client.acquisition_session(tmp_path):
-            pytest.fail("corrupt budget must not silently reset")
+            instance.get("https://live.titan007.com/test")
+            assert budget.requests == 1
+    assert len(calls) == 2
+    assert ledger.read_text() == original
 
 
 def test_acquisition_time_does_not_create_a_different_content_revision(cache, config):
@@ -266,27 +262,20 @@ def test_acquisition_time_does_not_create_a_different_content_revision(cache, co
     assert season_content_hash(data) != original
 
 
-def test_utc_day_rollover_resets_usage_and_transport_failure_still_consumes_one(
-    tmp_path, monkeypatch
-):
-    from datetime import timedelta
-
+def test_transport_failure_consumes_run_budget_and_ignores_old_daily_ledger(tmp_path, monkeypatch):
     ledger = tmp_path / "daily-usage.json"
-    yesterday = (datetime.now(UTC) - timedelta(days=1)).date().isoformat()
-    ledger.write_text(json.dumps({"day": yesterday, "requests": 100}))
+    original = json.dumps({"day": datetime.now(UTC).date().isoformat(), "requests": 100}) + "\n"
+    ledger.write_text(original)
     monkeypatch.setattr(client.TitanClient, "_throttle", lambda self: None)
 
     def unavailable(request):
         raise httpx.ConnectError("fixed response failure")
 
-    with client.acquisition_session(tmp_path) as budget:
+    with client.acquisition_session(tmp_path, max_requests=1) as budget:
         instance = client.TitanClient()
         instance.session.close()
         instance.session = httpx.Client(transport=httpx.MockTransport(unavailable))
         with pytest.raises(httpx.ConnectError):
             instance.get("https://live.titan007.com/test")
     assert budget.failures == budget.requests == 1
-    assert json.loads(ledger.read_text()) == {
-        "day": datetime.now(UTC).date().isoformat(),
-        "requests": 1,
-    }
+    assert ledger.read_text() == original

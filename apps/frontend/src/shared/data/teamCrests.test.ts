@@ -1,9 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { findTeamCrest, findTeamCrestUrl, TEAM_CREST_REGISTRY } from './teamCrests';
+import {
+  findTeamCrest,
+  findTeamCrestUrl,
+  findTitanTeamCrestUrl,
+  TEAM_CREST_REGISTRY,
+} from './teamCrests';
 
 describe('team crest registry', () => {
   it('resolves a locally bundled crest through a Chinese team name', () => {
     expect(findTeamCrestUrl('汉坎')).toBe('/team-crests/500-861.png');
+  });
+
+  it('uses Crawley local crest and leaves York for the verified ESPN fallback', () => {
+    expect(findTeamCrestUrl('克劳利')).toBe('/team-crests/500-1523.png');
+    expect(findTeamCrestUrl('约克城')).toBeNull();
   });
 
   it('returns crest provenance together with the local asset path', () => {
@@ -21,6 +31,12 @@ describe('team crest registry', () => {
     expect(findTeamCrestUrl('托特纳姆热刺')).toBe('/team-crests/titan007-33.png');
     expect(findTeamCrestUrl('曼城')).toBe(findTeamCrestUrl('Manchester City'));
     expect(findTeamCrestUrl('曼联')).toBe('/team-crests/titan007-27.png');
+  });
+
+  it('resolves Titan crests by verified source team id', () => {
+    expect(findTitanTeamCrestUrl(24)).toBe('/team-crests/titan007-24.png');
+    expect(findTitanTeamCrestUrl('not-an-id')).toBeNull();
+    expect(findTitanTeamCrestUrl(999999)).toBeNull();
   });
 
   it('preserves national-team identity and assigns each EPL alias to one crest', () => {

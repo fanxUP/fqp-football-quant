@@ -54,7 +54,7 @@ def valid_pair(a, b):
     return True
 
 
-def run(cur, fid, note, now, evidence=None, post=None, *, replay=None):
+def run(cur, fid, note, now, evidence=None, post=None, *, replay=None, shared=None):
     from scripts.fixture_official import official_context, reconcile, selling
 
     cur.execute(
@@ -86,7 +86,11 @@ def run(cur, fid, note, now, evidence=None, post=None, *, replay=None):
         or (replay is None and datetime.fromisoformat(a["cutoff"]) >= end)
     ):
         raise ValueError("invalid early time")
-    targets = fixtures(cur)
+    if shared is None:
+        shared = {}
+    if "targets" not in shared:
+        shared["targets"] = fixtures(cur)
+    targets = shared["targets"]
     t = next((x for x in targets if x["fixture_id"] == fid), None)
     official_ref = a
     if t is None and not a.get("official_id"):
@@ -99,7 +103,9 @@ def run(cur, fid, note, now, evidence=None, post=None, *, replay=None):
         linked = cur.fetchone()
         if linked:
             official_ref = dict(a, official_id=linked[0])
-    rows = with_cross_results(cur, targets)
+    if t and "rows" not in shared:
+        shared["rows"] = with_cross_results(cur, targets)
+    rows = shared.get("rows", [])
     if t and (t["kickoff"] != end or any(t[s] != a[s] for s in ("home", "away"))):
         raise ValueError("fixture conflict")
     out = dict(
@@ -141,7 +147,9 @@ def run(cur, fid, note, now, evidence=None, post=None, *, replay=None):
         stages["latest"] = dict(cutoff=now.isoformat())
     sources = supplements(evidence, a)
     quotes = load_market(evidence, t)
-    results = recent(cur, history(cur))
+    if "results" not in shared:
+        shared["results"] = recent(cur, history(cur))
+    results = shared["results"]
     if "lineup" in stages:
         teams = inspect(cur, b, results, sources[1])
         stamps = [

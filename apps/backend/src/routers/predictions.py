@@ -106,6 +106,8 @@ def _option_name(play_type: str, option_code: str, handicap: float | None = None
 @router.get("/api/recommendations/live")
 def get_live_recommendations(
     limit: int = Query(20),
+    match_id: Annotated[int | None, Query(gt=0)] = None,
+    fallback: bool = False,
     min_ev: float = Query(-1.0, description="最低展示EV，仅用于页面筛选"),
     min_confidence: float = Query(0.0, description="最低展示置信度，仅用于页面筛选"),
 ):
@@ -114,7 +116,14 @@ def get_live_recommendations(
     During official rest time, the latest available quotes remain visible for review.
     """
     sales_window = get_sporttery_sales_window()
-
+    # Prefer qualifying tickets before DISTINCT ON, even if a newer one has lower EV.
+    expand = fallback and sales_window.is_open and min_ev > -1
+    priority = (
+        "(sti.model_probability * current_odds.sp_value - 1 > %(threshold)s) DESC,"
+        if expand
+        else ""
+    )
+    restriction = "AND sti.match_id = %(match_id)s AND m.id = %(match_id)s" if match_id else ""
     with get_db() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -199,9 +208,13 @@ def get_live_recommendations(
                           AND (sti.play_type <> 'rqspf' OR latest.handicap = current_odds.handicap)
                         HAVING COUNT(*) = CASE sti.play_type {_MARKET_OPTION_COUNT_SQL} END
                     ) current_market ON current_market.implied_probability_sum > 0
-                    WHERE (st.created_at AT TIME ZONE 'UTC'
-                           AT TIME ZONE 'Asia/Shanghai')::date
-                          = {_LIVE_LOCAL_NOW}::date
+                    WHERE st.created_at >= timezone('UTC', {
+                    _LIVE_LOCAL_NOW
+                }::date::timestamp AT TIME ZONE 'Asia/Shanghai')
+                      AND st.created_at < timezone('UTC', ({
+                    _LIVE_LOCAL_NOW
+                }::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai')
+                      {restriction}
                       AND st.ticket_status IN ('generated', 'activated', 'purchased')
                       AND ({formal_recommendation_ticket_sql("st")})
                       AND mp.odds_snapshot_id IS NOT NULL
@@ -227,7 +240,7 @@ def get_live_recommendations(
                       AND sti.model_probability * current_odds.sp_value - 1 > %(min_ev)s
                       AND (%(min_confidence)s <= 0 OR sti.confidence_score >= %(min_confidence)s)
                     ORDER BY sti.match_id, sti.play_type, sti.option_code,
-                             st.created_at DESC, sti.id DESC
+                             {priority} st.created_at DESC, sti.id DESC
                 )
                 SELECT prediction_id, match_id, play_type, option_code,
                        model_probability, market_probability, fair_odds, current_ev,
@@ -237,12 +250,15 @@ def get_live_recommendations(
                        official_match_code, sp_value,
                        snapshot_time, data_completeness_score,
                        strategy_pool, risk_level
+                       {", current_ev > %(threshold)s AS qualifies" if expand else ""}
                 FROM released_items
                 ORDER BY current_ev DESC, confidence_score DESC
                 LIMIT %(limit)s
                 """,
                 {
-                    "min_ev": min_ev,
+                    "threshold": min_ev,
+                    "match_id": match_id,
+                    "min_ev": -1 if expand else min_ev,
                     "min_confidence": min_confidence,
                     "limit": limit,
                     "sales_open": sales_window.is_open,
@@ -250,6 +266,10 @@ def get_live_recommendations(
             )
             rows = cur.fetchall()
 
+    # EV descending places every qualifying row before any fallback row.
+    baseline = bool(expand and rows and not rows[0][23])
+    if expand and not baseline:
+        rows = [row for row in rows if row[23]]
     recommendations = []
     for r in rows:
         model_prob = float(r[4]) if r[4] else 0
@@ -324,6 +344,7 @@ def get_live_recommendations(
 
     return {
         "status": "ok",
+        **({"baseline": baseline} if fallback else {}),
         "recommendations": recommendations,
         "total": len(recommendations),
         "sales_window": sales_window.as_dict(),
@@ -1317,16 +1338,42 @@ def fixture_evaluation():
 
 
 @router.get("/api/fixture-reports/{kind}/{record_id}")
-def fixture_report(kind: str, record_id: int):
+def fixture_report(
+    kind: str, record_id: int, summary: bool = False, revision: str = "", report_only: bool = False
+):
     """Read only generated public projections, never raw evidence."""
     from scripts.fixture_archive import ROOT, read
 
     if kind not in ("fixture", "official") or record_id <= 0:
         raise HTTPException(404, "未知比赛")
     path = ROOT / f"{kind}-{record_id}.json"
+    token = ""
+    if summary or report_only:
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            return {"pages": []}
+        # Projections are atomically replaced. A concurrent replacement invalidates
+        # the old token on the next poll, even for same-sized reports.
+        token = f"{kind}-{record_id}-{stat.st_ino}-{stat.st_mtime_ns}-{stat.st_ctime_ns}"
+        if not summary:
+            token = "report-" + token
+        if revision == token:
+            return {"unchanged": True, "revision": token, "pages": []}
     result = read(path) if path.is_file() else {"pages": []}
     if result["pages"] and result.get(kind + "_id") != record_id:
         raise HTTPException(409, "报告身份冲突")
+    if summary:
+        return {
+            "revision": token,
+            "mode": result.get("mode"),
+            "pages": [
+                {"label": page["label"], "markdown": page["markdown"]}
+                for page in result["pages"][:1]
+            ],
+        }
+    if report_only:
+        return {**result, "revision": token}
     metrics = ROOT / "evaluation.json"
     if metrics.is_file():
         result["evaluation"] = read(metrics)

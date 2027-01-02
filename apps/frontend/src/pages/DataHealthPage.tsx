@@ -1,3 +1,4 @@
+import { useLiveStatus } from '../features/command-center/LiveStatus';
 import EnglishBackfill from "./EnglishBackfill";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../core/apiClient';
@@ -60,10 +61,17 @@ const STATUS_DOT_LEGEND = [
 export default function DataHealthPage() {
   const [matches, setMatches] = useState<TodayMatch[] | null>(null);
   const [filterProblems, setFilterProblems] = useState<boolean | null>(null);
-  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const live = useLiveStatus();
+  const basic = live.health.error ? null : live.health.data;
+  const health: HealthStatus | null = basic ? {
+    service: basic.service || 'fqp',
+    status: basic.status === 'ok' ? 'ok' : 'error',
+    detail: basic.status === 'ok' ? '后端服务正常响应' : `状态: ${basic.status}`,
+    lastCheck: formatPipelineTime(new Date(live.health.receivedAt!).toISOString()),
+  } : null;
   const [opsHealth, setOpsHealth] = useState<OpsHealth | null>(null);
   const [opsStatus, setOpsStatus] = useState<string | null>(null);
-  const [pipeline, setPipeline] = useState<PipelineStatus | null>(null);
+  const pipeline = live.pipeline.error ? null : (live.pipeline.data?.snapshot as unknown as PipelineStatus | undefined) ?? null;
   const [officialCollection, setOfficialCollection] = useState<OfficialCollectionStatus[] | null>(null);
   const [officialCollectionError, setOfficialCollectionError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -77,35 +85,24 @@ export default function DataHealthPage() {
       setError(null);
     }
     try {
-      const [today, basic, ops, pipe, collection] = await Promise.all([
+      const [today, ops, collection] = await Promise.all([
         api.matches.today().catch(() => null),
-        api.health().catch(() => null),
         api.ops.health().catch(() => null),
-        api.ops.pipeline().catch(() => null),
         api.official.collectionStatus({ limit: 8 }).catch(() => null),
       ]);
       if (request !== latestRequest.current) return;
       setMatches(today?.matches ?? null);
-      setHealth(basic ? {
-        service: basic.service || 'fqp',
-        status: basic.status === 'ok' ? 'ok' : 'error',
-        detail: basic.status === 'ok' ? '后端服务正常响应' : `状态: ${basic.status}`,
-        lastCheck: formatPipelineTime(new Date().toISOString()),
-      } : null);
       const snapshot = ops as unknown as OpsHealth | null;
       setOpsStatus(snapshot?.status ?? null);
       setOpsHealth(snapshot?.metrics && snapshot.status !== 'no_data' ? snapshot : null);
-      setPipeline(pipe as unknown as PipelineStatus | null);
       setOfficialCollection(collection?.items ?? null);
       setOfficialCollectionError(collection ? null : '官方采集记录暂时无法读取');
       setError(null);
     } catch (e) {
       if (request !== latestRequest.current) return;
       setMatches(null);
-      setHealth(null);
       setOpsHealth(null);
       setOpsStatus(null);
-      setPipeline(null);
       setOfficialCollection(null);
       setOfficialCollectionError('官方采集记录暂时无法读取');
       setError(e instanceof ApiError ? e.message : '检测失败');
@@ -117,7 +114,7 @@ export default function DataHealthPage() {
   useEffect(() => { void fetchHealth(); }, [fetchHealth]);
   useBackgroundRefresh(() => fetchHealth(false));
 
-  if (loading) return (
+  if (loading || live.health.loading || live.pipeline.loading) return (
     <div>
       <PageHeader title="系统监控" />
       <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -212,7 +209,7 @@ export default function DataHealthPage() {
   return (
     <div>
       <PageHeader title="系统监控" subtitle="页面可见时每 30 秒检查一次。检测只读取状态，不会重新采集数据。"
-        actions={<button type="button" className="fqp-btn" onClick={() => void fetchHealth()}>重新检测</button>} />
+        actions={<button type="button" className="fqp-btn" onClick={() => { void live.health.refresh(); void live.pipeline.refresh(); void fetchHealth(); }}>重新检测</button>} />
       <Card style={{ marginBottom: 20 }}>
         <div role="status" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
           <StatusBadge status={overallHealth.status} label={overallHealth.label} dot />

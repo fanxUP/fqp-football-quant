@@ -42,6 +42,14 @@ it('pins the successful batch across pages and data domains', async () => {
   await screen.findByText('球员甲');
   expect(screen.getByText('来源名单不完整')).toBeInTheDocument();
   expect(mocks.history).toHaveBeenLastCalledWith(90, { domain: 'lineups', batch_id: 3, limit: 50, offset: 0 });
+  fireEvent.click(screen.getByRole('button', { name: '技术统计' }));
+  await screen.findByText('射正');
+  fireEvent.click(screen.getByRole('button', { name: '下一页' }));
+  await screen.findByText('51–51 / 51 条');
+  expect(mocks.history).toHaveBeenCalledTimes(3);
+  mocks.history.mockResolvedValueOnce(fixture({ offset: 50, has_more: false }));
+  fireEvent.click(screen.getByRole('button', { name: '刷新历史参考' }));
+  expect(mocks.history).toHaveBeenCalledTimes(4);
 });
 
 it('distinguishes unmatched from successful empty coverage', async () => {
@@ -194,4 +202,17 @@ it('never makes non-official or executable evidence URLs clickable', async () =>
   fireEvent.click(screen.getByText('查看赛季归属依据'));
   expect(screen.queryByRole('link', { name: '逐场归属来源' })).not.toBeInTheDocument();
   expect(screen.queryByRole('link', { name: '赛季边界来源' })).not.toBeInTheDocument();
+});
+
+it('drops cached pages and batch pins when changing matches', async () => {
+  const { rerender } = render(<HistoryReferencePanel matchId={90} />);
+  await screen.findByText('射正');
+  mocks.history.mockResolvedValueOnce(fixture({ match_id: 91, rows: [], total: 0, has_more: false }));
+  rerender(<HistoryReferencePanel matchId={91} />);
+  expect(screen.queryByText('射正')).not.toBeInTheDocument();
+  await screen.findByText(/所选批次暂无技术统计记录/);
+  expect(mocks.history).toHaveBeenLastCalledWith(91, { domain: 'match_stats', batch_id: undefined, limit: 50, offset: 0 });
+  rerender(<HistoryReferencePanel matchId={90} />);
+  await screen.findByText('射正');
+  expect(mocks.history).toHaveBeenCalledTimes(3);
 });

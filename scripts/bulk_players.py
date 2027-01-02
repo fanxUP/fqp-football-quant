@@ -70,15 +70,17 @@ def players(rows, season):
     return result
 
 
-def run(conn, apply):
+def run(conn, apply, *, season=None, targets=None, covered=None):
     for path in sorted((DIR / "bulk").glob("20??-??")):
+        if season and path.name != season:
+            continue
         grouped = defaultdict(list)
         sha = hashlib.sha256(path.read_bytes()).hexdigest()
         url = f"https://raw.githubusercontent.com/vaastav/Fantasy-Premier-League/master/data/{path.name}/gws/merged_gw.csv"
         with path.open(encoding="utf-8-sig") as stream:
             for r in csv.DictReader(stream):
                 grouped[r["fixture"]].append(r)
-        import_groups(conn, apply, path.name, grouped, url, sha)
+        import_groups(conn, apply, path.name, grouped, url, sha, targets, covered)
 
 
 def import_groups(conn, apply, season, grouped, url, sha, targets=None, covered=None):

@@ -120,7 +120,10 @@ def build_observed_feature_batch(conn: Any, *, match_id: int, cutoff: Any, conte
 
 def _unambiguous_team(side: str, alias: str) -> str:
     """An existing name alias cannot settle conflicting canonical names."""
-    return f"""CASE WHEN {alias}.source_name='sporttery' AND EXISTS (
+    return f"""CASE WHEN {alias}.source_name='sporttery_id' AND NOT EXISTS (
+        SELECT 1 FROM teams t WHERE t.id={alias}.team_id
+        AND btrim(t.team_name_cn)=btrim(m.{side}_team_name)
+    ) THEN NULL WHEN {alias}.source_name='sporttery' AND EXISTS (
         SELECT 1 FROM teams other WHERE btrim(other.team_name_cn)=btrim(m.{side}_team_name)
         AND other.id <> {alias}.team_id
     ) THEN NULL ELSE {alias}.team_id END"""

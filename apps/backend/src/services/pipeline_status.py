@@ -84,9 +84,6 @@ JOB_DEFINITIONS: dict[str, JobDefinition] = {
         ("collect_lineup_data",),
         timedelta(hours=22),
     ),
-    "mle_train_models": JobDefinition(
-        "MLE模型训练", "每周一 02:00", "model", max_age=timedelta(days=8)
-    ),
     "update_elo_ratings": JobDefinition(
         "Elo评分更新", "每日 01:00", "model", max_age=timedelta(hours=30)
     ),
@@ -122,32 +119,11 @@ JOB_DEFINITIONS: dict[str, JobDefinition] = {
     "generate_monthly_review": JobDefinition(
         "月报生成", "每月1日 10:00", "review", max_age=timedelta(days=35)
     ),
-    "compute_evaluation_metrics": JobDefinition(
-        "模型评估指标计算", "每日 23:40", "model", max_age=timedelta(hours=30)
-    ),
     "refresh_model_performance_history": JobDefinition(
         "模型表现历史汇总", "每30分钟", "model", max_age=timedelta(hours=2)
     ),
-    "train_probability_calibration": JobDefinition(
-        "概率校准影子评估", "每日 23:42", "model", max_age=timedelta(hours=30)
-    ),
-    "train_feature_explanation": JobDefinition(
-        "特征解释模型训练", "每日 23:44（启动后3分钟首跑）", "model", max_age=timedelta(hours=30)
-    ),
-    "backtest": JobDefinition(
-        "全量回测执行", "每周日 04:07", "model", ("run_backtest",), timedelta(days=8)
-    ),
-    "evidence_chain_validation": JobDefinition(
-        "证据链校验", "每日 23:30", "review", ("validate_evidence_chain",), timedelta(hours=30)
-    ),
-    "data_contamination_audit": JobDefinition(
-        "数据污染审计", "每日 23:45", "review", ("audit_data_contamination",), timedelta(hours=30)
-    ),
     "collect_health_metrics": JobDefinition(
         "健康指标采集", "每日 23:55", "review", max_age=timedelta(hours=30)
-    ),
-    "snapshot_runtime": JobDefinition(
-        "运行时环境快照", "每周日 00:00", "review", max_age=timedelta(days=8)
     ),
 }
 

@@ -618,7 +618,7 @@ def crawl_official_schedule(business_date: str) -> dict[str, Any]:
 
         # 3. Store matches
         with get_db() as conn:
-            match_result = store_matches(conn, matches)
+            match_result = store_matches(conn, matches, current_list=True)
             total_inserted = match_result["inserted"]
             total_updated = match_result["updated"]
 
@@ -668,6 +668,7 @@ def crawl_official_schedule(business_date: str) -> dict[str, Any]:
         return {
             "status": "ok",
             "matches_found": len(matches),
+            "listed_ids": [str(m["raw_json"].get("matchId") or "") for m in matches],
             "matches_inserted": total_inserted,
             "matches_updated": total_updated,
             "markets_processed": total_markets,
@@ -1172,7 +1173,7 @@ def crawl_official_schedule_v2(business_date: str | None = None) -> dict[str, An
         # 3. Store matches
         total_inserted, total_updated = 0, 0
         with get_db() as conn:
-            match_result = store_matches(conn, matches)
+            match_result = store_matches(conn, matches, current_list=True)
             total_inserted = match_result.get("inserted", 0)
             total_updated = match_result.get("updated", 0)
 
@@ -1222,6 +1223,7 @@ def crawl_official_schedule_v2(business_date: str | None = None) -> dict[str, An
         return {
             "status": "ok",
             "matches_found": len(matches),
+            "listed_ids": [str(m["raw_json"].get("matchId") or "") for m in matches],
             "matches_inserted": total_inserted,
             "matches_updated": total_updated,
             "schedule_conflicts": sum(

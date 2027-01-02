@@ -94,8 +94,7 @@ function DetailCoverage({data:d}: {data: DetailProgress}) {
     {d.seasonUpdate && <><p>当季更新 {stamp(d.seasonUpdate.at)}（北京） · FPL 已结束 {d.seasonUpdate.weeks.length} 轮
       {d.seasonUpdate.status.i != null && <> · 当前快照含伤病 {d.seasonUpdate.status.i} 人、出战存疑 {d.seasonUpdate.status.d ?? 0} 人、停赛 {d.seasonUpdate.status.s ?? 0} 人，未计入历史伤停。</>}</p>
       {d.seasonUpdate.errors.map(([key,msg])=><p role="alert" key={key}>更新异常 · {key} · {msg}</p>)}</>}
-    <p>球探已处理 {fmt(d.pages)} / {fmt(d.target*2)} 页 · 当日请求 {d.used ?? '未知'} / {d.budget}
-      {d.used === d.budget && ' · 额度已用完，北京时间 08:00 重置'}
+    <p>球探已处理 {fmt(d.pages)} / {fmt(d.target*2)} 页
       {d.latest && <> · 最近入库 {stamp(d.latest)}（北京）</>}</p>
     {d.incomplete && <p role="alert">部分日志无法读取，页面进度可能不完整。</p>}
     {d.gaps && <details><summary>赛季批量范围内仍缺数据 · {d.gaps.length} 场</summary>

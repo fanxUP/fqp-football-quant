@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { api } from '../../core/apiClient';
 import useReadOnlyResource from './useReadOnlyResource';
 
@@ -87,8 +88,18 @@ export function highlights(markdown: string) {
   return { value, row: row?.length === 7 && row[1].match(/^\d{4}-/) ? row : undefined, verdict, basis, original };
 }
 
-export function Summary({ id }: { id: number }) {
-  const report = useReadOnlyResource(() => api.fixtureReport('official', id), 180000, true, String(id));
+export function Summary({ id, polling = true }: { id: number; polling?: boolean }) {
+  const prior = useRef<{ id: number; data: Awaited<ReturnType<typeof api.fixtureReport>> } | null>(null);
+  const report = useReadOnlyResource(async () => {
+    const last = prior.current?.id === id ? prior.current.data : null;
+    const data = await api.fixtureReport('official', id, { revision: last?.revision });
+    if (data.unchanged) {
+      if (!last?.revision || last.revision !== data.revision) throw Error('报告版本不符');
+      return last;
+    }
+    prior.current = { id, data };
+    return data;
+  }, 180000, polling, String(id));
   const data = report.data;
   const page = data?.pages[0];
   if (!page) return <p>{report.loading ? '读取判断…' : report.error ? '报告读取失败' : '独立报告待生成，可查看比赛详情核对已有资料'}</p>;

@@ -2,11 +2,9 @@
 
 import json
 from collections import Counter, defaultdict
-from datetime import UTC, datetime
 
 from apps.backend.src.services.english_progress import DATA
 from scripts.english_fixture_history import FORM_FIXTURES
-from scripts.sources.titan007.client import MAX_DAILY_REQUESTS
 
 LABELS = {
     "stats": "技术统计",
@@ -37,11 +35,6 @@ def snapshot_details(conn, root=DATA / "analysis/stage4"):
                 attempts[key] += 1
         except ValueError, KeyError, TypeError:
             incomplete = True
-    try:
-        usage = json.loads((root / "daily-usage.json").read_text())
-        used = int(usage["requests"]) if usage["day"] == datetime.now(UTC).date().isoformat() else 0
-    except ValueError, KeyError, OSError, TypeError:
-        used = None
     with conn.cursor() as cur:
         cur.execute(
             f"""select f.titan,f.home_name,f.away_name,f.kickoff,f.source_competition_id,f.source_season,
@@ -229,8 +222,6 @@ def snapshot_details(conn, root=DATA / "analysis/stage4"):
         reported=reported,
         minuteSources=dict(methods),
         pages=sum("error" not in r for r in last.values()),
-        used=used,
-        budget=MAX_DAILY_REQUESTS,
         issues=issues,
         gaps=gaps,
         incomplete=incomplete,

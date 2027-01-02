@@ -1050,22 +1050,30 @@ def _save_asset(conn, asset_type, entity_id, name, url, path, size, status):
                 "path": path,
                 "bytes": size,
                 "status": status,
-                "fetched_at": _now_iso() if status == "ok" else None,
+                "fetched_at": _now_iso(),
             }
         ],
     )
 
 
-def _download_all(client, conn, asset_type, items, out_dir, limit=None):
+def _download_all(client, conn, asset_type, items, out_dir, limit=None, *, inventory=None):
     """items: [(entity_id, name, url)]"""
     subdir = {"team_logo": "teams", "player_photo": "players"}.get(asset_type, asset_type)
+    if not items:
+        return 0, 0
+    have, waiting, recorded = inventory or assets_mod.inventory(conn, asset_type)
+    items = [
+        (key, name, url)
+        for key, name, url in items
+        if have.get(key) != url and waiting.get(key) != url
+    ]
     if limit:
         items = items[:limit]
     ok = fail = 0
     for i, (entity_id, name, url) in enumerate(items, 1):
         try:
             path, size, existed = assets_mod.download_image(
-                client, url, os.path.join(out_dir, subdir), entity_id
+                client, url, os.path.join(out_dir, subdir), entity_id, replace=entity_id in recorded
             )
             _save_asset(conn, asset_type, entity_id, name, url, path, size, "ok")
             ok += 1
@@ -1079,7 +1087,8 @@ def _download_all(client, conn, asset_type, items, out_dir, limit=None):
         except Exception as exc:  # noqa: BLE001
             record_operation_failure()
             fail += 1
-            _save_asset(conn, asset_type, entity_id, name, url, None, None, "error")
+            if entity_id not in have:
+                _save_asset(conn, asset_type, entity_id, name, url, None, None, "error")
             print(
                 f"[{i}/{len(items)}] {asset_type} {entity_id}: 失败 {exc}",
                 file=sys.stderr,
@@ -1117,14 +1126,24 @@ def cmd_assets(args) -> int:
             "SELECT team_id,name,logo FROM team_profiles WHERE logo IS NOT NULL AND logo<>''"
         ):
             known[int(r["team_id"])] = (r["name"], r["logo"])
-        if not args.no_league_scan:
+        inventory = assets_mod.inventory(conn, "team_logo")
+        have, waiting, _ = inventory
+        for tid, name, logo in conn.execute(
+            "select team_id,name,logo from league_teams where logo<>'' order by league_id"
+        ):
+            known.setdefault(tid, (name, logo))
+        if scope_ids is not None:
+            scope_ids -= (set(have) | set(waiting)) - set(known)
+        if not args.no_league_scan and (scope_ids is None or scope_ids - set(known)):
             leagues = conn.execute(
                 "SELECT league_id,season FROM league_info ORDER BY league_id"
             ).fetchall()
             for i, r in enumerate(leagues, 1):
                 try:
                     found = _fetch_league_teams(client, r["league_id"], r["season"])
-                    known.update(found)
+                    known.update({k: v for k, v in found.items() if v[1]})
+                    if scope_ids is not None and scope_ids.issubset(known):
+                        break
                     print(
                         f"[联赛 {i}/{len(leagues)}] {r['league_id']} {r['season']}: "
                         f"{len(found)} 支球队",
@@ -1174,18 +1193,16 @@ def cmd_assets(args) -> int:
             for tid in sorted(targets)
             if assets_mod.team_logo_url(known[tid][1])
         ]
-        ok, fail = _download_all(client, conn, "team_logo", items, out_dir, args.limit)
+        ok, fail = _download_all(
+            client, conn, "team_logo", items, out_dir, args.limit, inventory=inventory
+        )
         print(f"队徽：成功 {ok}，失败 {fail}")
 
     if "player" in args.type:
         # 球员详情页和头像目录用的是「比赛阵容」那套ID；阵容表(tdl)的ID是另一套编号，
         # 拿它去拼 player 页面只会拿到空页，所以只处理目录里的 lineups 球员。
-        have = {
-            int(r[0])
-            for r in conn.execute(
-                "SELECT entity_id FROM assets WHERE asset_type='player_photo' AND status='ok'"
-            )
-        }
+        inventory = assets_mod.inventory(conn, "player_photo")
+        have, waiting, recorded = inventory
         player_targets = {
             int(r["player_id"]): (r["name"], r["team_id"])
             for r in conn.execute(
@@ -1195,9 +1212,17 @@ def cmd_assets(args) -> int:
                 (derive_mod.SQUAD_ID_OFFSET,),
             )
         }
-        missing_players = {pid: value for pid, value in player_targets.items() if pid not in have}
+        missing_players = {
+            pid: value
+            for pid, value in player_targets.items()
+            if pid not in have and pid not in waiting
+        }
         known_player_photos: dict[int, tuple[Any, str]] = {}
-        player_ids = list(missing_players)
+        for pid, (name, _) in missing_players.items():
+            url = assets_mod.extract_player_photo(recorded.get(pid) or "", pid)
+            if url:
+                known_player_photos[pid] = (name, url)
+        player_ids = [pid for pid in missing_players if pid not in known_player_photos]
         for start in range(0, len(player_ids), 400):
             chunk = player_ids[start : start + 400]
             marks = ",".join("?" * len(chunk))
@@ -1215,10 +1240,10 @@ def cmd_assets(args) -> int:
         if args.fill_missing:
             todo = [pid for pid in missing_players if pid not in known_player_photos]
             if args.limit:
-                todo = todo[: args.limit]
+                todo = todo[: max(0, args.limit - len(known_player_photos))]
             print(f"补抓头像：{len(todo)} 名球员", flush=True)
             for i, pid in enumerate(todo, 1):
-                name, tid = missing[pid]
+                name, tid = missing_players[pid]
                 url = f"https://info.titan007.com/cn/team/player/{tid or 0}/{pid}.html"
                 try:
                     html = client.get(url, referer="https://info.titan007.com/")
@@ -1227,18 +1252,23 @@ def cmd_assets(args) -> int:
                     raise
                 except Exception as exc:  # noqa: BLE001
                     record_operation_failure()
+                    _save_asset(conn, "player_photo", pid, name, None, None, None, "error")
                     print(f"[补 {i}/{len(todo)}] {pid}: 跳过 {exc}", file=sys.stderr, flush=True)
                     continue
                 if photo:
-                    known[pid] = (name, photo)
+                    known_player_photos[pid] = (name, photo)
+                else:
+                    _save_asset(conn, "player_photo", pid, name, None, None, None, "missing")
                 if i % 25 == 0 or not photo:
                     print(
                         f"[补 {i}/{len(todo)}] {pid} {name or ''}: {'有' if photo else '无'}",
                         flush=True,
                     )
 
-        items = [(pid, name, url) for pid, (name, url) in known.items()]
-        ok, fail = _download_all(client, conn, "player_photo", items, out_dir, args.limit)
+        items = [(pid, name, url) for pid, (name, url) in known_player_photos.items()]
+        ok, fail = _download_all(
+            client, conn, "player_photo", items, out_dir, args.limit, inventory=inventory
+        )
         print(f"头像：成功 {ok}，失败 {fail}")
     return 0
 

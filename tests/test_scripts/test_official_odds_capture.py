@@ -36,7 +36,7 @@ def test_candidate_query_limits_history_to_relevant_matches(mock_conn):
     assert query.index("WITH relevant_matches AS") < query.index("offered_plays AS")
 
 
-def test_no_due_matches_still_refreshes_odds_source_health():
+def test_idle_poll_preserves_last_source_health():
     now = datetime(2026, 7, 15, 11, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
     connection = MagicMock()
 
@@ -44,6 +44,7 @@ def test_no_due_matches_still_refreshes_odds_source_health():
         patch("scripts.official_odds_capture.get_db") as get_db,
         patch("scripts.official_odds_capture._load_candidates", return_value=[]),
         patch("scripts.official_odds_capture._close_expired_sales"),
+        patch("scripts.official_odds_capture.SportteryClient") as client,
         patch("scripts.official_odds_capture.update_health") as update_health,
     ):
         get_db.return_value.__enter__.return_value = connection
@@ -51,7 +52,8 @@ def test_no_due_matches_still_refreshes_odds_source_health():
         result = collect_due_official_odds(now)
 
     assert result == {"status": "ok", "matches_due": 0, "snapshots_inserted": 0}
-    update_health.assert_called_once_with(connection, "sporttery", "odds", "ok", 0)
+    update_health.assert_not_called()
+    client.assert_not_called()
 
 
 def test_due_collector_fetches_once_and_records_complete_offered_play():

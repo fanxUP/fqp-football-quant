@@ -42,7 +42,7 @@ def match_state_params() -> dict[str, Any]:
 def read_match_catalog(
     conn: Any,
     *,
-    scope: Literal["current", "history"],
+    scope: Literal["current", "history", "day"],
     date_from: date | None,
     date_to: date | None,
     q: str,
@@ -53,6 +53,7 @@ def read_match_catalog(
     offset: int,
     selected_id: int | None,
     upcoming_only: bool,
+    revision: str | None = None,
 ) -> dict:
     state_params = match_state_params()
     now = state_params["now"]
@@ -65,6 +66,8 @@ def read_match_catalog(
         if scope == "current"
         else f"NOT ({current}) AND m.business_date BETWEEN %(date_from)s AND %(date_to)s"
     )
+    if scope == "day":
+        scope_filter = "m.business_date = %(date_from)s"
     direction = "DESC" if sort == "desc" else "ASC"
     search = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     # An EXISTS predicate avoids multiplying rows when a club has multiple aliases.
@@ -77,7 +80,7 @@ def read_match_catalog(
               AND b.source_name='titan007' AND b.is_verified AND b.alias_name ILIKE %(q)s
         )"""
     score_fields = ""
-    if scope == "history":
+    if scope in ("history", "day"):
         score_fields = f""", CASE WHEN LOWER({RESULT_STATUS_SQL}) IN %(confirmed_results)s
                                   THEN r.full_home_goals END AS ft_home,
                              CASE WHEN LOWER({RESULT_STATUS_SQL}) IN %(confirmed_results)s
@@ -85,6 +88,7 @@ def read_match_catalog(
     params = {
         **state_params,
         "since": since,
+        "revision": revision,
         "date_from": date_from,
         "date_to": date_to,
         "q": f"%{search}%",
@@ -95,6 +99,15 @@ def read_match_catalog(
         "selected_id": selected_id,
         "upcoming_only": upcoming_only,
     }
+    # Hash only the ordered page. Counts and filter choices always travel separately.
+    page_sql = """SELECT JSONB_AGG(TO_JSONB(p)-'ordinal' ORDER BY ordinal) FROM page_rows p"""
+    if revision is not None:
+        page_sql = """SELECT jsonb_build_object('revision', stamp, 'matches',
+            CASE WHEN stamp <> %(revision)s THEN COALESCE((
+                SELECT JSONB_AGG(TO_JSONB(p)-'ordinal' ORDER BY ordinal) FROM page_rows p
+            ),'[]'::jsonb) END)
+            FROM (SELECT md5(coalesce(array_agg(p::text ORDER BY ordinal)::text,''))
+                  AS stamp FROM page_rows p) version"""
     with conn.cursor() as cur:
         cur.execute(
             f"""
@@ -129,12 +142,11 @@ def read_match_catalog(
                     ) AS page_offset
                 FROM filtered
             )
-            SELECT COALESCE((
-                       SELECT JSONB_AGG(TO_JSONB(p)-'ordinal' ORDER BY ordinal)
-                       FROM (SELECT * FROM filtered
-                             WHERE ordinal > page_info.page_offset
-                               AND ordinal <= page_info.page_offset+%(limit)s) p
-                   ),'[]'::jsonb), total, page_offset,
+            , page_rows AS MATERIALIZED (
+                SELECT f.* FROM filtered f CROSS JOIN page_info
+                WHERE ordinal > page_offset AND ordinal <= page_offset+%(limit)s
+            )
+            SELECT COALESCE(({page_sql}),'[]'::jsonb), total, page_offset,
                    ARRAY(SELECT DISTINCT league_name FROM scoped ORDER BY league_name),
                    ARRAY(SELECT DISTINCT match_status FROM scoped ORDER BY match_status),
                    EXISTS(SELECT 1 FROM scoped WHERE match_id=%(selected_id)s),
@@ -147,8 +159,11 @@ def read_match_catalog(
         rows, total, effective_offset, leagues, statuses, in_scope, in_filter, started = (
             cur.fetchone()
         )
+    payload = {"matches": rows} if revision is None else rows
+    if payload["matches"] is None:
+        payload = {"unchanged": True, "revision": payload["revision"]}
     return {
-        "matches": rows,
+        **payload,
         "total": total,
         "offset": effective_offset,
         "limit": limit,

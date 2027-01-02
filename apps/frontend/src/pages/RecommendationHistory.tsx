@@ -1,6 +1,7 @@
+import { recentRead } from '../shared/recentRead';
 import ScreeningSummaryPanel from './ScreeningSummaryPanel';
 import SelectionArchive from './SelectionArchive';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api } from '../core/apiClient';
 import type { BettingTicket, BettingTicketItemSummary } from '../core/types';
 import { modelNameLabel, optionLabel, passTypeLabel, playTypeLabel } from '../shared/constants';
@@ -58,20 +59,26 @@ export default function RecommendationHistory({ fixedDate }: { fixedDate?: strin
   const [retry, setRetry] = useState(0);
   const [data, setData] = useState<HistoryPage | null>(null);
   const [failed, setFailed] = useState(false);
+  const [quality] = useState(() => recentRead<Awaited<ReturnType<typeof api.betting.recommendationQuality>>>());
+  const [read] = useState(() => recentRead<HistoryPage>());
+  const loadQuality = useCallback((day: string) => quality(day,
+    () => api.betting.recommendationQuality(day || undefined), result => Array.isArray(result?.groups)), [quality]);
   const cursor = pages[pages.length - 1];
 
   useEffect(() => {
     let active = true;
     setData(null);
     setFailed(false);
-    api.betting.tickets({ kind: 'recommendation', date: date || undefined, limit: 10, cursor })
+    read(JSON.stringify([date,cursor]), () =>
+      api.betting.tickets({ kind: 'recommendation', date: date || undefined, limit: 10, cursor }),
+      page => page?.summary?.recorded != null)
       .then(page => {
         if (page.summary.recorded == null) throw new Error('Missing recommendation totals');
         if (active) setData(page);
       })
       .catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [date, cursor, retry]);
+  }, [date, cursor, retry, read]);
 
   function filter(day: string) {
     setPages([]);
@@ -106,7 +113,7 @@ export default function RecommendationHistory({ fixedDate }: { fixedDate?: strin
           </div>
           {recorded > 0 && <p>盈利 {profitable} 张，亏损 {losing} 张，持平 {recorded - profitable - losing} 张。串关要看整张票的结算，猜对一场也可能亏损。</p>}
           {summary.settled > recorded && <p>另有 {summary.settled - recorded} 张已结算但缺少金额，未计入盈亏。</p>}
-          {!fixedDate && <RecommendationQuality key={date} date={date} />}
+          {!fixedDate && <RecommendationQuality load={loadQuality} key={date} date={date} />}
           <h3>逐票查看</h3>
           {data.tickets.map(ticket => <RecordCard key={ticket.ticketUid} ticket={ticket} />)}
         </>}

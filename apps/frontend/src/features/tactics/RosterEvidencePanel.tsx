@@ -121,7 +121,7 @@ function Availability({ data }: { data: Roster }) {
       const rows = data.injuries.filter(injury => injury.team_id === team.id);
       return <section key={side} className="te-availability">
         <h3>{side === 'home' ? `主队 · ${data.match.home_team_name}` : `客队 · ${data.match.away_team_name}`}</h3>
-        <p>{!lineup ? '暂无本场首发名单' :
+        <p>{!lineup ? '该来源未收录本场首发名单' :
           lineupEvidence(lineup, data.match.id, team) ? '来源已确认 11 人首发' :
           lineup.lineup_type === 'predicted' ? '只有预估名单，首发待确认' :
           lineup.lineup_type === 'historical' ? '只有历史名单，首发待确认' : '首发资料待核实'}</p>
@@ -145,7 +145,7 @@ function Availability({ data }: { data: Roster }) {
 
 function TeamRoster({ lineup, name, matchId, team, selectedId, onSelect }: {lineup: MatchDetailLineup | null; name: string; matchId: number; team: MatchDetailTeam; selectedId: number | null; onSelect: (id: number) => void}) {
   if (!lineup) {
-    let reason = '可靠首发证据不足，请等待采集或核验。';
+    let reason = '该来源的可靠首发证据不足，请结合其他来源核对。';
     if (team.identity_status === 'ambiguous') reason = '球队身份有冲突，阵容与伤停待核实。';
     if (team.identity_status === 'unresolved') reason = '球队身份待匹配，阵容与伤停待核实。';
     return <section className="te-team"><h3>{name}</h3><p>尚无阵容快照</p><p>{reason}</p></section>;
@@ -170,6 +170,12 @@ function TeamRoster({ lineup, name, matchId, team, selectedId, onSelect }: {line
 }
 function RosterQuery({matchId}:{matchId:number}) {
   const resource=useManualEvidence(async()=>checkedRoster(await api.matches.detailSection(matchId, 'roster'),matchId));
+  return <RosterRecords matchId={matchId} resource={resource}/>;
+}
+
+export type RosterResource = import('../command-center/useReadOnlyResource').ReadOnlyResource<MatchDetailSections['roster']> & { refresh: () => Promise<void> };
+
+export function RosterRecords({matchId, resource}: {matchId: number; resource: RosterResource}) {
   const data=resource.data;
   const [selection,setSelection]=useState<Selection>(null);
   const selected=selection && data?.lineups[selection.side]?.players.some(p=>p.player_id===selection.playerId) ? selection : null;

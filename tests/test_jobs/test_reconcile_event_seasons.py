@@ -186,3 +186,30 @@ def test_invalid_retention_batch_is_rejected_before_any_sql(invalid):
         retain_season_windows(conn, batch)
     conn.cursor.assert_not_called()
     conn.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("today,expected", [(date(2026, 9, 1), 1), (date(2026, 7, 1), 2)])
+def test_previous_season_only_when_needed(today, expected, tmp_path, monkeypatch):
+    from scripts.jobs import reconcile_event_seasons as job
+
+    monkeypatch.setattr(job, "OFFICIAL_LEAGUE_REFS", {"demo": [job.OfficialLeagueRef(1, "demo")]})
+    monkeypatch.setattr(job, "MANUAL_SEASON_CANDIDATES", {})
+    client = MagicMock()
+    client.get_uniform_league_list.return_value = {
+        "value": {
+            "hot": [
+                dict(
+                    uniformLeagueId=1,
+                    leagueAbbCnName="demo",
+                    seasonList=[dict(seasonId=y, seasonName=str(y)) for y in (2026, 2025)],
+                )
+            ]
+        }
+    }
+    client.get_uniform_league_matches.side_effect = [
+        {"value": dict(seasonStartDate=f"{y}-08-01", seasonEndDate=f"{y + 1}-05-31")}
+        for y in (2026, 2025)
+    ]
+    result = job.resolve_targets(today=today, artifact_root=tmp_path, client=client)
+    assert client.get_uniform_league_matches.call_count == expected
+    assert result["demo"]["season_name"] == ("2026" if expected == 1 else "2025")

@@ -8,7 +8,7 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
@@ -26,7 +26,6 @@ UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML,
 DEFAULT_REFERER = "https://live.titan007.com/"
 PROTECTED_HOSTS = frozenset({"zq.titan007.com", "vip.titan007.com", "info.titan007.com"})
 MAX_BODY_BYTES = 16 * 1024 * 1024
-MAX_DAILY_REQUESTS = 100
 
 
 class AcquisitionStopped(RuntimeError):
@@ -79,21 +78,6 @@ class AcquisitionBudget:
     clients: list = field(default_factory=list, repr=False)
     started: float = field(default_factory=time.monotonic)
 
-    def _daily_usage(self) -> dict:
-        today = datetime.now(UTC).date().isoformat()
-        path = self.state_dir / "daily-usage.json" if self.state_dir is not None else None
-        if path is None or not path.exists():
-            return {"day": today, "requests": 0}
-        try:
-            usage = json.loads(path.read_text())
-            day = date.fromisoformat(usage["day"])
-            count = usage["requests"]
-            if type(count) is not int or count < 0 or day.isoformat() > today:
-                raise ValueError("invalid daily budget")
-            return usage if day.isoformat() == today else {"day": today, "requests": 0}
-        except (ValueError, KeyError, TypeError) as exc:
-            raise AcquisitionStopped("每日请求账本损坏，请检查来源状态") from exc
-
     def check(self) -> None:
         if self.state_dir is not None:
             path = self.state_dir / "cooldown.json"
@@ -110,21 +94,10 @@ class AcquisitionBudget:
             raise AcquisitionStopped(f"本次请求预算已用完（{self.max_requests} 次）")
         if time.monotonic() - self.started >= self.max_seconds:
             raise AcquisitionStopped("本次采集已到时限")
-        if self._daily_usage()["requests"] >= MAX_DAILY_REQUESTS:
-            raise AcquisitionStopped(
-                f"本来源缓存的每日请求上限已用完（UTC日{MAX_DAILY_REQUESTS}次）"
-            )
 
     def reserve_request(self) -> None:
-        """Called under the project cache lock, before transport, including redirects."""
+        """Reserve one request against this acquisition session before transport."""
         self.check()
-        if self.state_dir is not None:
-            usage = self._daily_usage()
-            usage["requests"] += 1
-            path = self.state_dir / "daily-usage.json"
-            temporary = path.with_suffix(".tmp")
-            temporary.write_text(json.dumps(usage) + "\n")
-            temporary.replace(path)
         self.requests += 1
 
     def record(self, url: str, status: int | None, size: int = 0) -> None:

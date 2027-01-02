@@ -1,7 +1,7 @@
 """Local rollout switch. Existing scheduled commands keep their original path."""
 
 import os
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 
@@ -40,13 +40,33 @@ def claim(name):
 
 
 def foreground_busy():
-    if not enabled():
-        return False
+    return enabled() and _forecast_active(state_dir())
+
+
+def _forecast_active(root):
     import fcntl
 
-    with (state_dir() / ".forecast-active").open("a") as signal:
+    with (root / ".forecast-active").open("a") as signal:
         try:
             fcntl.flock(signal, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return True
     return False
+
+
+@contextmanager
+def maintenance_slot():
+    """Yield to active forecasts. Never hold a lock needed by a forecast."""
+    import fcntl
+
+    root = Path(__file__).resolve().parents[1] / ".runtime"
+    if os.getenv("FQP_SANDBOX") in {"dev", "test"}:
+        root = root / "sandbox" / os.environ["FQP_SANDBOX"]
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / ".maintenance.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield not _forecast_active(root)

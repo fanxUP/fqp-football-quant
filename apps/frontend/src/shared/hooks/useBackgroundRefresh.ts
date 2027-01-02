@@ -6,6 +6,7 @@ const DEFAULT_REFRESH_INTERVAL_MS = 30_000;
 export default function useBackgroundRefresh(
   refresh: () => void | Promise<void>,
   intervalMs = DEFAULT_REFRESH_INTERVAL_MS,
+  enabled = true,
 ) {
   const refreshRef = useRef(refresh);
   const refreshingRef = useRef(false);
@@ -15,8 +16,14 @@ export default function useBackgroundRefresh(
   }, [refresh]);
 
   useEffect(() => {
-    const run = async () => {
+    if (!enabled) return;
+    let due = Date.now() + intervalMs;
+    const run = async (scheduled: boolean) => {
       if (refreshingRef.current || document.visibilityState === 'hidden') return;
+      if (!scheduled && Date.now() < due) return;
+      due = Date.now() + intervalMs;
+      window.clearInterval(timer);
+      timer = window.setInterval(tick, intervalMs);
       refreshingRef.current = true;
       try {
         await refreshRef.current();
@@ -24,8 +31,9 @@ export default function useBackgroundRefresh(
         refreshingRef.current = false;
       }
     };
-    const trigger = () => { void run().catch(() => undefined); };
-    const timer = window.setInterval(trigger, intervalMs);
+    const trigger = () => { void run(false).catch(() => undefined); };
+    const tick = () => { void run(true).catch(() => undefined); };
+    let timer = window.setInterval(tick, intervalMs);
     window.addEventListener('focus', trigger);
     document.addEventListener('visibilitychange', trigger);
     return () => {
@@ -33,5 +41,5 @@ export default function useBackgroundRefresh(
       window.removeEventListener('focus', trigger);
       document.removeEventListener('visibilitychange', trigger);
     };
-  }, [intervalMs]);
+  }, [intervalMs, enabled]);
 }

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable
+from tempfile import NamedTemporaryFile
 from typing import Any
 from urllib.parse import urlparse
 
@@ -46,17 +47,12 @@ def extract_player_photo(html: str, player_id: int) -> str | None:
     """从阵容/球员页 HTML 中找出该球员的头像地址。"""
     if not html:
         return None
-    pat = re.compile(
-        r'(?:(?:https?:)?//[^"\'\s]*)?/Image/player/(images/[^"\'\s]+?'
-        + r"\.(?:png|jpe?g|gif|webp|svg))",
-        re.I,
-    )
     by_id = re.compile(
         rf'(?:(?:https?:)?//[^"\'\s]*)?/Image/player/(images/{player_id}/[^"\'\s]+?'
         + r"\.(?:png|jpe?g|gif|webp|svg))",
         re.I,
     )
-    m = by_id.search(html) or pat.search(html)
+    m = by_id.search(html)
     return player_photo_url(m.group(1)) if m else None
 
 
@@ -80,10 +76,12 @@ def image_ext(url: str) -> str:
     return ext if ext in IMG_EXT else ".png"
 
 
-def download_image(client, url: str, dest_dir: str, entity_id: int) -> tuple[str, int, bool]:
+def download_image(
+    client, url: str, dest_dir: str, entity_id: int, *, replace=False
+) -> tuple[str, int, bool]:
     """下载图片到 dest_dir/{entity_id}.ext。返回 (路径, 字节数, 是否已存在)。"""
     dest = os.path.join(dest_dir, f"{entity_id}{image_ext(url)}")
-    if os.path.exists(dest) and os.path.getsize(dest) > 0:
+    if not replace and os.path.isfile(dest) and os.path.getsize(dest) >= 64:
         return dest, os.path.getsize(dest), True
 
     content, content_type = client.get_bytes(url, referer=DEFAULT_HEADERS["Referer"])
@@ -91,8 +89,31 @@ def download_image(client, url: str, dest_dir: str, entity_id: int) -> tuple[str
         raise ValueError(f"不是图片（{content_type or '未知类型'}，{len(content)} 字节）")
 
     os.makedirs(dest_dir, exist_ok=True)
-    tmp = f"{dest}.part"
-    with open(tmp, "wb") as fh:
+    with NamedTemporaryFile(dir=dest_dir, delete=False) as fh:
         fh.write(content)
-    os.replace(tmp, dest)
+    os.replace(fh.name, dest)
     return dest, len(content), False
+
+
+def inventory(conn, kind):
+    """Index verified files and short-lived negative observations separately."""
+    have, waiting, recorded = {}, {}, {}
+    for key, url, path, size, status, recent in conn.execute(
+        """select entity_id,url,path,bytes,status,
+        datetime(fetched_at)>datetime('now','localtime',case when status='missing' then '-1 day' else '-1 hour' end)
+        from assets where asset_type=?""",
+        (kind,),
+    ):
+        recorded[key] = url
+        if (
+            status == "ok"
+            and path
+            and os.path.isfile(path)
+            and size
+            and size >= 64
+            and os.path.getsize(path) == size
+        ):
+            have[key] = url
+        elif recent and status in ("missing", "error"):
+            waiting[key] = url
+    return have, waiting, recorded

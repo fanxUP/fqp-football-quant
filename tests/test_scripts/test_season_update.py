@@ -129,3 +129,84 @@ def test_intervals_do_not_turn_transfers_into_injuries():
         )
         == 1
     )
+
+
+def test_round_only_for_missing_appearances():
+    from datetime import datetime
+
+    from scripts.season_update import needs_round
+
+    fixtures = [dict(event=1, finished=True, kickoff_time="2026-10-03T17:00:00Z")]
+    gaps = {datetime(2026, 10, 4, 1, 10)}
+    assert needs_round(1, fixtures, gaps)
+    assert not needs_round(2, fixtures, gaps)
+    assert not needs_round(1, fixtures, set())
+
+
+def test_only_missing_current_division_downloaded(tmp_path, monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from scripts import season_update as job
+
+    monkeypatch.setattr(job, "ROOT", tmp_path)
+    db = MagicMock()
+    db.cursor.return_value.__enter__.return_value.fetchall.return_value = [
+        (1, "lineups"),
+        (1, "appearances"),
+    ]
+    gaps = {
+        "1": dict(fixture_id=1, source_competition_id="36", source_season="2026-2027"),
+        "2": dict(fixture_id=2, source_competition_id="37", source_season="2024-2025"),
+        "3": dict(fixture_id=3, source_competition_id="eng.3", source_season=None),
+    }
+    calls = []
+
+    def game_rows(*args, **kwargs):
+        calls.append(kwargs)
+        return gaps
+
+    monkeypatch.setattr(job.bulk_players, "games", game_rows)
+    monkeypatch.setattr(job.bulk_players, "run", lambda *a, **kw: pytest.fail("already covered"))
+    stats = MagicMock()
+    monkeypatch.setattr(job.bulk_stats, "run", stats)
+    monkeypatch.setattr(job.scoreboard_details, "run", MagicMock())
+    client = MagicMock()
+    urls = []
+
+    def get(url):
+        urls.append(url)
+        if url.endswith("/E0.csv"):
+            data = b"Div,Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,HS,AS\nE0,01/01/2027,12:30,H,A,2,1,9,8\n"
+        elif url.endswith("bootstrap-static/"):
+            data = json.dumps(
+                dict(
+                    events=[dict(deadline_time="2026-08", finished=False)],
+                    teams=[{}] * 20,
+                    elements=[dict(status="a")] * 400,
+                )
+            ).encode()
+        elif url.endswith("fixtures/"):
+            data = json.dumps([dict(kickoff_time="2026-08")] * 300).encode()
+        else:
+            pytest.fail("history or completed lineup requested")
+        r = MagicMock()
+        r.raise_for_status.return_value.content = data
+        return r
+
+    client.return_value.__enter__.return_value.get.side_effect = get
+    monkeypatch.setattr(job.httpx, "Client", client)
+    assert job.update(db, True, True) == []
+    assert len(urls) == 3
+    assert stats.call_args.kwargs["files"] == {"2627E0"}
+    assert calls == [{"required": ("stats", "lineups", "appearances"), "include_schedules": True}]
+    assert job.scoreboard_details.run.call_args.kwargs["targets"] is gaps
+    gaps.clear()
+    assert job.update(db, True, True) == []
+    assert len(urls) == 4
+    assert sum(url.endswith("/bootstrap-static/") for url in urls) == 1
+    assert len(list(tmp_path.glob("availability-*.json"))) == 1
+    assert (tmp_path / "live-fpl.json").read_bytes() == (
+        tmp_path / "bootstrap-static.json"
+    ).read_bytes()
+    stats.assert_called_once()

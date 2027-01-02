@@ -81,3 +81,18 @@ OFFICIAL_TEAM_JOINS = f"""
 LEFT JOIN team_aliases t1 ON {official_alias_condition("home", "t1")}
 LEFT JOIN team_aliases t2 ON {official_alias_condition("away", "t2")}
 """
+
+
+# Consumers use m for the current official match and l for its JC link.
+JC_TEAM_JOINS = """
+    LEFT JOIN team_aliases jh ON jh.source_name='sporttery_id' AND jh.alias_name=m.raw_json->>'homeTeamId'
+    LEFT JOIN team_aliases ja ON ja.source_name='sporttery_id' AND ja.alias_name=m.raw_json->>'awayTeamId'
+"""
+JC_LINK_CONFLICT = """(
+    jh.team_id IS NULL OR ja.team_id IS NULL OR jh.team_id=ja.team_id
+    OR l.evidence->'team_ids' IS DISTINCT FROM jsonb_build_array(jh.team_id,ja.team_id)
+    OR l.evidence->>'home_team_name'<>m.home_team_name
+    OR l.evidence->>'away_team_name'<>m.away_team_name
+    OR l.evidence->>'league_name'<>m.league_name
+    OR (l.evidence->>'reference_kickoff')::timestamptz<>m.kickoff_time AT TIME ZONE 'Asia/Shanghai'
+)"""

@@ -92,3 +92,13 @@ def test_cross_competition_neutral_and_unfinished(tmp_path):
     assert comparison["同主客5样本"] == "3"
     assert comparison["间隔小时"] == 70
     assert comparison["近14天"] == 2
+
+
+def test_room_preserves_cutoff_and_form_without_market_reads(monkeypatch, tmp_path):
+    target = game(1, 0)
+    rows = [target, game(2, 3), game(3, 36), game(4, 72, 2, 1)]
+    full = analyze(rows, target, NOW, tmp_path / "missing")
+    monkeypatch.setattr("scripts.english_analysis.markets", lambda *_: 1 / 0)
+    assert analyze(rows, target, NOW, form_only=True) == {
+        k: v for k, v in full.items() if k not in ("markets", "official")
+    }
