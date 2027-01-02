@@ -1,7 +1,7 @@
 /** Bounded, query-isolated official odds evidence. */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../core/apiClient';
-import type { OddsMovementsResponse } from '../core/types';
+import type { OddsMovementMatch, OddsMovementsResponse } from '../core/types';
 import Card from '../shared/components/Card';
 import EmptyState from '../shared/components/EmptyState';
 import LoadingSpinner from '../shared/components/LoadingSpinner';
@@ -12,6 +12,7 @@ import OddsDateIndex from './odds/OddsDateIndex';
 import { summarizeOdds } from './odds/oddsMovement';
 import OddsMatchCard from './odds/OddsMatchCard';
 import { OddsHeatmapLegend } from './odds/OddsSnapshotHeatmap';
+import { REFERENCE_BRANDS } from './odds/referenceBrands';
 import './BusinessEvidence.css';
 
 type PlayTab = 'spf' | 'rqspf' | 'bf' | 'zjq' | 'bqc';
@@ -118,6 +119,7 @@ function OddsQuery({ scope, businessDate, play }: { scope: Scope; businessDate?:
         {resource.data?.reference_unavailable && <p className="be-note" role="status">第三方赔率暂不可用，可刷新重试。</p>}
         <p className="be-note">共加载 {matches.length} 场 · 符合条件 {filtered.length} 场 · 每页 10 场{matches.length === 200 && ' · 仅显示前 200 场'}</p>
       </Card>
+      {resource.data && play === 'spf' && <ThirdPartyCoverage matches={matches} />}
       {resource.loading ? <LoadingSpinner text="加载赔率走势..." /> : resource.data && matches.length === 0 ? (
         <EmptyState title={scope === 'history' ? '该日期暂无赔率记录' : resting ? '休市期间暂无可显示的赔率快照' : '当前没有开盘比赛'} description={scope === 'history' ? '请选择其他历史日期' : resting ? salesWindow.message : '赛程开盘后会自动出现在这里'} />
       ) : resource.data && filtered.length === 0 ? <EmptyState title="筛选无结果" description="清空筛选或调整搜索条件" /> : (
@@ -133,6 +135,32 @@ function OddsQuery({ scope, businessDate, play }: { scope: Scope; businessDate?:
         <span>第 {currentPage} / {pages} 页 · {filtered.length} 场</span>
         <button type="button" aria-label="下一页赔率" disabled={currentPage === pages} onClick={() => setPage(currentPage + 1)}>下一页</button>
       </nav>}
+    </section>
+  );
+}
+
+function ThirdPartyCoverage({ matches }: { matches: OddsMovementMatch[] }) {
+  return (
+    <section className="odds-provider-overview" aria-labelledby="odds-provider-overview-title">
+      <header>
+        <div>
+          <h2 id="odds-provider-overview-title">第三方赔率来源</h2>
+          <p>{matches.length === 0
+            ? '当前查询没有比赛；下列为胜平负对照支持的公司。'
+            : `按当前已加载的 ${matches.length} 场比赛统计；逐场赔率在下方卡片中展示。`}</p>
+        </div>
+      </header>
+      <div className="odds-provider-overview-list" role="list" aria-label="博彩公司报价覆盖">
+        {REFERENCE_BRANDS.map(brand => {
+          const matchCount = matches.filter(match => match.reference_1x2?.[brand.id]).length;
+          return (
+            <div className="odds-provider-overview-item" role="listitem" key={brand.id}>
+              <strong>{brand.label}</strong>
+              <span>{matches.length === 0 ? '暂无比赛数据' : `有报价 ${matchCount} / ${matches.length} 场`}</span>
+            </div>
+          );
+        })}
+      </div>
     </section>
   );
 }

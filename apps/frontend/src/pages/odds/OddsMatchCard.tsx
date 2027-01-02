@@ -5,22 +5,12 @@ import { formatMatchTime } from '../../shared/utils';
 import { OddsSeriesChart } from '../../visualization';
 import ChartFrame from '../../visualization/core/ChartFrame';
 import OddsSnapshotHeatmap from './OddsSnapshotHeatmap';
+import { REFERENCE_BRANDS } from './referenceBrands';
 
 const CAPTURE_LABELS: Record<string, string> = {
   running: '采集中', complete: '采集完整', partial: '部分缺失',
   not_offered: '官方未开售', failed: '采集失败',
 };
-
-const REFERENCE_BRANDS = [
-  { id: 'betfair', label: 'Betfair' },
-  { id: 'crown', label: '皇冠 Crown' },
-  { id: 'ysb', label: '易胜博' },
-  { id: 'macau', label: '澳门' },
-  { id: 'ladbrokes', label: '立博 Ladbrokes' },
-  { id: 'william_hill', label: '威廉希尔 William Hill' },
-  { id: 'pinnacle', label: '平博 Pinnacle' },
-  { id: 'bet365', label: 'bet365' },
-];
 
 interface OddsMatchCardProps {
   match: OddsMovementMatch;
@@ -32,9 +22,7 @@ interface OddsMatchCardProps {
 
 export default function OddsMatchCard({ match, summary: { largest, outlook }, playType, playLabel, historical }: OddsMatchCardProps) {
   const [showHistory, setShowHistory] = useState(false);
-  const [expanded, setCompare] = useState(false);
   const references = REFERENCE_BRANDS.filter(brand => match.reference_1x2?.[brand.id]).length;
-  const compare = expanded && references > 0 && playType === 'spf';
   const start = formatMatchTime(largest?.first.point.snapshot_time);
   const end = formatMatchTime(largest?.last.point.snapshot_time);
   const capture = match.capture_status;
@@ -46,7 +34,7 @@ export default function OddsMatchCard({ match, summary: { largest, outlook }, pl
   const subtitle = `${match.league_name} · 开赛 ${kickoff} · ${playLabel} · ${captureText}`;
   const sources = [
     { id: 'sporttery', label: '中国体彩', snapshots: match.series },
-    ...(compare
+    ...(playType === 'spf'
       ? REFERENCE_BRANDS.map(brand => ({ ...brand, reference: match.reference_1x2?.[brand.id] }))
       : []),
   ];
@@ -64,13 +52,16 @@ export default function OddsMatchCard({ match, summary: { largest, outlook }, pl
           {outlook && <span>{outlook}</span>}
           {largest && largest.movement.strength > 0 && <small>北京时间 <time>{start}</time> 至 <time>{start.slice(0, 10) === end.slice(0, 10) ? end.slice(11) : end}</time></small>}
         </div>}
-        {playType === 'spf' && references > 0 && <div className="be-actions">
-          <button type="button" aria-expanded={compare} onClick={() => setCompare(!compare)}>
-            {compare ? '收起第三方赔率' : `对照第三方赔率（${references} 家有记录）`}
-          </button>
-          {compare && <span className="be-note">球探存档 · 各公司首末记录的时间可能不同</span>}
-        </div>}
-        {(match.series.length > 0 || compare) && <OddsSnapshotHeatmap sources={sources} playType={playType} historical={historical} />}
+        {playType === 'spf' ? <section className="odds-reference-panel" aria-label="第三方赔率对照">
+          <header className="odds-reference-heading">
+            <div>
+              <h4>第三方赔率对照</h4>
+              <p>球探存档的胜平负首末报价；不同公司的采集时间可能不同。无数据时保留公司行并标注暂无快照。</p>
+            </div>
+            <span className="odds-reference-coverage">有报价 {references} / {REFERENCE_BRANDS.length} 家</span>
+          </header>
+          <OddsSnapshotHeatmap sources={sources} playType={playType} historical={historical} />
+        </section> : match.series.length > 0 && <OddsSnapshotHeatmap sources={sources} playType={playType} historical={historical} />}
         {match.series.length > 0 ? <>
           <p className="be-note">体彩最新记录（北京）：{formatMatchTime(new Date(latest).toISOString())}</p>
           <details className="odds-heat-history" onToggle={event => setShowHistory(event.currentTarget.open)}>

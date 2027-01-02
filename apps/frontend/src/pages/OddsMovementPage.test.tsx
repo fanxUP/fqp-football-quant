@@ -172,10 +172,9 @@ describe('OddsMovementPage', () => {
     oddsMovements.mockResolvedValue(oddsResponse([match]));
     render(<OddsMovementPage />);
 
-    const button = await screen.findByRole('button', { name: '对照第三方赔率（2 家有记录）' });
-    expect(screen.queryByText('bet365')).not.toBeInTheDocument();
-    fireEvent.click(button);
-    const table = within(screen.getByRole('table', { name: '赔率快照对照' }));
+    expect(await screen.findByRole('heading', { name: '第三方赔率对照' })).toBeInTheDocument();
+    expect(screen.getByText('有报价 2 / 8 家')).toBeInTheDocument();
+    const table = within(await screen.findByRole('table', { name: '赔率快照对照' }));
     expect(table.getAllByRole('rowheader').map(header => header.textContent)).toEqual([
       '中国体彩', 'Betfair', '皇冠 Crown', '易胜博', '澳门', '立博 Ladbrokes',
       '威廉希尔 William Hill', '平博 Pinnacle', 'bet365',
@@ -195,7 +194,6 @@ describe('OddsMovementPage', () => {
     };
     oddsMovements.mockImplementation(async params => ({ ...oddsResponse([{ ...match, series: [oddsPoint(1, 11, 'h', '胜', 2, params.play_type)] }]), play_type: params.play_type }));
     render(<OddsMovementPage />);
-    fireEvent.click(await screen.findByRole('button', { name: /对照第三方赔率/ }));
     fireEvent.click(screen.getByRole('tab', { name: '让球胜平负' }));
 
     const table = within(await screen.findByRole('table', { name: '赔率快照对照' }));
