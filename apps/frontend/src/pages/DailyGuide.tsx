@@ -16,15 +16,8 @@ export default function DailyGuide({ total, day }: { total?: number | string; da
   return (
     <nav aria-label={translate('比赛与复盘指南')}>
       <div className="daily-summary" aria-busy={today.loading}>
-        <a href="#/matches" onClick={e => {
-          const section = document.getElementById('business-day');
-          if (section && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-            e.preventDefault();
-            section.focus();
-            section.scrollIntoView({ block: 'start' });
-          }
-        }}>
-          {day ? (en ? 'Listed fixtures' : '业务日全部比赛') : (en ? 'Sales records' : '销售记录 · 待核时段')}
+        <a href="#/matches">
+          {day ? (en ? 'Listed fixtures' : '体彩赛程') : (en ? 'Sales records' : '销售记录 · 待核时段')}
           {day && <small>{day}</small>}
           <strong>{total ?? count('match_count')}{en ? '' : ' 场'}</strong>
           <b>{translate('找比赛')} →</b>

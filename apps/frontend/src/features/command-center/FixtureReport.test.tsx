@@ -1,9 +1,16 @@
 import { act, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { Summary } from './FixtureReport';
+import { highlights, Summary } from './FixtureReport';
 
 const fetchReport = vi.hoisted(() => vi.fn());
 vi.mock('../../core/apiClient', () => ({ api: { fixtureReport: fetchReport } }));
+
+it('reads the final saved stage without inferring a verdict from missing text', () => {
+  const data = highlights('|阶段|截止时间|原概率|原方向|体彩去水概率|综合|购买|\n|提前|2026-12-30|甲|主胜|乙|主胜|否|\n|首发|2026-12-31|丙|客胜|丁|平局|否|');
+  expect(data.row?.slice(3, 6)).toEqual(['客胜', '丁', '平局']);
+  expect(data.verdict).toBeUndefined();
+  expect(highlights('无预测').row).toBeUndefined();
+});
 
 it('shows only the current summary and leaves full reports to the war room', async () => {
   fetchReport.mockResolvedValueOnce({ mode: '真实存档', fixture_id: 4909, pages: [

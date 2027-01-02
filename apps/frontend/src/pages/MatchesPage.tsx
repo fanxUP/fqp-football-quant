@@ -89,7 +89,6 @@ export default function MatchesPage() {
         ? <a className="fqp-btn fqp-btn-secondary" href="#/reports">查看复盘与报告</a>
         : <a className="fqp-btn fqp-btn-secondary" href="#/analysis?section=pre_match">查看今日预测</a>}
     />
-    <a className="cc-detail-link" href="#/">全日比赛 · 按体彩业务日查看预测与复盘</a>
     <section className="mc-toolbar cc-panel" aria-label="赛事筛选">
       <label>赛事范围<select aria-label="赛事范围" value={upcoming ? 'upcoming' : scope} onChange={event => update({ upcoming: event.target.value === 'upcoming', scope: event.target.value === 'history' ? 'history' : 'current', page: 1, selectedId: null })}><option value="current">当前赛程</option><option value="upcoming">只看未到开球时间</option><option value="history">历史档案 · 查赛果</option></select></label>
       {scope === 'history' && <label>体彩业务日<input type="date" aria-label="体彩业务日" value={historyDate} onChange={event => { if (event.target.value) update({ historyDate: event.target.value, historyEnd: state.historyEnd >= event.target.value ? state.historyEnd : '', page: 1, selectedId: null }); }} /></label>}

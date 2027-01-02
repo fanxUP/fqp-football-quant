@@ -1,7 +1,6 @@
 import { useLocalSettings } from '../shared/hooks/useLocalSettings';
 import DailyGuide from './DailyGuide';
 import PageHeader from '../shared/components/PageHeader';
-import { BusinessDay } from '../features/command-center/BusinessDay';
 import { useLiveStatus } from '../features/command-center/LiveStatus';
 
 export default function DashboardPage() {
@@ -17,7 +16,7 @@ export default function DashboardPage() {
       {live.today.error && <p role="alert">今日统计读取失败，暂时无法确认最新数量。
         <button className="fqp-btn fqp-btn-secondary" onClick={() => void live.today.refresh()}>重试</button>
       </p>}
-      {today?.businessDate ? <BusinessDay today={today.businessDate} windowData={today.sales} /> : <DailyGuide />}
+      <DailyGuide day={today?.businessDate} />
       <div className="cc-panel">
         <strong>今日模拟投入 ¥{stake ?? '—'}</strong>
         <p>本机每日预算 ¥{budget ?? '—'}</p>

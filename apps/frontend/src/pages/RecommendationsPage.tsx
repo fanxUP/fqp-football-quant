@@ -497,7 +497,7 @@ function RecommendationResults({ embedded = false, focusId, onMatchSelect }: Rec
       )}
 
       <Card className="prediction-state">
-        <a href="#/">全日比赛 · 含未入选预测与复盘</a>
+        <a href="#/betting">打开投注中心查看比赛与可售玩法</a>
         {todayTickets && (
           <div role="status">
             <strong>今日模拟票 {todayTickets.total} 张</strong>
