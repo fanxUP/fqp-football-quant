@@ -1,5 +1,7 @@
 # Ubuntu 发布与 Nginx
 
+本页记录已有 Ubuntu/Nginx 发布脚本和故障恢复实现，不是本机日常开发流程，也未确认适用于未来目标服务器。目标服务器和部署方式确定后需先核对系统、服务与数据路径；只有用户明确要求发布时，才按核实后的目标使用相应步骤。下面的目标 SHA、发布证据及停机前检查不会成为本机开发门禁。
+
 在现有干净 `main` 上运行 `deploy.sh <完整提交SHA> --plan` 查看差异，按现有发布证据协议 `--apply <证据JSON>` 发布。目标须为 `origin/main`；普通待执行迁移须有迁移副本演练和一小时内校验过的备份。
 
 也可由已登录的 root 从 root 所有且仅 root 可写的独立发布目录运行入口，并用 `FQP_PROJECT_ROOT` 指定由非 root 用户拥有的现有检出。Git、前端构建和应用检查会降权到检出目录所有者，服务操作保留 root 权限。此方式无需修改 sudoers。
@@ -41,10 +43,10 @@
 
 ## 特征解释模型
 
-特征重要性、模型信息、单场 SHAP 的 GET 不再训练模型。现有 Scheduler 的 `train_feature_explanation` 在启动后3分钟及每日23:44运行，使用 `model_agent` 任务审计；同一工件路径的训练由进程锁互斥。样本/类别/特征不足记为 skipped，并保存真实原因；执行或发布错误记为 failed，不替换旧有效模型。训练参数、100场独立已结算赛前样本门槛和主预测链路不变，训练准确率仍只是拟合指标。
+特征重要性、模型信息、单场 SHAP 的 GET 不再训练模型。特征解释训练改为按需运行 `.venv/bin/python -m scripts.jobs.manual train_feature_explanation`，使用 `model_agent` 任务审计；同一工件路径的训练由进程锁互斥。样本/类别/特征不足记为 skipped，并保存真实原因；执行或发布错误记为 failed，不替换旧有效模型。训练参数、100场独立已结算赛前样本门槛和主预测链路不变，训练准确率仍只是拟合指标。
 
 默认工件为项目 `.runtime/feature-explanation.json`，与现有 API/Scheduler 共享目录一致；Docker Desktop 沿用已有 runtime 卷，不新增卷或服务。可用 `FQP_FEATURE_MODEL_ARTIFACT_PATH` 指定双方相同的绝对路径；训练进程须能写父目录，API 须能读取工件（默认临时文件权限0600，适用于同一服务用户）。不要把 Scheduler 私有容器路径当成共享路径。工件存模型、特征版本/顺序、重要性和原训练时间，原子替换前验证内容摘要及原生模型宽度/类别；失败提示不会刷新旧训练时间。
 
-首次工件尚未生成或无合格数据时，页面明确显示未就绪；正常模型预测仍独立执行。工件已就绪时 importance 一次返回排名和同版本 model_info；model-info 仅读元信息，SHAP 才按需加载相同工件。保留 `force_retrain` 查询参数的校验，但传 true 明确返回400，防止 GET 触发写入。必要时由运维运行 `.venv/bin/python -c 'from scripts.jobs.train_feature_explanation import run; print(run())'`，仍经过审计和同一进程锁。发布后需核实双方路径/权限、首次后台任务和实际接口响应，不能以本地验证代替线上验收。
+首次工件尚未生成或无合格数据时，页面明确显示未就绪；正常模型预测仍独立执行。工件已就绪时 importance 一次返回排名和同版本 model_info；model-info 仅读元信息，SHAP 才按需加载相同工件。保留 `force_retrain` 查询参数的校验，但传 true 明确返回400，防止 GET 触发写入。必要时由运维运行 `.venv/bin/python -m scripts.jobs.manual train_feature_explanation`，仍经过审计和同一进程锁。发布后需核实双方路径/权限、手动训练记录和实际接口响应，不能以本地验证代替线上验收。
 
 SHAP 的 `base_values` 和贡献均为原始模型分数，不是概率；前端直接显示原始分数，SHAP 缺失时显示未知。`predicted_probs` 仍为原有主胜/平局/客胜概率映射。

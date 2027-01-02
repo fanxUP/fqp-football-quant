@@ -1,11 +1,8 @@
-# Module Maintenance Contract
+# Module Maintenance Notes
 
-These are maintenance rules for the current registry based application; they do not require a Python ModuleContract class.
+The application uses explicit React routes, FastAPI routers, job entry points and storage consumers. A panel is not an independently discovered plugin, and this file does not define a module registry, module version gate or separate release process.
 
-1. Use the existing final module and panel registries for identities, dependencies and navigation. Reason: the runtime UI endpoints read those files.
-2. Check real API, job, storage and frontend consumers before changing a module. Reason: modules are not independently discovered plugin packages.
-3. Keep registry routes aligned with the explicit frontend route table. Reason: registry entries do not create React components or routes.
-4. Respect required modules, safe-disable settings and active dependents. Reason: the module status endpoint rejects unsafe transitions.
-5. Preserve historical snapshots, model references, tickets and audit records unless their data change is explicitly authorized. Reason: removing code does not remove the need to explain historical results.
-6. Describe actual verification and applicable rollback steps. Reason: the repository has no universal per-module schema/API/job version or automatic rollback mechanism.
-7. Preserve authentication and implemented recommendation review checks. Reason: hiding a panel or validating a manifest does not enforce backend access or publication approval.
+- Check the existing API, job, storage and frontend consumers before changing a feature.
+- Preserve historical predictions, odds, tickets and audit records when changing code; data changes need their own explicit scope.
+- Keep authentication and existing purchase or recommendation checks in the backend.
+- Verify only the affected behavior and report gaps. See [frontend maintenance](../../../docs/38_前端功能面板与插件化扩展方案.md), [backend boundaries](../../../docs/37_后端模块拆分与接口契约.md) and [repository rules](../../../AGENTS.md).

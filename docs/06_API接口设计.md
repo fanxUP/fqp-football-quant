@@ -32,6 +32,11 @@
 - GET /api/v1/reviews/weekly?week_start=YYYY-MM-DD
 - GET /api/v1/reviews/monthly?month=YYYY-MM
 
+### 单场作战室
+- GET /api/war-room?day=YYYY-MM-DD：按北京时间返回比赛目录；可用 `official` 或 `fixture` 精确定位，不能同时传入。
+- GET /api/war-room/{fixture_id}：读取该比赛的单场看板。
+- GET /api/war-room/assets/player/{player_id}：读取已核验的本地球员头像；未收录时返回404。
+
 ### 回测
 - POST /api/v1/backtests
 - GET /api/v1/backtests/{id}

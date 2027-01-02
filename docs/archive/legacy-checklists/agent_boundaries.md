@@ -1,5 +1,7 @@
 # Agent 边界文字验收清单
 
+> 旧版 Agent 工作流说明，已退出当前测试流程。下列文字不是当前可执行测试或审批门槛；实际行为以[当前代码和仓库规则](../../../AGENTS.md)为准。
+
 本页描述检查目标，不是已执行的测试结果。
 
 1. generated 票单经 `activate_simulation_ticket` 激活时，没有 approved 审核状态应被拒绝。原因：`model_storage.py` 调用 `assert_recommendation_publishable`，检查的是现有模拟票单激活入口。

@@ -1,5 +1,7 @@
 # 竞彩主数据隔离演练
 
+> 本文为历史记录，只说明记录时点、样本和环境；其中的命令、数字和结论不代表当前状态或操作授权。当前任务以[唯一交接](../02_分阶段实施总计划.md#当前交接)及用户最新指令为准。
+
 > 本页是隔离样本的模拟结果。实际入库数量见 [本机运行快照](../../PROJECT_MANIFEST.md)。
 
 首次执行 {'teams_created': 54, 'aliases_created': 108, 'leagues_created': 4, 'competitions_created': 4, 'competition_seasons_created': 2, 'ambiguous_teams': 0, 'invalid_sides': 0}

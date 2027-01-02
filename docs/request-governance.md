@@ -1,6 +1,6 @@
 # API-Football 请求、配额与复用
 
-[客户端](../scripts/api_football_client.py)通过[发送层](../scripts/request_transport.py)调用 API-Football。当前 `_ENDPOINTS` 只登记 `api_football`。旧新闻客户端已移除。[球探采集](titan007-data-source.md)有独立的请求账本和冷却规则，不能套用本页配置。
+[本页只约束可选的 API-Football 付费接口](../scripts/api_football_client.py)，经[发送层](../scripts/request_transport.py)发送；当前 `_ENDPOINTS` 只登记 `api_football`。没有明确启用该来源时，不需要配置或运行本页的配额设施。网页采集的单次预算、请求节奏、缓存和失败冷却见[球探资料说明](titan007-data-source.md)，不使用本页的 Redis 账号日配额账本。
 
 核查时分别看[配额账本](../scripts/request_quota.py)、[可选缓存](../scripts/request_reuse.py)与[运行检查](../scripts/jobs/check_request_governance.py)。真实账号的权益、启用与数据留存取决于目标环境，文末隔离结果不能证明真实启用。
 

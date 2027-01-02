@@ -2,6 +2,8 @@
 
 竞彩与联赛资料共享赛事中心和 PostgreSQL。英超、英冠六个赛季批次的构建见[发布脚本](../scripts/english_league_reference.py)，读取见[联赛接口](../apps/backend/src/routers/league_data.py)。单个赛季的来源快照导入另见[球探接入](titan007-data-source.md#英超共享数据接入)。
 
+玩法、积分和时间口径可作为数据合同参考；批次数量、页面状态、素材覆盖和测试结果均为记录当时的快照。核对当前覆盖时读取现有接口和数据库，不从旧本机或 Docker 计数推断。
+
 ## 英超、英冠常规赛积分榜
 
 本地 2024–2025 至 2026–2027 赛季使用已发布的球探历史批次（含已核实的体彩补充比分）。读取赛季时按同一批次计算榜单，不写回数据库。下文旧 Docker 批次的来源榜单规则仅适用于原有快照。
@@ -26,7 +28,7 @@
 | 25/26 | [西布罗姆维奇](https://www.itv.com/news/central/2026-04-24/west-bromwich-albion-immediately-deducted-points-for-financial-breaches) | 2 | 2026-04-25 07:00 |
 | 26/27 | [南安普敦](https://www.skysports.com/football/news/13544383/southamptons-appeal-against-championship-play-off-final-explusion-dismissed-after-spygate-scandal) | 4 | 2026-08-15 03:00 |
 
-## 当前交付
+## 页面能力与覆盖快照
 
 - `#/events`：默认仍为竞彩比赛，沿用官方编号、分页与单场详情。
 - `#/events?view=league` 读取已发布的赛季、球队和榜单，无批次时显示待接入。2026-12-27 原生库为英超、英冠各三季。10 月容器单赛季的覆盖量只适用于当时的环境。
